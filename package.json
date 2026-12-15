@@ -1,0 +1,54 @@
+{
+  "name": "vicar",
+  "version": "0.1.0",
+  "description": "Voice-first command center for every coding agent you run in herdr: Claude Code, Codex, OpenCode, Antigravity, Gemini, pi and more, on local and remote machines.",
+  "type": "module",
+  "license": "MIT",
+  "author": "XPlaySkill",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XPlaySkillReal/Vicar.git"
+  },
+  "homepage": "https://github.com/XPlaySkillReal/Vicar#readme",
+  "keywords": [
+    "herdr",
+    "coding-agents",
+    "orchestrator",
+    "voice",
+    "claude-code",
+    "codex",
+    "opencode",
+    "mcp",
+    "acp"
+  ],
+  "bin": {
+    "vicar": "bin/vicar.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "scripts",
+    "deploy",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node bin/vicar.js",
+    "dev": "node --watch-path=src --watch-path=bin bin/vicar.js",
+    "setup:voice": "node scripts/setup-voice.js",
+    "test": "node --test test/*.test.js",
+    "check": "node scripts/check.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "selfsigned": "^5.5.0",
+    "ssh2": "^1.17.0",
+    "ws": "^8.23.2"
+  },
+  "optionalDependencies": {
+    "kokoro-js": "^1.2.1"
+  }
+}

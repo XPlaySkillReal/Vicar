@@ -1,0 +1,130 @@
+# Vicar
+
+**A voice-first command center for the coding agents you run in [herdr](https://herdr.dev).**
+
+Claude Code in one pane, Codex in another, OpenCode on the build server, Antigravity on your laptop: Vicar puts every one of those sessions in a single web page, across as many machines as you like. Then you talk to it. One orchestrator agent listens, delegates tasks to the right session, keeps track of them, and tells you, out loud, when something is done or needs you.
+
+- **All sessions, one sidebar.** Every agent from every herdr instance (local and over SSH) with its live status: working, needs you, done, idle.
+- **Talk to the orchestrator.** Hold the mic button (or Space), say what you want. Speech recognition is Kroko, running on your server. Replies are spoken by Kokoro, a small open voice model. No audio leaves your machine.
+- **Or go direct.** Click any session to see its terminal live and type to that agent yourself. No orchestrator involved.
+- **Bring your own brain.** The orchestrator can run on the Claude API, your Claude Code subscription, OpenCode, Antigravity, Gemini CLI, Codex, or any OpenAI-compatible API (including local Ollama).
+- **Cheap to run.** The orchestrator is built for low token use: compact tools, cached prompts, diffed fleet snapshots, and fresh conversations with a recap instead of an ever-growing history.
+- **It learns.** A memory of your preferences, projects and workflows that improves itself from your corrections. Every change is listed, explained, and can be undone.
+- **No plain-text secrets.** SSH keys, passwords and API keys live in a vault encrypted with a key derived from your password. The password itself is never stored.
+- **Six themes**, from warm dark to high contrast.
+
+## Quick start
+
+You need Node.js 20.11 or newer and [herdr](https://herdr.dev) 0.9 or newer on each machine whose agents you want to see.
+
+```sh
+git clone https://github.com/XPlaySkillReal/Vicar.git
+cd Vicar
+npm install
+npm run setup:voice              # downloads Kroko (English) and the Kokoro voice, ~600 MB
+npm start
+```
+
+Open `https://<your-server>:3077`. The first visit asks you to set a password. Vicar uses a self-signed certificate, because browsers only allow the microphone on secure pages, so your browser warns once. You can also bring your own certificate (see [Configuration](#configuration)).
+
+For another language, set it during setup: `npm run setup:voice -- --stt-lang de`. Kroko has models for English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+
+## Using it
+
+**Pick a brain.** Open *Settings → Orchestrator*. Four choices:
+
+| Option | What you need | Good for |
+|---|---|---|
+| Claude API | An Anthropic API key, or `ant auth login` on the server | Best delegation quality, prompt caching |
+| Claude Code | `claude` installed and signed in on the server | Using your Claude subscription |
+| Another coding agent | `opencode`, `agy`, `gemini` or Codex (via its ACP adapter) | Using the agent you already pay for |
+| OpenAI-compatible | A key for OpenAI, OpenRouter, Gemini or Groq, or a local Ollama | Anything else |
+
+**Add machines.** The herdr on the Vicar server shows up by itself. For other machines, go to *Settings → Machines → Add machine*:
+
+- **SSH** is the built-in client. The easiest login is *A Vicar key*: Vicar generates a key pair and shows you one line to paste on the remote machine. On first connect it shows the server's host key fingerprint for you to confirm, like `ssh` does.
+- **System ssh** uses the `ssh` command with your `~/.ssh/config`, agent, ProxyJump and so on, like `herdr --remote`. Vicar stores no credentials for these.
+- **This server** adds another herdr session on the same machine.
+
+**Talk.** Hold the microphone button, or hold Space, while you speak. Let go, and Vicar answers. Tap instead of holding to keep listening until the next tap. In *Hands-free* mode Vicar listens continuously and replies whenever you pause. Talk over it to interrupt; Esc stops it.
+
+Things you can say:
+
+- "What's everyone working on?"
+- "Start Claude in the shop project and have it fix the failing tests."
+- "Tell the codex agent to commit, then summarize the diff for me."
+- "Who needs my input? … Tell it yes."
+- "Remember that I always want pnpm, never npm."
+
+Before risky actions (answering an agent's permission prompt, interrupting, closing a session, running a command) Vicar asks first. Say "yes" or "no", or click.
+
+**Look yourself.** Click a session in the sidebar to see its terminal live, switch between the current screen and scrollback history, send it a message, or press keys like Enter, Esc, Ctrl+C, 1, 2, 3. Click *Orchestrator* at the top of the sidebar to get back.
+
+## How it keeps token use low
+
+An orchestrator that reads terminals all day can burn through tokens. Vicar follows the context-engineering advice Anthropic published for production agents ([Effective context engineering for AI agents](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [How we built our multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)):
+
+- **A small, stable toolset** with token-efficient results. `read_session` returns cleaned, trimmed output, not raw terminal bytes.
+- **A fleet snapshot per turn, diffed.** Unchanged since last time? The model gets one line instead of the whole list.
+- **Memory on demand.** Only your short core preferences are always present, and only once per conversation. Projects and playbooks are pulled in when your request mentions them.
+- **Prompt caching and tool-result clearing** on the Claude API, so old screen reads don't accumulate.
+- **A fresh conversation with a recap** after a configurable number of turns, instead of an ever-growing history.
+- **Agents do the work.** The orchestrator delegates with clear, self-contained instructions and waits for status events instead of polling.
+- **Summaries only when they matter.** By default the orchestrator only reports results of tasks it dispatched; other agents finishing get a short notice, with no model call.
+
+## Memory and self-improvement
+
+Vicar's memory is its own design: preferences and rules (always in mind, under a hard size budget), playbooks (workflows it picked up), notes, a project atlas learned from your sessions, and a journal of turns.
+
+It improves from evidence, not guesses. Corrections ("no, I meant…"), explicit requests ("remember…"), declined actions, failed tools and repeated workflows raise a *salience* score. Past a threshold, and when you are idle, a cheap model reviews the journal and proposes at most two changes, each with quoted evidence. Every change is gated (no secrets, no instructions that weaken safety), new items start on trial, items that keep helping are promoted, and unhelpful or stale ones fade out. You can switch learning to *Ask first* or *Off*, and undo anything in *Memory → Recent changes*. Details: [docs/memory.md](docs/memory.md).
+
+## Security
+
+- **One password.** It's run through scrypt to derive two keys: one encrypts the vault (AES-256-GCM), the other is only verified. Neither the password nor the vault key is ever written to disk. Vicar starts locked and unlocks when you sign in.
+- **What's in the vault:** SSH private keys, passphrases, passwords, the Vicar key pair, and API keys. Host fingerprints and machine addresses are in there too.
+- **Sign-in sessions** are random tokens held in memory, in `HttpOnly; SameSite=Strict` cookies (plus `Secure` over HTTPS), with login rate limiting. State-changing requests and WebSockets must come from the same origin.
+- **The orchestrator brain is boxed in.** Claude Code runs with no built-in tools, only Vicar's. ACP agents get their permission requests denied unless the request is for a Vicar tool.
+- **Strict CSP**, no third-party scripts, no CDN, no telemetry.
+
+More in [docs/security.md](docs/security.md).
+
+## Configuration
+
+Settings live in `data/settings.json`, and most can be changed in the web UI. Environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `VICAR_PORT` / `VICAR_HOST` | `3077` / `0.0.0.0` | Listen address |
+| `VICAR_TLS` | on | `off` for plain HTTP behind a TLS reverse proxy |
+| `VICAR_TLS_CERT` / `VICAR_TLS_KEY` | self-signed | Your own certificate files |
+| `VICAR_DATA_DIR` | `./data` | Vault, settings, memory, models |
+| `VICAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `VICAR_KROKO_PORT` | `6016` | Port of the local Kroko process |
+
+Forgot the password? `npx vicar reset-password` deletes the password and the vault. Saved machines and keys are lost then; memory and settings stay.
+
+To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
+
+## Requirements and footprint
+
+- Node.js 20.11+, herdr 0.9+.
+- Kroko's prebuilt server is for Linux x86-64. On other platforms, run Kroko elsewhere and point Vicar at it, or use the browser's speech recognition.
+- Kokoro needs about 900 MB of RAM in full precision (or about 500 MB in *Compact* mode) and speaks about twice as fast as real time on three CPU cores.
+
+## Development
+
+```sh
+npm test          # unit and integration tests (vault, auth, herdr protocol, SSH, memory, speech)
+npm run check     # syntax check of every file
+npm run dev       # restart on changes
+```
+
+The code is plain Node.js ES modules on the server and plain ES modules in the browser, with no build step. Architecture overview: [docs/architecture.md](docs/architecture.md).
+
+## Licenses
+
+Vicar is MIT licensed. It downloads, but does not ship, these models and binaries:
+
+- [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model: Apache 2.0, run through [kokoro-js](https://www.npmjs.com/package/kokoro-js).
+- [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models: CC BY-SA 4.0 by Banafo. The server binary comes from [kroko.ai](https://docs.kroko.ai); see [kroko-onnx](https://github.com/kroko-ai/kroko-onnx).
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime): MIT.

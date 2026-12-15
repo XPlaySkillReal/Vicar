@@ -1,0 +1,668 @@
+import { h, clear, icon } from '../dom.js';
+import { get, post, put, del } from '../api.js';
+import { state, set, on } from '../store.js';
+import { saveSettings, applyTheme } from '../main.js';
+import { toast } from '../toast.js';
+
+const SECTIONS = [
+  ['machines', 'Machines'],
+  ['orchestrator', 'Orchestrator'],
+  ['voice', 'Voice'],
+  ['notifications', 'Notifications'],
+  ['appearance', 'Appearance'],
+  ['security', 'Security'],
+];
+
+const THEMES = [
+  ['vestry', 'Vestry', 'Warm dark, brass accent'],
+  ['parchment', 'Parchment', 'Warm light, oxblood accent'],
+  ['nocturne', 'Nocturne', 'Deep navy, teal accent'],
+  ['phosphor', 'Phosphor', 'Green terminal glow'],
+  ['slate', 'Slate', 'Clean light, blue accent'],
+  ['contrast', 'High contrast', 'Maximum legibility'],
+];
+
+let open = null;
+
+export function openSettings(section = 'machines') {
+  if (open) return open.show(section);
+  open = new SettingsModal(section);
+}
+
+class SettingsModal {
+  constructor(section) {
+    this.section = section;
+    this.nav = h('nav.modal-nav', h('h3', 'Settings'));
+    this.title = h('h4');
+    this.content = h('div.modal-content');
+    this.backdrop = h(
+      'div.modal-backdrop',
+      { onclick: (ev) => ev.target === this.backdrop && this.close() },
+      h(
+        'div.modal',
+        { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' },
+        this.nav,
+        h(
+          'div.modal-body',
+          h('div.modal-head', this.title, h('button.icon-btn', { onclick: () => this.close(), 'aria-label': 'Close settings' }, icon('close'))),
+          this.content,
+        ),
+      ),
+    );
+    this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
+    window.addEventListener('keydown', this.onKey);
+    this.unsubs = [on(['settings', 'voice', 'fleet', 'machines', 'secrets', 'vicarKey'], () => this.renderSoon())];
+    document.body.append(this.backdrop);
+    this.show(section);
+    this.refreshMachines();
+  }
+
+  close() {
+    this.unsubs.forEach((u) => u());
+    window.removeEventListener('keydown', this.onKey);
+    this.backdrop.remove();
+    open = null;
+  }
+
+  show(section) {
+    this.section = section;
+    clear(
+      this.nav,
+      h('h3', 'Settings'),
+      SECTIONS.map(([id, label]) => h('button.nav-item' + (id === section ? '.active' : ''), { onclick: () => this.show(id) }, label)),
+    );
+    this.title.textContent = SECTIONS.find(([id]) => id === section)?.[1] ?? '';
+    this.render();
+  }
+
+  renderSoon() {
+    // Don't re-render while the user is typing in a field.
+    if (this.content.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+    clearTimeout(this.t);
+    this.t = setTimeout(() => this.render(), 50);
+  }
+
+  render() {
+    const fn = this[`render_${this.section}`];
+    const scroll = this.content.scrollTop;
+    clear(this.content, fn.call(this));
+    this.content.scrollTop = scroll;
+  }
+
+  async refreshMachines() {
+    try {
+      set('machines', await get('/api/machines'));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ------------------------------------------------------------ machines
+  render_machines() {
+    const live = new Map(state.fleet.tree.map((m) => [m.id, m]));
+    const local = state.fleet.tree.find((m) => m.id === 'local');
+    const card = (def, m) => {
+      const status = m?.status ?? (def.enabled ? 'connecting' : 'idle');
+      const desc =
+        def.kind === 'ssh' ? `${def.username}@${def.host}${def.port !== 22 ? ':' + def.port : ''}` : def.kind === 'openssh' ? `ssh ${def.target}` : def.socketPath || `local herdr${def.session ? ` (session ${def.session})` : ''}`;
+      const untrusted = m?.errorCode === 'HOSTKEY_UNTRUSTED' && m.seenHostKey;
+      return h(
+        'div.machine-card',
+        h(`span.dot.${status}`),
+        h(
+          'div',
+          { style: { minWidth: 0 } },
+          h('div', h('strong', def.label), ' ', h('span.faint', desc)),
+          m?.version ? h('div.faint', { style: { fontSize: '12px' } }, `herdr ${m.version}`) : null,
+          m?.error ? h('div.err', m.error) : null,
+          untrusted
+            ? h(
+                'div.callout.warn',
+                { style: { margin: '8px 0 0' } },
+                'First connection. The server identifies itself with ',
+                h('code', m.seenHostKey),
+                '. If that matches the server (',
+                h('code', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'),
+                '), trust it.',
+                h('div', { style: { marginTop: '8px' } }, h('button.btn.small.primary', { onclick: () => this.trust(def.id, m.seenHostKey) }, 'Trust this server')),
+              )
+            : null,
+        ),
+        def.id === 'local'
+          ? h('span.badge', 'this server')
+          : h(
+              'div.row',
+              { style: { gap: '4px' } },
+              h('button.icon-btn', { title: 'Reconnect', onclick: () => post(`/api/machines/${def.id}/reconnect`) }, icon('refresh')),
+              h('button.icon-btn', { title: 'Edit', onclick: () => this.machineDialog(def) }, icon('edit')),
+              h('button.icon-btn', { title: 'Remove', onclick: () => this.removeMachine(def) }, icon('trash')),
+            ),
+      );
+    };
+    return [
+      h('p.muted', { style: { marginTop: 0 } }, 'Vicar connects to herdr on each machine and shows every agent session running there. Connection details are stored encrypted with your password.'),
+      local ? card({ id: 'local', label: local.label, kind: 'local' }, local) : null,
+      state.machines.map((def) => card(def, live.get(def.id))),
+      h('div.row', { style: { marginTop: '16px' } }, h('button.btn.primary', { onclick: () => this.machineDialog() }, icon('plus'), 'Add machine')),
+    ];
+  }
+
+  async trust(id, fingerprint) {
+    try {
+      await post(`/api/machines/${id}/trust`, { fingerprint });
+      await this.refreshMachines();
+      toast('Trusted. Connecting…');
+    } catch (err) {
+      toast(err.message, { level: 'warn' });
+    }
+  }
+
+  async removeMachine(def) {
+    if (!confirm(`Remove ${def.label}? Its sessions disappear from Vicar; nothing changes on the machine.`)) return;
+    await del(`/api/machines/${def.id}`);
+    await this.refreshMachines();
+  }
+
+  machineDialog(existing = null) {
+    const m = existing ?? { kind: 'ssh', port: 22, auth: { type: state.boot?.hasSshAgent ? 'agent' : 'vicar-key' }, enabled: true };
+    const f = {
+      label: h('input.input', { value: m.label ?? '', placeholder: 'e.g. build server', maxLength: 40, required: true }),
+      host: h('input.input', { value: m.host ?? '', placeholder: 'host name or IP' }),
+      port: h('input.input', { value: m.port ?? 22, type: 'number', min: 1, max: 65535 }),
+      username: h('input.input', { value: m.username ?? '', placeholder: 'user', autocomplete: 'off' }),
+      target: h('input.input', { value: m.target ?? '', placeholder: 'user@host or a Host from ~/.ssh/config' }),
+      session: h('input.input', { value: m.session ?? '', placeholder: 'default' }),
+      socketPath: h('input.input', { value: m.socketPath ?? '', placeholder: 'found automatically' }),
+      privateKey: h('textarea.input.mono', { rows: 5, placeholder: existing?.auth?.hasPrivateKey ? 'Stored. Paste a new key to replace it.' : '-----BEGIN OPENSSH PRIVATE KEY-----', style: { fontSize: '12px' } }),
+      passphrase: h('input.input', { type: 'password', placeholder: existing?.auth?.hasPassphrase ? 'Stored. Type to replace.' : 'only if the key has one', autocomplete: 'new-password' }),
+      password: h('input.input', { type: 'password', placeholder: existing?.auth?.hasPassword ? 'Stored. Type to replace.' : '', autocomplete: 'new-password' }),
+    };
+    let kind = m.kind;
+    let authType = m.auth?.type ?? 'agent';
+    let trustFingerprint = null;
+    const result = h('div');
+    const body = h('div');
+    const kindSeg = h('div.segmented');
+
+    const collect = () => ({
+      id: existing?.id,
+      label: f.label.value,
+      kind,
+      host: f.host.value,
+      port: Number(f.port.value) || 22,
+      username: f.username.value,
+      target: f.target.value,
+      session: f.session.value,
+      socketPath: f.socketPath.value,
+      trustFingerprint,
+      auth: { type: authType, privateKey: f.privateKey.value, passphrase: f.passphrase.value, password: f.password.value },
+    });
+
+    // A div, not a button: some options contain their own inputs.
+    const choice = (id, t, d, extra) =>
+      h(
+        'div.choice' + (authType === id ? '.on' : ''),
+        {
+          role: 'radio',
+          tabindex: 0,
+          'aria-checked': String(authType === id),
+          onclick: () => {
+            if (authType === id) return;
+            authType = id;
+            draw();
+          },
+          onkeydown: (ev) => {
+            if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === ev.currentTarget) {
+              ev.preventDefault();
+              authType = id;
+              draw();
+            }
+          },
+        },
+        h('input', { type: 'radio', checked: authType === id, tabindex: -1, 'aria-hidden': 'true' }),
+        h('div', h('div.t', t), h('div.d', d), authType === id ? extra : null),
+      );
+
+    const vicarKeyBox = () => {
+      if (!state.vicarKey) {
+        return h(
+          'div',
+          { style: { marginTop: '8px' } },
+          h(
+            'button.btn.small',
+            {
+              type: 'button',
+              onclick: async (ev) => {
+                ev.stopPropagation();
+                const res = await post('/api/keys/generate');
+                set('vicarKey', res.publicKey);
+                draw();
+              },
+            },
+            'Generate key',
+          ),
+        );
+      }
+      const line = `echo '${state.vicarKey}' >> ~/.ssh/authorized_keys`;
+      return h(
+        'div',
+        { style: { marginTop: '8px' }, onclick: (ev) => ev.stopPropagation() },
+        h('div.d', 'Run this once on the remote machine as that user:'),
+        h('code.pubkey.mono', line),
+        h('button.btn.small', { type: 'button', style: { marginTop: '6px' }, onclick: () => navigator.clipboard?.writeText(line).then(() => toast('Copied.', { timeout: 1500 })) }, 'Copy'),
+      );
+    };
+
+    const draw = () => {
+      clear(
+        kindSeg,
+        [
+          ['ssh', 'SSH'],
+          ['openssh', 'System ssh'],
+          ['local', 'This server'],
+        ].map(([id, label]) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: kind === id ? 'on' : '',
+              onclick: () => {
+                kind = id;
+                draw();
+              },
+            },
+            label,
+          ),
+        ),
+      );
+      let fields;
+      if (kind === 'ssh') {
+        fields = [
+          h('div.grid2', h('div.field', h('label', 'Host'), f.host), h('div.field', h('label', 'User'), f.username)),
+          h('div.field', { style: { maxWidth: '140px' } }, h('label', 'Port'), f.port),
+          h('div.label', { style: { marginBottom: '8px' } }, 'Sign in with'),
+          h(
+            'div.choice-list',
+            choice('vicar-key', 'A Vicar key (recommended)', 'Vicar makes its own key pair. You add the public key to the server once.', vicarKeyBox()),
+            state.boot?.hasSshAgent ? choice('agent', 'My SSH agent', 'Uses the keys loaded in the SSH agent of the user running Vicar.') : null,
+            choice('key', 'A private key', 'Paste a key. It is stored encrypted, never in plain text.', h('div', { style: { marginTop: '8px' }, onclick: (e) => e.stopPropagation() }, f.privateKey, h('div', { style: { marginTop: '8px' } }, f.passphrase))),
+            choice('password', 'A password', 'Works, but keys are safer.', h('div', { style: { marginTop: '8px' }, onclick: (e) => e.stopPropagation() }, f.password)),
+          ),
+        ];
+      } else if (kind === 'openssh') {
+        fields = [
+          h('div.callout', 'Uses the ssh command and ~/.ssh/config of the user running Vicar, like ', h('code', 'herdr --remote'), '. Keys and host checks are handled by OpenSSH.'),
+          h('div.field', h('label', 'SSH target'), f.target),
+          h('div.field', { style: { maxWidth: '140px' } }, h('label', 'Port (optional)'), f.port),
+          h('button.btn.small', { type: 'button', onclick: () => importHerdr() }, 'Pick from herdr machines'),
+        ];
+      } else {
+        fields = [h('div.callout', 'Another herdr instance on this server, for example a named session.'), h('div.field', h('label', 'Socket path (optional)'), f.socketPath)];
+      }
+      clear(
+        body,
+        h('div.field', h('label', 'Name'), f.label),
+        h('div.field', h('label', 'How to connect'), kindSeg),
+        fields,
+        h('div.field', { style: { maxWidth: '260px', marginTop: '12px' } }, h('label', 'herdr session (optional)'), f.session, h('span.hint', 'Leave empty for the default session.')),
+      );
+    };
+
+    const importHerdr = async () => {
+      const list = await get('/api/herdr/saved-machines');
+      if (!list.length) return toast('herdr has no saved machines on this server.');
+      const pick = list[0];
+      f.target.value = pick.target;
+      if (!f.label.value) f.label.value = pick.label;
+      if (pick.session) f.session.value = pick.session;
+      toast(list.length > 1 ? `Filled in ${pick.label}. ${list.length - 1} more are saved in herdr.` : `Filled in ${pick.label}.`);
+    };
+
+    const test = async () => {
+      clear(result, h('div.callout', 'Connecting…'));
+      try {
+        const r = await post('/api/machines/test', collect());
+        if (r.ok) {
+          clear(result, h('div.callout', h('strong', 'Connected. '), `herdr ${r.version ?? ''} with ${r.agents} agent session${r.agents === 1 ? '' : 's'}.`));
+          if (r.hostKey) trustFingerprint = r.hostKey;
+        } else if (r.code === 'HOSTKEY_UNTRUSTED' && r.fingerprint) {
+          clear(
+            result,
+            h(
+              'div.callout.warn',
+              h('strong', 'Is this the right server? '),
+              'It identifies itself with ',
+              h('code', r.fingerprint),
+              '. Compare with ',
+              h('code', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'),
+              ' on the server.',
+              h(
+                'div',
+                { style: { marginTop: '8px' } },
+                h(
+                  'button.btn.small.primary',
+                  {
+                    type: 'button',
+                    onclick: () => {
+                      trustFingerprint = r.fingerprint;
+                      test();
+                    },
+                  },
+                  'Trust and test again',
+                ),
+              ),
+            ),
+          );
+        } else {
+          clear(result, h('div.callout.bad', r.code === 'HOSTKEY_MISMATCH' ? h('strong', 'Host key changed! ') : null, r.error));
+        }
+      } catch (err) {
+        clear(result, h('div.callout.bad', err.message));
+      }
+    };
+
+    const close = () => backdrop.remove();
+    const backdrop = h(
+      'div.modal-backdrop',
+      { onclick: (ev) => ev.target === backdrop && close() },
+      h(
+        'form.dialog',
+        {
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            try {
+              if (existing) await put(`/api/machines/${existing.id}`, collect());
+              else await post('/api/machines', collect());
+              await this.refreshMachines();
+              close();
+              toast(`${f.label.value} saved. Connecting…`);
+            } catch (err) {
+              clear(result, h('div.callout.bad', err.message));
+            }
+          },
+        },
+        h('h4', existing ? `Edit ${existing.label}` : 'Add a machine'),
+        body,
+        result,
+        h('div.row', { style: { marginTop: '8px' } }, h('button.btn', { type: 'button', onclick: test }, 'Test connection'), h('span.grow'), h('button.btn', { type: 'button', onclick: close }, 'Cancel'), h('button.btn.primary', { type: 'submit' }, 'Save')),
+      ),
+    );
+    draw();
+    document.body.append(backdrop);
+    f.label.focus();
+  }
+
+  // ------------------------------------------------------------ orchestrator
+  render_orchestrator() {
+    const o = state.settings.orchestrator;
+    const presets = state.boot.presets;
+    const brains = [
+      ['anthropic', 'Claude API', 'Best results. Uses an Anthropic API key or your `ant auth login` sign-in. Billed per token.'],
+      ['claude-code', 'Claude Code', 'Runs the claude CLI installed on this server, with your Claude subscription. No API key needed.'],
+      ['acp', 'Another coding agent', 'OpenCode, Antigravity, Gemini CLI or Codex, through the Agent Client Protocol.'],
+      ['openai', 'OpenAI-compatible API', 'OpenAI, OpenRouter, Gemini, Groq, or a local model with Ollama.'],
+    ];
+    const pickBrain = (id) => saveSettings({ orchestrator: { brain: id } });
+    const save = (patch) => saveSettings({ orchestrator: patch }).catch((err) => toast(err.message, { level: 'warn' }));
+    const input = (value, onchange, props = {}) => h('input.input', { value: value ?? '', onchange: (ev) => onchange(ev.target.value), ...props });
+    const select = (value, options, onchange) =>
+      h('select.input', { onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+
+    let details;
+    if (o.brain === 'anthropic') {
+      details = [
+        this.secretField('anthropicApiKey', 'Anthropic API key', 'Optional if you signed in with `ant auth login` on this server. Stored encrypted.'),
+        h(
+          'div.grid2',
+          h('div.field', h('label', 'Model'), select(o.anthropic.model, [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5'], ['claude-haiku-5-5', 'Claude Haiku 5.5'], ['claude-fable-5-2', 'Claude Fable 5.2']], (v) => save({ anthropic: { model: v } }))),
+          h('div.field', h('label', 'Effort'), select(o.anthropic.effort, [['low', 'Low (fast, fewest tokens)'], ['medium', 'Medium'], ['high', 'High']], (v) => save({ anthropic: { effort: v } }))),
+        ),
+      ];
+    } else if (o.brain === 'openai') {
+      const p = presets.openai[o.openai.preset] ?? presets.openai.custom;
+      details = [
+        h(
+          'div.field',
+          h('label', 'Provider'),
+          select(
+            o.openai.preset,
+            Object.entries(presets.openai).map(([k, v]) => [k, v.label]),
+            (v) => save({ openai: { preset: v, baseUrl: presets.openai[v].baseUrl, model: presets.openai[v].model } }),
+          ),
+        ),
+        o.openai.preset === 'custom' ? h('div.field', h('label', 'Base URL'), input(o.openai.baseUrl, (v) => save({ openai: { baseUrl: v } }), { placeholder: 'https://…/v1' })) : null,
+        h('div.field', h('label', 'Model'), input(o.openai.model, (v) => save({ openai: { model: v } }))),
+        p.needsKey !== false || o.openai.preset === 'custom' ? this.secretField(`openaiApiKey:${o.openai.preset}`, `${p.label} API key`, 'Stored encrypted.') : null,
+      ];
+    } else if (o.brain === 'claude-code') {
+      details = [
+        h('div.callout', 'Vicar starts ', h('code', 'claude -p'), ' with only its own tools: it cannot touch files or run commands on this server by itself.'),
+        h('div.grid2', h('div.field', h('label', 'Command'), input(o.claudeCode.command, (v) => save({ claudeCode: { command: v } }))), h('div.field', h('label', 'Model (optional)'), input(o.claudeCode.model, (v) => save({ claudeCode: { model: v } }), { placeholder: 'default, or sonnet / haiku / opus' }))),
+      ];
+    } else {
+      details = [
+        h('div.field', h('label', 'Agent'), select(o.acp.preset, Object.entries(presets.acp).map(([k, v]) => [k, v.label]), (v) => save({ acp: { preset: v, command: presets.acp[v].command } }))),
+        h('div.field', h('label', 'Command'), input(o.acp.command, (v) => save({ acp: { command: v } })), h('span.hint', 'Vicar only approves its own tools for this agent; it denies everything else it asks for.')),
+      ];
+    }
+
+    return [
+      h(
+        'div.choice-list',
+        brains.map(([id, t, d]) =>
+          h(
+            'button.choice' + (o.brain === id ? '.on' : ''),
+            { type: 'button', onclick: () => pickBrain(id) },
+            h('input', { type: 'radio', checked: o.brain === id, tabindex: -1, 'aria-hidden': 'true' }),
+            h('div', h('div.t', t), h('div.d', d)),
+          ),
+        ),
+      ),
+      details,
+      h('div.section', { style: { marginTop: '24px' } }),
+      h(
+        'div.grid2',
+        h('div.field', h('label', 'Reply language'), input(o.language, (v) => save({ language: v }), { placeholder: 'English' }), h('span.hint', 'Pick a voice that speaks it, too.')),
+        h('div.field', h('label', 'Fresh start after'), select(String(o.historyTurns), [['12', '12 turns (cheapest)'], ['24', '24 turns'], ['48', '48 turns']], (v) => save({ historyTurns: Number(v) })), h('span.hint', 'Then Vicar continues with a short recap, which keeps token use low.')),
+      ),
+      h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), 'Ask before risky actions (closing sessions, answering prompts, running commands)'),
+      h('div.field', { style: { maxWidth: '360px' } }, h('label', 'Model for memory reflection'), input(state.settings.memory.reflectionModel, (v) => saveSettings({ memory: { reflectionModel: v } }), { placeholder: 'automatic (a small, cheap model)' })),
+    ];
+  }
+
+  secretField(name, label, hint) {
+    const has = state.secrets.includes(name);
+    const inputEl = h('input.input', { type: 'password', placeholder: has ? 'Saved. Paste a new one to replace it.' : 'Paste key', autocomplete: 'off' });
+    return h(
+      'div.field',
+      h('label', label, has ? h('span.badge.ok', { style: { marginLeft: '8px' } }, 'saved') : null),
+      h(
+        'div.row',
+        h('div.grow', inputEl),
+        h(
+          'button.btn',
+          {
+            type: 'button',
+            onclick: async () => {
+              if (!inputEl.value.trim()) return;
+              const res = await put(`/api/secrets/${encodeURIComponent(name)}`, { value: inputEl.value });
+              inputEl.value = '';
+              set('secrets', res.secrets);
+              toast('Saved encrypted.', { timeout: 2000 });
+            },
+          },
+          'Save',
+        ),
+        has
+          ? h(
+              'button.btn.ghost',
+              {
+                type: 'button',
+                onclick: async () => {
+                  const res = await del(`/api/secrets/${encodeURIComponent(name)}`);
+                  set('secrets', res.secrets);
+                },
+              },
+              'Remove',
+            )
+          : null,
+      ),
+      h('span.hint', hint),
+    );
+  }
+
+  // ------------------------------------------------------------ voice
+  render_voice() {
+    const v = state.settings.voice;
+    const st = state.voice ?? { stt: {}, tts: {} };
+    const save = (patch) => saveSettings({ voice: patch });
+    const langNames = { en: 'English', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', nl: 'Dutch', pt: 'Portuguese', sv: 'Swedish', tr: 'Turkish', he: 'Hebrew' };
+    const sttInstalled = st.stt.installedLanguages ?? [];
+    const ttsState = st.tts.error ? h('span.badge.bad', 'unavailable') : st.tts.ready ? h('span.badge.ok', 'ready') : st.tts.loading ? h('span.badge.warn', 'loading…') : null;
+    return [
+      h('div.section', h('h2', 'Listening'), h('p', 'Kroko recognizes speech on this server, in real time and without sending audio anywhere.')),
+      h(
+        'div.grid2',
+        h(
+          'div.field',
+          h('label', 'Recognizer'),
+          h(
+            'select.input',
+            { onchange: (ev) => save({ stt: { engine: ev.target.value } }) },
+            h('option', { value: 'kroko', selected: v.stt.engine === 'kroko' }, 'Kroko (on this server)'),
+            h('option', { value: 'browser', selected: v.stt.engine === 'browser' }, 'Browser speech recognition'),
+          ),
+        ),
+        h(
+          'div.field',
+          h('label', 'Language you speak'),
+          h('select.input', { onchange: (ev) => save({ stt: { language: ev.target.value } }) }, Object.entries(langNames).map(([k, n]) => h('option', { value: k, selected: v.stt.language === k }, n + (sttInstalled.includes(k) ? '' : v.stt.engine === 'kroko' ? ' (not installed)' : '')))),
+        ),
+      ),
+      v.stt.engine === 'kroko' && !st.stt.installed
+        ? h('div.callout.warn', 'Kroko is not installed for this language yet. On the server, run ', h('code', `npm run setup:voice -- --stt-lang ${v.stt.language}`), '. Until then, Vicar uses the browser recognizer where available.')
+        : null,
+      st.stt.error && st.stt.installed ? h('div.callout.bad', st.stt.error) : null,
+      h('div.field', h('label', 'External Kroko server (optional)'), h('input.input', { value: v.stt.krokoUrl, placeholder: 'ws://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) })),
+
+      h('div.section', { style: { marginTop: '24px' } }, h('h2', 'Speaking ', ttsState), h('p', 'Kokoro is a small open voice model (Apache 2.0) that runs on this server.')),
+      h(
+        'div.grid2',
+        h(
+          'div.field',
+          h('label', 'Voice engine'),
+          h(
+            'select.input',
+            { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
+            h('option', { value: 'kokoro', selected: v.tts.engine === 'kokoro' }, 'Kokoro (natural, on this server)'),
+            h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, "Browser's built-in voice"),
+            h('option', { value: 'off', selected: v.tts.engine === 'off' }, 'Off (text only)'),
+          ),
+        ),
+        h('div.field', h('label', 'Voice'), h('select.input', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, (st.tts.voices ?? []).map((x) => h('option', { value: x.id, selected: v.tts.voice === x.id }, x.label)))),
+      ),
+      h(
+        'div.grid2',
+        h('div.field', h('label', `Speed ${Number(v.tts.speed).toFixed(2)}×`), h('input', { type: 'range', min: 0.8, max: 1.4, step: 0.05, value: v.tts.speed, onchange: (ev) => save({ tts: { speed: Number(ev.target.value) } }) })),
+        h(
+          'div.field',
+          h('label', 'Model precision'),
+          h(
+            'select.input',
+            { onchange: (ev) => save({ tts: { dtype: ev.target.value } }) },
+            h('option', { value: 'fp32', selected: v.tts.dtype === 'fp32' }, 'Full (fastest on most CPUs, ~900 MB RAM)'),
+            h('option', { value: 'q8', selected: v.tts.dtype === 'q8' }, 'Compact (~500 MB RAM, slower)'),
+          ),
+        ),
+      ),
+      st.tts.error ? h('div.callout.bad', st.tts.error) : null,
+      h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), 'Play a sample'),
+      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, 'Kokoro voices: Apache 2.0. Kroko community models: CC BY-SA 4.0, by Banafo.'),
+    ];
+  }
+
+  // ------------------------------------------------------------ notifications
+  render_notifications() {
+    const n = state.settings.notifications;
+    const save = (patch) => saveSettings({ notifications: patch });
+    return [
+      h('label.switch', h('input', { type: 'checkbox', checked: n.announceBlocked, onchange: (ev) => save({ announceBlocked: ev.target.checked }) }), 'Tell me when an agent needs my input'),
+      h('label.switch', h('input', { type: 'checkbox', checked: n.announceDone, onchange: (ev) => save({ announceDone: ev.target.checked }) }), 'Tell me when an agent finishes'),
+      h('div.field', { style: { marginTop: '16px' } }, h('label', 'Spoken summaries'),
+        h(
+          'div.choice-list',
+          [
+            ['tasks', 'For tasks I gave through Vicar', 'Vicar reads the result and tells you what came out. Recommended.'],
+            ['all', 'For every agent', 'Uses more tokens: one short orchestrator turn per finished agent.'],
+            ['off', 'Never', 'Only a short notice, no model involved.'],
+          ].map(([id, t, d]) =>
+            h('button.choice' + (n.summarize === id ? '.on' : ''), { type: 'button', onclick: () => save({ summarize: id }) }, h('input', { type: 'radio', checked: n.summarize === id, tabindex: -1, 'aria-hidden': 'true' }), h('div', h('div.t', t), h('div.d', d))),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  // ------------------------------------------------------------ appearance
+  render_appearance() {
+    const cur = state.settings.ui.theme;
+    return [
+      h(
+        'div.themes',
+        THEMES.map(([id, name, desc]) =>
+          h(
+            'button.theme-card' + (cur === id ? '.on' : ''),
+            {
+              type: 'button',
+              'data-theme': id,
+              onclick: async () => {
+                applyTheme(id);
+                await saveSettings({ ui: { theme: id } });
+              },
+            },
+            h(
+              'div.swatch',
+              { style: { background: 'var(--bg)' } },
+              h('div.a', { style: { background: 'var(--bg-sunken)' } }),
+              h('div.b', h('i', { style: { background: 'var(--text)', width: '70%' } }), h('i', { style: { background: 'var(--text-faint)', width: '50%' } }), h('i', { style: { background: 'var(--accent)', width: '35%' } })),
+            ),
+            h('div.name', name, h('div.faint', { style: { fontWeight: 400, fontSize: '12px' } }, desc)),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  // ------------------------------------------------------------ security
+  render_security() {
+    const cur = h('input.input', { type: 'password', autocomplete: 'current-password' });
+    const next = h('input.input', { type: 'password', autocomplete: 'new-password', minLength: 10 });
+    const msg = h('div');
+    return [
+      h(
+        'div.callout',
+        'Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys and API keys. After a restart, Vicar stays locked until you sign in.',
+      ),
+      h(
+        'form',
+        {
+          style: { maxWidth: '380px' },
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            try {
+              await post('/api/password', { current: cur.value, next: next.value });
+              clear(msg, h('div.callout', 'Password changed. Other devices were signed out.'));
+              cur.value = next.value = '';
+            } catch (err) {
+              clear(msg, h('div.callout.bad', err.message));
+            }
+          },
+        },
+        h('div.field', h('label', 'Current password'), cur),
+        h('div.field', h('label', 'New password'), next, h('span.hint', 'At least 10 characters.')),
+        msg,
+        h('button.btn.primary', { type: 'submit' }, 'Change password'),
+      ),
+    ];
+  }
+}

@@ -1,0 +1,67 @@
+# Architecture
+
+```
+ Browser (web/)                         Vicar server (src/)                         Machines
+ ─────────────────                      ──────────────────────────                  ─────────────────
+ Sidebar, views  ◄── JSON API ───────►  app.js  (routes, auth, wiring)
+ Voice dock      ◄── WebSocket /ws ──►  hub.js  (events, audio, screens)
+   mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► Kroko process
+   speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro, ONNX)
+                                        orchestrator/ ──── brains/ ─► Claude API / claude -p / ACP / OpenAI
+                                          tools.js ◄── bridge.js ◄── bin/vicar-mcp.js (for CLI brains)
+                                        herdr/fleet.js ─ machine.js ─ transports.js ─► herdr socket
+                                                                         local │ ssh2 │ ssh -L
+                                        memory/ (memory, gate, reflect)
+                                        vault.js, auth.js, crypto.js
+```
+
+## herdr
+
+herdr exposes a JSON API on a unix socket: newline-delimited JSON, one request per connection, plus long-lived `events.subscribe` streams. Vicar keeps one `Machine` per herdr instance:
+
+1. Connect the transport (local socket, the built-in SSH client with stream-local forwarding to the remote socket, or the system `ssh -N -L`).
+2. `ping`, then `session.snapshot` for workspaces, tabs, panes and agents.
+3. Subscribe to structure events (debounced re-snapshot) and to `pane.agent_status_changed` for every agent pane. A 20 s poll catches anything missed.
+4. On failure, reconnect with backoff. Host key problems wait longer and are shown to the user.
+
+`Fleet` merges all machines, gives every agent a global id `<machineId>/<paneId>`, resolves loose references ("api", "build/claude") and emits throttled change events.
+
+## Orchestrator
+
+`Orchestrator` serializes turns: what you say, and events such as "agent X finished your task", go into one queue. Each turn:
+
+1. Builds a compact user message: the memory block (only if changed), a fleet snapshot (or "unchanged"), and your words.
+2. Runs one brain turn, streaming text to the transcript and the voice pipeline sentence by sentence.
+3. Executes tool calls through `ToolRunner`. Risky tools first ask you via a confirmation card and a spoken question.
+4. Records the turn in the memory journal for credit assignment and reflection.
+
+Brains:
+
+- **anthropic**: the Messages API with streaming, a manual tool loop, prompt caching, tool-result clearing (context editing), low effort by default and server-side refusal fallbacks.
+- **openai**: any `/chat/completions` endpoint with streaming tool calls.
+- **claude-code**: a persistent `claude -p --input-format stream-json` process with no built-in tools. It reaches Vicar's tools through `bin/vicar-mcp.js`, a stdio MCP server that forwards to an internal HTTP bridge on a private unix socket, with a per-process token.
+- **acp**: the Agent Client Protocol over stdio (OpenCode, Antigravity, Gemini CLI, Codex and Claude Code adapters), with the same MCP bridge passed in `session/new`.
+
+## Tasks
+
+When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). Status events move it through sent → working → done or blocked. Finishing a tracked task triggers a short orchestrator turn that reads the session and reports the result. Untracked agents get a template notice without a model call, unless you choose otherwise in *Settings → Notifications*.
+
+## Voice
+
+- **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server relays them to the Kroko WebSocket server, which answers with partial and final transcripts. Push-to-talk finishes with a short burst of silence so Kroko finalizes immediately; hands-free submits on Kroko's own endpointing.
+- **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized by Kokoro on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides.
+- **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
+
+## Files in `data/`
+
+| Path | Contents |
+|---|---|
+| `auth.json` | scrypt parameters, salt and the verifier hash |
+| `vault.json` | AES-256-GCM box with machines, keys and API keys |
+| `settings.json` | non-secret settings |
+| `tasks.json` | recent delegated tasks |
+| `memory/` | items, projects, journal, ledger |
+| `tls/` | self-signed certificate |
+| `run/` | the bridge socket and SSH tunnel sockets |
+| `voice/` | Kroko binary, libraries and models, Kokoro cache |
+| `brain/` | working directory of the claude-code brain |

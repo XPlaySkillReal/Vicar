@@ -1,0 +1,34 @@
+# systemd unit for Vicar.
+#
+#   sudo cp deploy/vicar.service /etc/systemd/system/vicar.service
+#   sudo systemctl edit vicar        # adjust User, WorkingDirectory, PATH
+#   sudo systemctl enable --now vicar
+#
+# Run it as the user who runs herdr, so Vicar can reach the local herdr socket
+# (~/.config/herdr/herdr.sock) and that user's ssh-agent / ~/.ssh/config.
+
+[Unit]
+Description=Vicar - voice-first command center for coding agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vicar
+WorkingDirectory=/opt/vicar
+ExecStart=/usr/bin/env node bin/vicar.js
+Environment=NODE_ENV=production
+# Add where herdr, claude, opencode, agy etc. are installed:
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Optional: an ssh-agent socket for "My SSH agent" logins
+# Environment=SSH_AUTH_SOCK=/run/user/1000/ssh-agent.socket
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

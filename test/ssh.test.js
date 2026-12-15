@@ -1,0 +1,94 @@
+// SshTransport against an in-process ssh2 server with throwaway keys. The
+// server forwards streamlocal channels to a fake herdr socket, the same way
+// OpenSSH does for `herdr --remote`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import path from 'node:path';
+import ssh2 from 'ssh2';
+import { tempDir, fakeHerdr } from './helpers.js';
+import { SshTransport, HostKeyError } from '../src/herdr/transports.js';
+import { herdrRequest } from '../src/herdr/rpc.js';
+import { sha256Fingerprint } from '../src/crypto.js';
+
+const { Server, utils } = ssh2;
+const dir = tempDir();
+const herdrSock = path.join(dir, 'herdr.sock');
+const hostKey = utils.generateKeyPairSync('ed25519');
+const userKey = utils.generateKeyPairSync('ed25519');
+const userPub = utils.parseKey(userKey.public);
+const hostFingerprint = sha256Fingerprint(utils.parseKey(hostKey.private).getPublicSSH());
+
+function startSsh() {
+  const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
+    client.on('authentication', (ctx) => {
+      if (ctx.username !== 'dev') return ctx.reject();
+      if (ctx.method === 'password' && ctx.password === 'letmein-123') return ctx.accept();
+      if (ctx.method === 'publickey' && ctx.key.algo === userPub.type && ctx.key.data.equals(userPub.getPublicSSH())) {
+        if (!ctx.signature) return ctx.accept();
+        if (userPub.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true) return ctx.accept();
+      }
+      ctx.reject(['password', 'publickey']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec, _reject, info) => {
+          const stream = acceptExec();
+          // Answer the discovery script like `herdr session list --json`.
+          if (info.command.includes('session list --json')) {
+            stream.write(JSON.stringify({ sessions: [{ name: 'default', default: true, running: true, socket_path: herdrSock }] }) + '\n');
+          }
+          stream.exit(0);
+          stream.end();
+        });
+      });
+      client.on('openssh.streamlocal', (accept, reject, info) => {
+        if (info.socketPath !== herdrSock) return reject();
+        const channel = accept();
+        const sock = net.createConnection(herdrSock);
+        channel.pipe(sock).pipe(channel);
+        sock.on('error', () => channel.end());
+      });
+    });
+    client.on('error', () => {});
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+test('SSH transport: host key trust, key and password auth, herdr over streamlocal', async () => {
+  const herdr = await fakeHerdr(herdrSock, { ping: () => ({ type: 'pong', version: 'test' }) });
+  const server = await startSsh();
+  const port = server.address().port;
+  const base = { host: '127.0.0.1', port, username: 'dev' };
+  try {
+    // Unknown host key: refused, and the fingerprint is reported for the user to confirm.
+    const first = new SshTransport({ ...base, auth: { type: 'password', password: 'letmein-123' } });
+    await assert.rejects(first.connect(), (err) => err instanceof HostKeyError && err.code === 'HOSTKEY_UNTRUSTED' && err.fingerprint === hostFingerprint);
+
+    // A different pinned key: refused as a mismatch.
+    const wrong = new SshTransport({ ...base, hostKey: 'SHA256:' + 'A'.repeat(43), auth: { type: 'password', password: 'letmein-123' } });
+    await assert.rejects(wrong.connect(), (err) => err.code === 'HOSTKEY_MISMATCH');
+
+    // Trusted + password.
+    const pw = new SshTransport({ ...base, hostKey: hostFingerprint, auth: { type: 'password', password: 'letmein-123' } });
+    await pw.connect();
+    assert.equal(pw.socketPath, herdrSock);
+    assert.deepEqual(await herdrRequest(() => pw.open(), 'ping'), { type: 'pong', version: 'test' });
+    pw.close();
+
+    // Trusted + a Vicar key resolved from the vault.
+    const vk = new SshTransport({ ...base, hostKey: hostFingerprint, auth: { type: 'vicar-key', keyName: 'default' } }, { resolveKey: () => ({ privateKey: userKey.private }) });
+    await vk.connect();
+    assert.equal((await herdrRequest(() => vk.open(), 'ping')).type, 'pong');
+    vk.close();
+
+    // Wrong password.
+    const bad = new SshTransport({ ...base, hostKey: hostFingerprint, auth: { type: 'password', password: 'nope' } });
+    await assert.rejects(bad.connect(), /authentication failed/);
+  } finally {
+    server.close();
+    await herdr.close();
+  }
+});

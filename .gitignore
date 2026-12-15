@@ -1,0 +1,8 @@
+# Runtime data: encrypted vault, settings, TLS material, voice models
+data/
+node_modules/
+*.log
+.env
+.env.*
+.DS_Store
+coverage/

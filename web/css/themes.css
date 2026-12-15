@@ -1,0 +1,165 @@
+/* Themes. Every color in the app comes from these variables. */
+
+:root,
+[data-theme='vestry'] {
+  color-scheme: dark;
+  --bg: #15130f;
+  --bg-raised: #1d1a15;
+  --bg-sunken: #100e0b;
+  --bg-hover: #26221b;
+  --line: #2f2a22;
+  --line-strong: #453d31;
+  --text: #ece5d8;
+  --text-soft: #b9b0a0;
+  --text-faint: #7f7767;
+  --accent: #d9a54a;
+  --accent-ink: #1a1406;
+  --accent-soft: rgba(217, 165, 74, 0.14);
+  --danger: #e0715c;
+  --ok: #8cbf7a;
+  --st-working: #d9a54a;
+  --st-blocked: #e0715c;
+  --st-done: #8cbf7a;
+  --st-idle: #7f8a8f;
+  --st-unknown: #5d574c;
+  --term-bg: #0f0d0a;
+  --term-text: #e4dccd;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+}
+
+[data-theme='parchment'] {
+  color-scheme: light;
+  --bg: #f3eee4;
+  --bg-raised: #fbf8f2;
+  --bg-sunken: #e9e2d4;
+  --bg-hover: #ebe4d6;
+  --line: #ddd3c1;
+  --line-strong: #c6b9a2;
+  --text: #221d16;
+  --text-soft: #5b5244;
+  --text-faint: #8a7f6d;
+  --accent: #9b2f2f;
+  --accent-ink: #fff8f0;
+  --accent-soft: rgba(155, 47, 47, 0.1);
+  --danger: #b3261e;
+  --ok: #3f7a3a;
+  --st-working: #b7791f;
+  --st-blocked: #b3261e;
+  --st-done: #3f7a3a;
+  --st-idle: #8a8f93;
+  --st-unknown: #b5ab98;
+  --term-bg: #1f1b16;
+  --term-text: #efe8da;
+  --shadow: 0 18px 40px rgba(60, 45, 20, 0.18);
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+}
+
+[data-theme='nocturne'] {
+  color-scheme: dark;
+  --bg: #0e1320;
+  --bg-raised: #151c2d;
+  --bg-sunken: #0a0e18;
+  --bg-hover: #1c2539;
+  --line: #222c42;
+  --line-strong: #33405c;
+  --text: #dde3f0;
+  --text-soft: #a3adc2;
+  --text-faint: #6c7790;
+  --accent: #4fb3a9;
+  --accent-ink: #04201d;
+  --accent-soft: rgba(79, 179, 169, 0.14);
+  --danger: #ef7d7d;
+  --ok: #7cc79a;
+  --st-working: #e3b35c;
+  --st-blocked: #ef7d7d;
+  --st-done: #7cc79a;
+  --st-idle: #7b879e;
+  --st-unknown: #4b5670;
+  --term-bg: #090d16;
+  --term-text: #d7deeb;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  --font-display: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+[data-theme='phosphor'] {
+  color-scheme: dark;
+  --bg: #070a07;
+  --bg-raised: #0c120c;
+  --bg-sunken: #040604;
+  --bg-hover: #122012;
+  --line: #163016;
+  --line-strong: #1f4a1f;
+  --text: #b8f5b0;
+  --text-soft: #7fcf78;
+  --text-faint: #4d8a48;
+  --accent: #6cf06a;
+  --accent-ink: #031203;
+  --accent-soft: rgba(108, 240, 106, 0.12);
+  --danger: #ff6b5a;
+  --ok: #6cf06a;
+  --st-working: #f2d45c;
+  --st-blocked: #ff6b5a;
+  --st-done: #6cf06a;
+  --st-idle: #4d8a48;
+  --st-unknown: #2f5a2c;
+  --term-bg: #030503;
+  --term-text: #b8f5b0;
+  --shadow: 0 0 0 1px #1f4a1f, 0 18px 48px rgba(0, 0, 0, 0.6);
+  --font-display: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+  --font-ui: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+}
+
+[data-theme='slate'] {
+  color-scheme: light;
+  --bg: #f5f6f8;
+  --bg-raised: #ffffff;
+  --bg-sunken: #eceef2;
+  --bg-hover: #eef0f4;
+  --line: #dfe2e8;
+  --line-strong: #c4c9d3;
+  --text: #16181d;
+  --text-soft: #4d5361;
+  --text-faint: #858b98;
+  --accent: #2f6feb;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(47, 111, 235, 0.1);
+  --danger: #cf3a2e;
+  --ok: #1f8a4c;
+  --st-working: #c27c0e;
+  --st-blocked: #cf3a2e;
+  --st-done: #1f8a4c;
+  --st-idle: #8a909c;
+  --st-unknown: #c4c9d3;
+  --term-bg: #15171c;
+  --term-text: #e6e8ee;
+  --shadow: 0 16px 40px rgba(20, 30, 50, 0.14);
+  --font-display: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+[data-theme='contrast'] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-raised: #0b0b0b;
+  --bg-sunken: #000000;
+  --bg-hover: #1a1a1a;
+  --line: #5a5a5a;
+  --line-strong: #ffffff;
+  --text: #ffffff;
+  --text-soft: #e6e6e6;
+  --text-faint: #bdbdbd;
+  --accent: #ffd400;
+  --accent-ink: #000000;
+  --accent-soft: rgba(255, 212, 0, 0.18);
+  --danger: #ff5c5c;
+  --ok: #5cff8a;
+  --st-working: #ffd400;
+  --st-blocked: #ff5c5c;
+  --st-done: #5cff8a;
+  --st-idle: #bdbdbd;
+  --st-unknown: #7a7a7a;
+  --term-bg: #000000;
+  --term-text: #ffffff;
+  --shadow: 0 0 0 2px #ffffff;
+  --font-display: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
