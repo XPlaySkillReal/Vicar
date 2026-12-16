@@ -7,8 +7,9 @@
  Voice dock      ◄── WebSocket /ws ──►  hub.js  (events, audio, screens)
    mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► kroko-worker (sherpa-onnx)
    speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro, ONNX)
-                                        orchestrator/ ──── brains/ ─► claude -p / ACP agents (local or over SSH) / APIs
-                                          tools.js ◄── bridge.js ◄── bin/vicar-mcp.js (for CLI brains)
+                                        orchestrator/ ── brain.js ─► herdr: agent "vicar" in workspace "Vicar"
+                                          tools.js ◄ cli.js ◄ bridge.js ◄── `vicar` command (bin/vicar-cli.js,
+                                                                              or sh + curl over an SSH forward)
                                         herdr/fleet.js ─ machine.js ─ transports.js ─► herdr socket
                                                                          local │ ssh2 │ ssh -L
                                         memory/ (memory, gate, reflect)
@@ -28,24 +29,26 @@ herdr exposes a JSON API on a unix socket: newline-delimited JSON, one request p
 
 ## Orchestrator
 
-`Orchestrator` serializes turns: what you say, and events such as "agent X finished your task", go into one queue. Each turn:
+The orchestrator's brain is an ordinary coding agent in a herdr pane, and Vicar drives it the way you would: it types messages in and reads what comes out. There is no SDK, adapter, API key or protocol per agent, so every agent herdr recognises works the same way.
 
-1. Builds a compact user message: the memory block (only if changed), a fleet snapshot (or "unchanged"), and your words.
-2. Runs one brain turn, streaming text to the transcript and the voice pipeline sentence by sentence.
-3. Executes tool calls through `ToolRunner`. Risky tools first ask you via a confirmation card and a spoken question.
-4. Records the turn in the memory journal for credit assignment and reflection.
+`Orchestrator` serializes messages: what you say, and events such as "agent X finished your task", go into one queue. For each one it:
 
-**Which brain.** By default (`orchestrator.brain = auto`) `agents.js` looks for Claude Code, Codex, OpenCode, Antigravity and Gemini CLI on the chosen machine (`orchestrator.host`), checks sign-in where the CLI can tell (`claude auth status`, `codex login status`) and starts the first usable one. No API key is involved; the agent uses its own sign-in. `hosts.js` abstracts where it runs:
+1. Builds a compact message: the memory block (only if changed), a fleet snapshot (only if changed), and your words.
+2. Hands it to `HerdrBrain.turn`, which types it in with `agent.prompt` and waits until herdr sees the agent settle.
+3. While the agent works, it calls the `vicar` command in its shell. Each call reaches `bridge.js`, `cli.js` parses it into a tool call, and `ToolRunner` runs it. Risky tools first ask you via a confirmation card and a spoken question. `vicar say` text goes to the transcript and the voice right away.
+4. If the agent never ran `vicar say`, Vicar diffs the pane before and after and takes the last new paragraph as the answer (best effort).
+5. Records the turn in the memory journal for credit assignment and reflection.
 
-- `LocalHost` spawns the CLI next to Vicar (with the usual per-user bin folders added to `PATH`) and hands it `bin/vicar-mcp.js` over stdio.
-- `RemoteHost` runs it over the machine's existing ssh2 connection (`exec`), and requests an SSH remote forward from the server's `127.0.0.1:<random>` to `bridge.js`, which also serves MCP over HTTP. Claude Code gets that as an `http` MCP server in a private config file; ACP agents get it in `session/new` if they support MCP over HTTP.
+**Starting the agent** (`brain.js`). On the machine chosen in `orchestrator.machine` (local, or one connected with the built-in SSH client), `hosts.js` writes the agent's folder (`~/.cache/vicar/brain`):
 
-Brains:
+- `AGENTS.md` with its instructions (`prompt.js`), and `CLAUDE.md` / `GEMINI.md` that import it;
+- the `vicar` command, and the token it uses in a `0600` file.
 
-- **anthropic**: the Messages API with streaming, a manual tool loop, prompt caching, tool-result clearing (context editing), low effort by default and server-side refusal fallbacks.
-- **openai**: any `/chat/completions` endpoint with streaming tool calls.
-- **claude-code**: a persistent `claude -p --input-format stream-json` process with no built-in tools. It reaches Vicar's tools through `bin/vicar-mcp.js`, a stdio MCP server that forwards to an internal HTTP bridge on a private unix socket, with a per-process token.
-- **acp**: the Agent Client Protocol over stdio (OpenCode, Antigravity, Gemini CLI, Codex and Claude Code adapters), with the same MCP bridge passed in `session/new`.
+Then `brain.js` opens a tab in the herdr workspace *Vicar* (or creates it) and runs `agent.start` with name `vicar`, the chosen kind (`orchestrator.agent`; *auto* = the kind already running most on that machine, else the first installed from `harnesses.js`), and per-harness start options (`harnesses.js`, plus `orchestrator.args`). A folder-trust question about its own folder is answered; any other startup screen is left to you. If an agent named `vicar` already runs in that folder (for example after Vicar restarted), it is adopted with its conversation.
+
+**The `vicar` command.** Locally it is a small shell wrapper around `bin/vicar-cli.js`, which POSTs `{argv, stdin}` as JSON to `http://127.0.0.1:<port>/cli`. On a server it is a POSIX `sh` script that posts the same as form fields with `curl`, reading the bearer token from a header file (`curl -H @file`), through an SSH remote forward from that server's `127.0.0.1:<random>` back to Vicar's bridge. `vicar submit -` is reserved for maintenance messages (memory reflection), whose answer is JSON rather than speech.
+
+The orchestrator's own pane is hidden from "your sessions" (`Fleet.setHidden`): it is not listed to the agent, gets no status announcements and is reachable in the UI through the orchestrator view.
 
 ## Tasks
 
@@ -63,11 +66,12 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 | Path | Contents |
 |---|---|
 | `auth.json` | scrypt parameters, salt and the verifier hash |
-| `vault.json` | AES-256-GCM box with machines, keys and API keys |
+| `vault.json` | AES-256-GCM box with machines and keys |
 | `settings.json` | non-secret settings |
 | `tasks.json` | recent delegated tasks |
 | `memory/` | items, projects, journal, ledger |
 | `tls/` | self-signed certificate |
-| `run/` | the bridge socket and SSH tunnel sockets |
+| `run/` | SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache |
-| `brain/` | working directory of a local CLI brain (on a remote server: `~/.cache/vicar/brain`) |
+
+The orchestrator agent's folder is `~/.cache/vicar/brain` on the machine it runs on (`VICAR_BRAIN_DIR` overrides it locally).

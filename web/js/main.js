@@ -1,6 +1,6 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
@@ -97,7 +97,6 @@ async function enterApp() {
   state.tasks = boot.tasks;
   state.orchestrator = boot.orchestrator;
   state.voice = boot.voice;
-  state.secrets = boot.secrets;
   state.vicarKey = boot.vicarKey;
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 
@@ -314,7 +313,15 @@ export function toggleDrawer() {
 function renderOrchItem() {
   const o = state.orchestrator;
   const blocked = state.fleet.summary?.blocked ?? 0;
-  const sub = o.busy ? 'Thinking…' : o.confirms?.length ? 'Waiting for your answer' : (brainLabel() ?? o.brain ?? 'Talk or type to delegate');
+  const own = o.brainSession ? findSession(o.brainSession) : null;
+  const sub =
+    own?.status === 'blocked'
+      ? 'Needs you in its terminal'
+      : o.busy
+        ? 'Thinking…'
+        : o.confirms?.length
+          ? 'Waiting for your answer'
+          : (brainLabel() ?? 'Talk or type to delegate');
   clear(
     shell.orchItem,
     icon('conductor'),
@@ -332,6 +339,7 @@ function renderSessions() {
     const rows = [];
     for (const w of m.workspaces ?? []) {
       const panes = w.panes.filter((p) => {
+        if (p.orchestrator) return false; // that one is the Orchestrator item at the top
         if (!p.agent && !q) return false; // plain shells only show up when searching
         if (!q) return true;
         return [p.name, p.agent, w.label, m.label, p.cwd, p.title].some((v) => v && String(v).toLowerCase().includes(q));

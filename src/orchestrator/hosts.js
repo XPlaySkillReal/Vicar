@@ -1,26 +1,26 @@
-// Where the orchestrator's agent CLI runs. Vicar needs no API keys: it uses
-// a coding agent you already signed in to (Claude Code, Codex, OpenCode,
-// Antigravity, Gemini CLI), either on the machine Vicar runs on or on one of
-// your servers, over the SSH connection Vicar already keeps to it.
+// The machine the orchestrator agent runs on. The agent itself lives in a
+// herdr pane there (see brain.js); a host only prepares its working folder
+// (instructions plus the `vicar` command) and the way back to Vicar:
 //
-// A host can spawn processes and hand the agent Vicar's tools:
-//   local:  bin/vicar-mcp.js over stdio, talking to a private unix socket
-//   remote: MCP over HTTP on a port that SSH forwards from the server's
-//           127.0.0.1 back to Vicar (token-protected, nothing is exposed)
+//   local:  `vicar` is a tiny Node script that calls Vicar on 127.0.0.1
+//   remote: `vicar` is a POSIX sh + curl script that calls a 127.0.0.1 port on
+//           that server, which SSH forwards back to Vicar over the connection
+//           Vicar already keeps (a remote forward; nothing is exposed)
+//
+// Every call carries a random bearer token. It sits in a 0600 file in that
+// folder, never on a command line.
 
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
-import { BRIDGE_SCRIPT } from './bridge.js';
-import { ensureDir, paths } from '../config.js';
+import { ROOT_DIR } from '../config.js';
 import { logger } from '../log.js';
 
 const log = logger('hosts');
 const IS_WINDOWS = process.platform === 'win32';
+export const CLI_SCRIPT = path.join(ROOT_DIR, 'bin', 'vicar-cli.js');
 
 // Agent CLIs install themselves into the user's home; services often start
 // with a minimal PATH, so look there too.
@@ -31,9 +31,14 @@ export function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-function remotePrelude() {
-  const extra = HOME_BINS.map((d) => `$HOME/${d}`).concat(SYSTEM_BINS).join(':');
-  return `export PATH="${extra}:$PATH"; mkdir -p "$HOME/.cache/vicar/brain" && cd "$HOME/.cache/vicar/brain" || exit 1; `;
+/** Files every orchestrator folder gets, whatever the agent reads at start. */
+function instructionFiles(instructions) {
+  return {
+    'AGENTS.md': instructions,
+    // Claude Code and Gemini CLI read their own file names; both import AGENTS.md.
+    'CLAUDE.md': '@AGENTS.md\n',
+    'GEMINI.md': '@AGENTS.md\n',
+  };
 }
 
 // --- local ----------------------------------------------------------------------
@@ -53,9 +58,9 @@ export class LocalHost {
     return { ...process.env, PATH: [process.env.PATH, ...extra].filter(Boolean).join(':') };
   }
 
-  workDir() {
-    ensureDir(paths.brainDir);
-    return paths.brainDir;
+  /** Outside any project, so the agent picks up no project instructions. */
+  async workDir() {
+    return process.env.VICAR_BRAIN_DIR || path.join(os.homedir(), '.cache', 'vicar', 'brain');
   }
 
   /** Full path of a command, or null. Honors PATHEXT on Windows. */
@@ -77,42 +82,43 @@ export class LocalHost {
     return null;
   }
 
-  spawn(command, args) {
-    const opts = { cwd: this.workDir(), env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] };
+  async findCommands(names) {
+    return new Set(names.filter((n) => this.which(n)));
+  }
+
+  async loginStatus({ claude, codex }) {
+    const run = (cmd, args) => collect(spawn(this.which(cmd) ?? cmd, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), 15000);
+    const [c, x] = await Promise.all([
+      claude ? run('claude', ['auth', 'status', '--json']).then(parseClaudeStatus) : null,
+      codex ? run('codex', ['login', 'status']).then((r) => r.code === 0) : null,
+    ]);
+    return { claude: c, codex: x };
+  }
+
+  /**
+   * Write the orchestrator's folder: instructions and the `vicar` command.
+   * @returns {Promise<{dir: string, cli: string}>}
+   */
+  async install({ bridge, token, instructions }) {
+    const dir = await this.workDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const port = await bridge.httpPort();
+    const conf = path.join(dir, '.vicar-cli.json');
+    fs.writeFileSync(conf, JSON.stringify({ url: `http://127.0.0.1:${port}/cli`, token }), { mode: 0o600 });
+    fs.chmodSync(conf, 0o600);
+    let cli;
     if (IS_WINDOWS) {
-      const resolved = this.which(command) ?? command;
-      if (/\.(cmd|bat)$/i.test(resolved)) {
-        const line = [resolved, ...args].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ');
-        return spawn(line, { ...opts, shell: true });
-      }
-      return spawn(resolved, args, opts);
+      cli = path.join(dir, 'vicar.cmd');
+      fs.writeFileSync(cli, `@"${process.execPath}" "${CLI_SCRIPT}" "${conf}" %*\r\n`);
+    } else {
+      cli = path.join(dir, 'vicar');
+      fs.writeFileSync(cli, `#!/bin/sh\n# Vicar's command for the orchestrator agent (written by Vicar).\nexec ${shQuote(process.execPath)} ${shQuote(CLI_SCRIPT)} ${shQuote(conf)} "$@"\n`, { mode: 0o700 });
+      fs.chmodSync(cli, 0o700);
     }
-    return spawn(command, args, opts);
-  }
-
-  /** Run a command line through the shell (ACP agents are configured that way). */
-  spawnShell(commandLine) {
-    const opts = { cwd: this.workDir(), env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] };
-    if (IS_WINDOWS) return spawn(commandLine, { ...opts, shell: true });
-    return spawn('/bin/sh', ['-c', `exec ${commandLine}`], opts);
-  }
-
-  run(command, args, { input, timeoutMs = 20000 } = {}) {
-    return collect(this.spawn(command, args), { input, timeoutMs });
-  }
-
-  async toolServer(bridge, token) {
-    return { type: 'stdio', command: process.execPath, args: [BRIDGE_SCRIPT], env: bridge.env(token) };
-  }
-
-  async writePrivateFile(name, content) {
-    const file = path.join(this.workDir(), name);
-    fs.writeFileSync(file, content, { mode: 0o600 });
-    return file;
-  }
-
-  async removeFile(file) {
-    fs.rmSync(file, { force: true });
+    for (const [name, content] of Object.entries(instructionFiles(instructions(cli)))) {
+      fs.writeFileSync(path.join(dir, name), content);
+    }
+    return { dir, cli };
   }
 
   release() {}
@@ -141,84 +147,52 @@ export class RemoteHost {
       throw new Error(
         this.machine.def.kind === 'ssh'
           ? `${this.label} is not connected right now.`
-          : `The orchestrator can only run on machines that use Vicar's built-in SSH connection.`,
+          : `The orchestrator can only run on this computer or on machines that use Vicar's built-in SSH connection.`,
       );
     }
     return client;
   }
 
-  /** Start a remote command; returns a ChildProcess-like object right away. */
-  spawnShell(commandLine) {
-    const child = new EventEmitter();
-    child.stdin = new PassThrough();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
-    child.exitCode = null;
-    let channel = null;
-    let killed = false;
-    const finish = (code, signal) => {
-      if (child.exitCode !== null) return;
-      child.exitCode = code ?? (signal ? 143 : 0);
-      child.stdout.end();
-      child.stderr.end();
-      child.emit('exit', child.exitCode, signal ?? null);
-      child.emit('close', child.exitCode, signal ?? null);
-    };
-    child.kill = () => {
-      killed = true;
-      if (!channel) return true;
-      try {
-        channel.signal?.('TERM');
-      } catch {
-        /* not supported */
-      }
-      channel.end(); // EOF on stdin makes the CLIs exit
-      setTimeout(() => channel.close(), 1500).unref();
-      return true;
-    };
+  /** Run a shell script on the machine; resolves { code, stdout, stderr }. */
+  runScript(script, { input, timeoutMs = 20000 } = {}) {
     let client;
     try {
       client = this.client;
     } catch (err) {
-      queueMicrotask(() => {
-        child.emit('error', err);
-        finish(127);
-      });
-      return child;
+      return Promise.resolve({ code: 127, stdout: '', stderr: err.message });
     }
-    client.exec(`sh -c ${shQuote(remotePrelude() + 'exec ' + commandLine)}`, (err, ch) => {
-      if (err) {
-        child.emit('error', err);
-        return finish(127);
-      }
-      channel = ch;
-      if (killed) return child.kill();
-      child.stdin.pipe(ch);
-      ch.pipe(child.stdout, { end: false });
-      ch.stderr.pipe(child.stderr, { end: false });
-      let exit = [null, null];
-      ch.on('exit', (code, signal) => (exit = [code, signal]));
-      ch.on('close', () => finish(exit[0], exit[1]));
+    const extra = HOME_BINS.map((d) => `$HOME/${d}`).concat(SYSTEM_BINS).join(':');
+    const line = `sh -c ${shQuote(`export PATH="${extra}:$PATH"; ${script}`)}`;
+    return new Promise((resolve) => {
+      client.exec(line, (err, ch) => {
+        if (err) return resolve({ code: 127, stdout: '', stderr: err.message });
+        let stdout = '';
+        let stderr = '';
+        let exit = null;
+        let done = false;
+        const end = (code) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        };
+        const timer = setTimeout(() => {
+          ch.close();
+          end(124);
+        }, timeoutMs);
+        ch.on('data', (d) => (stdout += d));
+        ch.stderr.on('data', (d) => (stderr += d));
+        ch.on('exit', (code) => (exit = code));
+        ch.on('close', () => end(exit ?? 0));
+        ch.end(input ?? undefined);
+      });
     });
-    return child;
-  }
-
-  spawn(command, args) {
-    return this.spawnShell([command, ...args].map(shQuote).join(' '));
-  }
-
-  run(command, args, { input, timeoutMs = 20000 } = {}) {
-    return collect(this.spawn(command, args), { input, timeoutMs });
-  }
-
-  runScript(script, { input, timeoutMs = 20000 } = {}) {
-    return collect(this.spawnShell(`sh -c ${shQuote(script)}`), { input, timeoutMs });
   }
 
   async home() {
     if (!this.homeDir) {
       const r = await this.runScript('printf %s "$HOME"');
-      if (r.code !== 0 || !r.stdout.startsWith('/')) throw new Error(`Cannot find the home directory on ${this.label}`);
+      if (r.code !== 0 || !r.stdout.startsWith('/')) throw new Error(`Cannot find the home directory on ${this.label}: ${r.stderr.trim() || r.code}`);
       this.homeDir = r.stdout;
     }
     return this.homeDir;
@@ -228,12 +202,45 @@ export class RemoteHost {
     return `${await this.home()}/.cache/vicar/brain`;
   }
 
-  /** Let the remote agent reach Vicar's tools through an SSH remote forward. */
-  async toolServer(bridge, token) {
-    const port = await this.ensureForward();
-    return { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } };
+  async findCommands(names) {
+    const r = await this.runScript(`for c in ${names.map(shQuote).join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`, { timeoutMs: 20000 });
+    if (r.code === 124) throw new Error(`${this.label} did not answer in time`);
+    return new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
   }
 
+  async loginStatus({ claude, codex }) {
+    const script = [
+      claude ? 'claude auth status --json 2>/dev/null | tr -d "\\n" | grep -q \'"loggedIn": *true\' && echo "claude yes" || echo "claude no"' : '',
+      codex ? 'codex login status >/dev/null 2>&1 && echo "codex yes" || echo "codex no"' : '',
+    ].filter(Boolean).join('\n');
+    if (!script) return {};
+    const r = await this.runScript(script, { timeoutMs: 30000 });
+    const flag = (name) => {
+      const l = r.stdout.split('\n').find((x) => x.startsWith(name + ' '));
+      return l ? l.endsWith('yes') : null;
+    };
+    return { claude: flag('claude'), codex: flag('codex') };
+  }
+
+  async writeFile(file, content, mode = '600') {
+    const r = await this.runScript(`umask 077 && mkdir -p "$(dirname ${shQuote(file)})" && cat > ${shQuote(file)} && chmod ${mode} ${shQuote(file)}`, { input: content });
+    if (r.code !== 0) throw new Error(`Cannot write to ${this.label}: ${r.stderr.trim() || r.code}`);
+  }
+
+  async install({ token, instructions }) {
+    const dir = await this.workDir();
+    const port = await this.ensureForward();
+    const auth = `${dir}/.vicar-auth`;
+    const cli = `${dir}/vicar`;
+    await this.writeFile(auth, `Authorization: Bearer ${token}\n`);
+    await this.writeFile(cli, remoteCliScript(`http://127.0.0.1:${port}/cli`, auth), '700');
+    for (const [name, content] of Object.entries(instructionFiles(instructions(cli)))) {
+      await this.writeFile(`${dir}/${name}`, content);
+    }
+    return { dir, cli };
+  }
+
+  /** Let the agent on that machine reach Vicar through an SSH remote forward. */
   async ensureForward() {
     const client = this.client;
     if (this.forward?.client === client) return this.forward.port;
@@ -259,21 +266,8 @@ export class RemoteHost {
       if (this.forward?.client === client) this.forward = null;
     });
     this.forward = { client, port, listener };
-    log.info(`tools forwarded to ${this.label} 127.0.0.1:${port}`);
+    log.info(`Vicar reachable from ${this.label} on 127.0.0.1:${port}`);
     return port;
-  }
-
-  async writePrivateFile(name, content) {
-    const r = await this.runScript(
-      `umask 077 && mkdir -p "$HOME/.cache/vicar" && cat > "$HOME/.cache/vicar/${name}" && printf %s "$HOME/.cache/vicar/${name}"`,
-      { input: content },
-    );
-    if (r.code !== 0) throw new Error(`Cannot write to ${this.label}: ${r.stderr.trim() || r.code}`);
-    return r.stdout;
-  }
-
-  async removeFile(file) {
-    await this.runScript(`rm -f ${shQuote(file)}`).catch(() => {});
   }
 
   release() {
@@ -289,9 +283,37 @@ export class RemoteHost {
   }
 }
 
+/**
+ * The `vicar` command on a server: POSIX sh + curl. Arguments go as form
+ * fields, the token comes from a 0600 header file (curl -H @file), so neither
+ * shows up in the process list.
+ */
+export function remoteCliScript(url, authFile) {
+  return `#!/bin/sh
+# Vicar's command for the orchestrator agent (written by Vicar).
+# Calls Vicar through a port that SSH forwards back to it.
+command -v curl >/dev/null 2>&1 || { echo "vicar: curl is needed on this machine" >&2; exit 2; }
+use_stdin=
+for a in "$@"; do [ "$a" = - ] && use_stdin=1; done
+n=$#
+for a in "$@"; do set -- "$@" --data-urlencode "arg=$a"; done
+shift "$n"
+[ -n "$use_stdin" ] && set -- "$@" --data-urlencode "stdin@-"
+out=$(curl -sS -m 900 -H @${shQuote(authFile)} --data-urlencode "v=1" "$@" -w '
+%{http_code}' ${shQuote(url)}) || { echo "vicar: cannot reach Vicar. Is it running?" >&2; exit 2; }
+code=\${out##*"
+"}
+body=\${out%"
+"*}
+[ -n "$body" ] && printf '%s\\n' "$body"
+[ "$code" = 200 ] && exit 0
+exit 1
+`;
+}
+
 // --- helpers -----------------------------------------------------------------------
 
-function collect(child, { input, timeoutMs }) {
+function collect(child, timeoutMs) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -313,7 +335,13 @@ function collect(child, { input, timeoutMs }) {
       end(127);
     });
     child.on('close', (code) => end(code ?? 0));
-    if (input !== undefined) child.stdin.end(input);
-    else child.stdin.end();
   });
+}
+
+function parseClaudeStatus(r) {
+  try {
+    return JSON.parse(r.stdout).loggedIn === true;
+  } catch {
+    return r.code === 0 ? null : false;
+  }
 }

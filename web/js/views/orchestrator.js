@@ -47,6 +47,12 @@ export class OrchestratorView {
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': 'Menu' }, icon('menu')),
       h('div.grow', h('h1', 'Orchestrator'), this.sub),
       this.stopBtn,
+      (this.termBtn = h(
+        'button.btn.small.ghost.hidden',
+        { title: 'The orchestrator agent’s own terminal', onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
+        icon('terminal'),
+        'Terminal',
+      )),
       h(
         'button.btn.small.ghost',
         {
@@ -226,7 +232,8 @@ export class OrchestratorView {
   renderState() {
     const o = state.orchestrator;
     this.stopBtn.classList.toggle('hidden', !o.busy);
-    const parts = [brainLabel() ?? o.brain ?? 'No brain configured'];
+    this.termBtn.classList.toggle('hidden', !o.brainSession);
+    const parts = [brainLabel() ?? 'No agent yet'];
     if (o.busy) parts.push(o.queued ? `working, ${o.queued} queued` : 'working');
     this.sub.textContent = parts.join(' · ');
   }

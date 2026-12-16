@@ -13,9 +13,7 @@ import { herdrRequest } from './herdr/rpc.js';
 import { LocalTransport, OpenSshTransport, SshTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { detectAgents } from './orchestrator/agents.js';
-import { OPENAI_PRESETS } from './orchestrator/brains/openai.js';
-import { ACP_PRESETS } from './orchestrator/brains/acp.js';
+import { HARNESSES, allKinds, detectHarnesses } from './orchestrator/harnesses.js';
 import { AGENT_KINDS } from './orchestrator/tools.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
@@ -32,7 +30,6 @@ const log = logger('vicar');
 export const VERSION = '0.1.0';
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
-const SECRET_NAMES = new Set(['anthropicApiKey', 'openaiApiKey', ...Object.keys(OPENAI_PRESETS).map((p) => `openaiApiKey:${p}`)]);
 
 export async function createApp() {
   ensureDir(DATA_DIR);
@@ -42,8 +39,8 @@ export async function createApp() {
   const fleet = new Fleet({ vault });
   const tasks = new Tasks();
   const memory = new Memory({ settings, fleet });
-  const reflector = new Reflector({ memory, settings, vault, agent: () => orchestrator.sideAgent() });
-  const orchestrator = new Orchestrator({ settings, vault, fleet, tasks, memory });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory });
+  const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   const kroko = new KrokoService({ settings });
   const tts = new TtsService({ settings });
@@ -240,9 +237,8 @@ export async function createApp() {
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       voice: voiceStatus(),
-      secrets: vault.secretNames(),
       vicarKey: vault.unlocked ? (vault.getKey('default')?.publicKey ?? null) : null,
-      presets: { openai: OPENAI_PRESETS, acp: ACP_PRESETS, agentKinds: AGENT_KINDS },
+      presets: { agentKinds: AGENT_KINDS, harnesses: Object.fromEntries(allKinds().map((k) => [k, HARNESSES[k]?.label ?? k])) },
       hasSshAgent: Boolean(process.env.SSH_AUTH_SOCK),
     };
   }
@@ -299,10 +295,6 @@ export async function createApp() {
     const patch = ctx.body ?? {};
     const allowed = ['orchestrator', 'voice', 'notifications', 'memory', 'ui', 'server'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
-    if (clean.orchestrator?.claudeCode) {
-      delete clean.orchestrator.claudeCode.sessionId;
-      delete clean.orchestrator.claudeCode.sessionHost;
-    }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
@@ -376,17 +368,6 @@ export async function createApp() {
     } catch {
       return [];
     }
-  });
-
-  // Secrets (API keys). Values are write-only from the browser's point of view.
-  r.on('PUT', '/api/secrets/:name', (ctx) => {
-    if (!SECRET_NAMES.has(ctx.params.name)) throw httpError(400, 'Unknown secret.');
-    vault.setSecret(ctx.params.name, String(ctx.body.value ?? '').trim());
-    return { secrets: vault.secretNames() };
-  });
-  r.on('DELETE', '/api/secrets/:name', (ctx) => {
-    vault.setSecret(ctx.params.name, null);
-    return { secrets: vault.secretNames() };
   });
 
   r.on('POST', '/api/password', async (ctx) => {
@@ -479,28 +460,37 @@ export async function createApp() {
     return { ok: true };
   });
 
-  // Which coding-agent CLIs the orchestrator could use, per machine.
-  r.on('GET', '/api/orchestrator/agents', async (ctx) => {
-    const hostId = ctx.query.get('host') || 'local';
-    const hosts = [
-      { id: 'local', label: os.hostname(), local: true },
-      ...fleet
-        .list()
-        .filter((m) => m.def.kind === 'ssh')
-        .map((m) => ({ id: m.id, label: m.label, local: false, online: m.status === 'online' })),
-    ];
-    let host;
+  // Where the orchestrator agent can run, and which agents each machine has.
+  r.on('GET', '/api/orchestrator/options', async (ctx) => {
+    const machineId = ctx.query.get('machine') || LOCAL_ID;
+    const machines = fleet.list().map((m) => ({
+      id: m.id,
+      label: m.label,
+      local: m.id === LOCAL_ID,
+      online: m.status === 'online',
+      // Needs a way to write the agent's folder and reach Vicar: local, or Vicar's own SSH.
+      usable: m.id === LOCAL_ID || m.def.kind === 'ssh',
+    }));
+    const machine = fleet.get(machineId);
+    if (!machine) return { machines, kinds: [], error: 'That machine is not connected to Vicar.' };
+    const used = new Map();
+    for (const s of fleet.sessions().filter((x) => x.machineId === machine.id)) used.set(s.agent, (used.get(s.agent) ?? 0) + 1);
+    let found = null;
+    let error = null;
     try {
-      host = orchestrator.host(hostId);
+      found = await detectHarnesses(orchestrator.hostFor(machine), { refresh: ctx.query.get('refresh') === '1' });
     } catch (err) {
-      return { hosts, agents: [], error: err.message };
+      error = err.message;
     }
-    try {
-      const agents = await detectAgents(host, { refresh: ctx.query.get('refresh') === '1' });
-      return { hosts, host: { id: host.id, label: host.label }, agents };
-    } catch (err) {
-      return { hosts, host: { id: host.id, label: host.label }, agents: [], error: err.message };
-    }
+    const kinds = allKinds().map((kind) => ({
+      kind,
+      label: HARNESSES[kind]?.label ?? kind,
+      installed: found ? Boolean(found.get(kind)?.installed) || used.has(kind) : null,
+      signedIn: found?.get(kind)?.signedIn ?? null,
+      used: used.get(kind) ?? 0,
+      login: HARNESSES[kind]?.login ?? null,
+    }));
+    return { machines, machine: { id: machine.id, label: machine.label }, kinds, error };
   });
 
   r.on('GET', '/api/voice', () => voiceStatus());

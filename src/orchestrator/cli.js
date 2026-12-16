@@ -1,0 +1,161 @@
+// The `vicar` command the orchestrator agent runs in its shell. Each command
+// maps onto one of Vicar's tools (tools.js), so confirmations, task tracking
+// and memory work the same whichever agent is thinking. `say` is how the
+// agent talks to the user; `submit` returns the result of a background job.
+
+const COMMANDS = {
+  say: { special: 'say', rest: 'text', usage: 'say "<what to tell the user>"', help: 'Speak to the user. The only thing they hear.' },
+  sessions: {
+    tool: 'list_sessions',
+    flags: { machine: 'machine', all: 'include_shells:bool' },
+    usage: 'sessions [--machine M] [--all]',
+    help: 'Agent sessions on all machines: id, agent, status, machine, folder. --all adds plain shells.',
+  },
+  machines: { tool: 'list_machines', usage: 'machines', help: 'Connected machines.' },
+  read: { tool: 'read_session', pos: ['session'], flags: { lines: 'lines:int' }, usage: 'read <session> [--lines N]', help: 'Recent output of a session (default 80 lines).' },
+  send: { tool: 'send_prompt', pos: ['session'], rest: 'text', usage: 'send <session> "<prompt>"', help: 'Give an agent a task. It works in the background; Vicar tells you when it is done.' },
+  start: {
+    tool: 'start_agent',
+    pos: ['kind', 'cwd'],
+    flags: { name: 'name', machine: 'machine', prompt: 'prompt', placement: 'placement', target: 'target', args: 'args:list' },
+    usage: 'start <kind> <folder> [--name N] [--machine M] [--prompt "<task>"] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
+    help: 'Start a new agent (claude, codex, opencode, pi, gemini, agy, ...) in a folder, optionally with a first task.',
+  },
+  wait: { tool: 'wait_for_session', pos: ['session'], flags: { timeout: 'timeout_seconds:int' }, usage: 'wait <session> [--timeout SECONDS]', help: 'Wait until an agent stops working (max 300 s). Only when the user wants to wait.' },
+  answer: {
+    tool: 'answer_session',
+    pos: ['session'],
+    rest: 'keys:list',
+    flags: { summary: 'summary' },
+    usage: 'answer <session> <key...> --summary "<what this does>"',
+    help: 'Press keys in a blocked agent (enter, esc, up, down, y, 1, ...). Vicar asks the user first.',
+  },
+  interrupt: { tool: 'interrupt_session', pos: ['session'], usage: 'interrupt <session>', help: 'Stop the current turn of a working agent (asks the user first).' },
+  close: { tool: 'close_session', pos: ['session'], usage: 'close <session>', help: 'Close a session and end its process (asks the user first).' },
+  focus: { tool: 'focus_session', pos: ['session'], usage: 'focus <session>', help: "Bring a session to the front in the user's herdr." },
+  rename: { tool: 'rename_session', pos: ['session', 'name'], usage: 'rename <session> <name>', help: 'Give a session a short name.' },
+  run: { tool: 'run_command', pos: ['cwd'], rest: 'command', flags: { machine: 'machine' }, usage: 'run <folder> "<command>" [--machine M]', help: 'Run a shell command in a new pane (asks the user first).' },
+  remember: {
+    tool: 'remember',
+    pos: ['kind'],
+    rest: 'text',
+    flags: { title: 'title', when: 'when', steps: 'steps' },
+    usage: 'remember preference|rule|note "<text>"   |   remember playbook --title T --when W --steps -',
+    help: 'Save a lasting preference, rule, note or playbook.',
+  },
+  recall: { tool: 'recall', rest: 'query', usage: 'recall "<query or id>"', help: 'Search your memory; get playbook steps by id.' },
+  forget: { tool: 'forget', rest: 'query', usage: 'forget "<query or id>"', help: 'Archive a memory item that is wrong.' },
+  tasks: { tool: 'list_tasks', usage: 'tasks', help: 'Tasks you handed to agents and their state.' },
+  submit: { special: 'submit', rest: 'text', hidden: true, usage: 'submit -', help: 'Return the result of a [Vicar maintenance] job.' },
+};
+
+export function cliHelp(cli = 'vicar') {
+  const lines = [`Usage: ${cli} <command> [arguments]. A lone - reads that text from stdin (use a heredoc for long text).`, ''];
+  for (const c of Object.values(COMMANDS)) {
+    if (c.hidden) continue;
+    lines.push(`  ${cli} ${c.usage}`, `      ${c.help}`);
+  }
+  lines.push('', 'Sessions are ids like local/w1:p2 (from the snapshot or "sessions") or unique agent names.');
+  return lines.join('\n');
+}
+
+/**
+ * Turn argv into { command, tool?, special?, args } or throw a usage error.
+ * @param {string[]} argv
+ * @param {string|undefined} stdin  text for a "-" argument
+ */
+export function parseCli(argv, stdin) {
+  const [name, ...rest] = argv.map(String);
+  if (!name || name === 'help' || name === '--help' || name === '-h') return { command: 'help' };
+  const spec = COMMANDS[name];
+  if (!spec) throw new Error(`Unknown command "${name}". Run "vicar help".`);
+  const args = {};
+  const positional = [];
+  const flags = spec.flags ?? {};
+  let onlyPositional = false;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!onlyPositional && a === '--') {
+      onlyPositional = true;
+      continue;
+    }
+    if (!onlyPositional && a.startsWith('--') && a.length > 2) {
+      const eq = a.indexOf('=');
+      const key = eq > 0 ? a.slice(2, eq) : a.slice(2);
+      const target = flags[key];
+      if (!target) {
+        if (spec.rest && !spec.rest.endsWith(':list')) {
+          positional.push(a); // part of free text, e.g. "fix the --verbose flag"
+          continue;
+        }
+        throw new Error(`Unknown option --${key} for "${name}". Usage: vicar ${spec.usage}`);
+      }
+      const [param, type] = target.split(':');
+      if (type === 'bool') {
+        args[param] = eq > 0 ? !/^(0|false|no)$/i.test(a.slice(eq + 1)) : true;
+        continue;
+      }
+      let value = eq > 0 ? a.slice(eq + 1) : rest[++i];
+      if (value === undefined) throw new Error(`--${key} needs a value. Usage: vicar ${spec.usage}`);
+      if (value === '-') value = stdin ?? '';
+      args[param] = convert(value, type, key);
+      continue;
+    }
+    positional.push(a);
+  }
+  const pos = spec.pos ?? [];
+  for (let i = 0; i < pos.length && positional.length; i++) args[pos[i]] = positional.shift();
+  if (spec.rest && positional.length) {
+    const [param, type] = spec.rest.split(':');
+    if (type === 'list') args[param] = positional.flatMap((p) => (p === '-' ? (stdin ?? '').split(/\s+/).filter(Boolean) : [p]));
+    else args[param] = positional.length === 1 && positional[0] === '-' ? stdin ?? '' : positional.join(' ');
+  } else if (positional.length) {
+    throw new Error(`Too many arguments for "${name}". Usage: vicar ${spec.usage}`);
+  }
+  for (const p of pos) {
+    if (args[p] === '-') args[p] = (stdin ?? '').trim();
+  }
+  if (name === 'remember' && !['preference', 'rule', 'note', 'playbook'].includes(args.kind)) {
+    throw new Error(`remember needs the kind first: preference, rule, note or playbook. Usage: vicar ${spec.usage}`);
+  }
+  return { command: name, tool: spec.tool, special: spec.special, args, usage: spec.usage };
+}
+
+function convert(value, type, key) {
+  if (type === 'int') {
+    const n = Number.parseInt(value, 10);
+    if (!Number.isFinite(n)) throw new Error(`--${key} needs a number`);
+    return n;
+  }
+  if (type === 'list') return value.split(/\s+/).filter(Boolean);
+  return value;
+}
+
+/**
+ * Run one `vicar` invocation.
+ * @param {object} ctx
+ * @param {(name: string, args: object) => Promise<{ok: boolean, text: string}>} ctx.runTool
+ * @param {(text: string) => string} ctx.say
+ * @param {(text: string) => string} ctx.submit
+ * @returns {Promise<{ok: boolean, text: string}>}
+ */
+export async function runCli(argv, stdin, ctx) {
+  let parsed;
+  try {
+    parsed = parseCli(Array.isArray(argv) ? argv : [], stdin);
+  } catch (err) {
+    return { ok: false, text: err.message };
+  }
+  if (parsed.command === 'help') return { ok: true, text: cliHelp() };
+  if (parsed.special === 'say') {
+    const text = String(parsed.args.text ?? '').trim();
+    if (!text) return { ok: false, text: 'Nothing to say. Usage: vicar say "<text>"' };
+    return { ok: true, text: ctx.say(text) };
+  }
+  if (parsed.special === 'submit') {
+    const text = String(parsed.args.text ?? '').trim();
+    if (!text) return { ok: false, text: 'Nothing to submit.' };
+    return { ok: true, text: ctx.submit(text) };
+  }
+  return ctx.runTool(parsed.tool, parsed.args);
+}

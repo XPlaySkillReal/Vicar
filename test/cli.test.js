@@ -1,0 +1,157 @@
+// The `vicar` command the orchestrator agent runs: argument parsing, the
+// token-protected endpoint it talks to, and the local command Vicar installs.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { tempDir } from './helpers.js';
+
+const dir = tempDir();
+process.env.VICAR_DATA_DIR = path.join(dir, 'data');
+process.env.VICAR_BRAIN_DIR = path.join(dir, 'brain');
+
+const { parseCli, runCli } = await import('../src/orchestrator/cli.js');
+const { ToolBridge } = await import('../src/orchestrator/bridge.js');
+const { LocalHost } = await import('../src/orchestrator/hosts.js');
+const { instructions } = await import('../src/orchestrator/prompt.js');
+const { harnessArgs, splitArgs } = await import('../src/orchestrator/harnesses.js');
+
+test('parsing: positionals, flags, free text and stdin', () => {
+  assert.deepEqual(parseCli(['sessions', '--machine', 'box', '--all']).args, { machine: 'box', include_shells: true });
+  assert.equal(parseCli(['sessions']).tool, 'list_sessions');
+  assert.deepEqual(parseCli(['read', 'local/w1:p1', '--lines=40']).args, { session: 'local/w1:p1', lines: 40 });
+  // Free text keeps unknown --options, quotes are the shell's business.
+  const send = parseCli(['send', 'local/w1:p1', 'fix', 'the', '--verbose', 'flag']);
+  assert.equal(send.tool, 'send_prompt');
+  assert.deepEqual(send.args, { session: 'local/w1:p1', text: 'fix the --verbose flag' });
+  // "-" reads the text from stdin (a heredoc).
+  assert.deepEqual(parseCli(['send', 'x', '-'], 'line one\nline two').args, { session: 'x', text: 'line one\nline two' });
+  // "--" ends the options.
+  assert.equal(parseCli(['send', 'x', '--', '--all']).args.text, '--all');
+  assert.deepEqual(parseCli(['start', 'codex', '/srv/app', '--name', 'api', '--prompt', 'run the tests']).args, {
+    kind: 'codex',
+    cwd: '/srv/app',
+    name: 'api',
+    prompt: 'run the tests',
+  });
+  assert.deepEqual(parseCli(['answer', 'x', 'down', 'enter', '--summary', 'chose yes']).args, { session: 'x', keys: ['down', 'enter'], summary: 'chose yes' });
+  assert.deepEqual(parseCli(['remember', 'rule', 'always', 'run', 'tests']).args, { kind: 'rule', text: 'always run tests' });
+  assert.equal(parseCli(['help']).command, 'help');
+  assert.equal(parseCli([]).command, 'help');
+
+  assert.throws(() => parseCli(['bogus']), /Unknown command "bogus"/);
+  assert.throws(() => parseCli(['sessions', '--nope']), /Unknown option --nope/);
+  assert.throws(() => parseCli(['read', 'x', '--lines', 'many']), /needs a number/);
+  assert.throws(() => parseCli(['machines', 'extra']), /Too many arguments/);
+  assert.throws(() => parseCli(['remember', 'always run tests']), /needs the kind first/);
+});
+
+test('running: say, submit, tools and errors', async () => {
+  const calls = [];
+  const ctx = {
+    runTool: async (name, args) => {
+      calls.push([name, args]);
+      return { ok: true, text: `ran ${name}` };
+    },
+    say: (text) => `said ${text}`,
+    submit: (text) => `got ${text.length}`,
+  };
+  assert.deepEqual(await runCli(['say', 'All', 'done.'], undefined, ctx), { ok: true, text: 'said All done.' });
+  assert.equal((await runCli(['say'], undefined, ctx)).ok, false);
+  assert.deepEqual(await runCli(['submit', '-'], '{"ops":[]}', ctx), { ok: true, text: 'got 10' });
+  assert.deepEqual(await runCli(['read', 'local/w1:p1'], undefined, ctx), { ok: true, text: 'ran read_session' });
+  assert.deepEqual(calls, [['read_session', { session: 'local/w1:p1' }]]);
+  const bad = await runCli(['read', 'x', '--lines', 'lots'], undefined, ctx);
+  assert.equal(bad.ok, false);
+  assert.match(bad.text, /needs a number/);
+  assert.equal(calls.length, 1);
+  assert.match((await runCli(['help'], undefined, ctx)).text, /vicar say/);
+});
+
+test('harness start options', () => {
+  assert.deepEqual(splitArgs(`--model haiku --name "two words" 'x y'`), ['--model', 'haiku', '--name', 'two words', 'x y']);
+  assert.deepEqual(harnessArgs('claude', '/b/vicar', '--model haiku'), ['--allowedTools', 'Bash(/b/vicar:*)', '--model', 'haiku']);
+  assert.ok(harnessArgs('codex', '/b/vicar').includes('workspace-write'));
+  assert.deepEqual(harnessArgs('opencode', '/b/vicar'), []);
+});
+
+test('the installed vicar command reaches Vicar with its token, and only with it', async () => {
+  const seen = [];
+  const bridge = new ToolBridge({
+    cli: async (argv, stdin) => {
+      seen.push({ argv, stdin });
+      if (argv[0] === 'fail') return { ok: false, text: 'nope' };
+      return { ok: true, text: `ok: ${argv.join(' ')}` };
+    },
+  });
+  const host = new LocalHost();
+  const token = bridge.issueToken();
+  try {
+    const { dir, cli } = await host.install({ bridge, token, instructions: (c) => instructions({ cli: c, language: 'German' }) });
+    assert.equal(dir, process.env.VICAR_BRAIN_DIR);
+    assert.equal(cli, path.join(dir, 'vicar'));
+
+    // Instructions for every harness, the token only in a private file.
+    const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8');
+    assert.match(agents, new RegExp(`${cli.replace(/[/.]/g, '\\$&')} say`));
+    assert.match(agents, /German/);
+    assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
+    assert.equal(fs.readFileSync(path.join(dir, 'GEMINI.md'), 'utf8'), '@AGENTS.md\n');
+    assert.ok(!agents.includes(token));
+    assert.ok(!fs.readFileSync(cli, 'utf8').includes(token));
+    assert.equal(fs.statSync(path.join(dir, '.vicar-cli.json')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(cli).mode & 0o777, 0o700);
+
+    const run = (args, input) =>
+      new Promise((resolve) => {
+        const child = execFile(cli, args, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+        child.stdin.end(input ?? '');
+      });
+    const r = await run(['send', 'local/w1:p1', "it's done"]);
+    assert.deepEqual(r, { code: 0, stdout: "ok: send local/w1:p1 it's done\n", stderr: '' });
+    assert.deepEqual(seen.at(-1).argv, ['send', 'local/w1:p1', "it's done"]);
+
+    await run(['say', '-'], 'from a heredoc\nsecond line');
+    assert.deepEqual(seen.at(-1), { argv: ['say', '-'], stdin: 'from a heredoc\nsecond line' });
+
+    assert.equal((await run(['fail'])).code, 1);
+
+    // A revoked token is refused.
+    bridge.revokeToken(token);
+    const denied = await run(['sessions']);
+    assert.equal(denied.code, 1);
+    assert.equal(seen.length, 3);
+  } finally {
+    bridge.stop();
+  }
+});
+
+test('the endpoint accepts JSON and form posts, nothing else', async () => {
+  const bridge = new ToolBridge({ cli: async (argv, stdin) => ({ ok: true, text: JSON.stringify({ argv, stdin }) }) });
+  const port = await bridge.httpPort();
+  const token = bridge.issueToken();
+  const url = `http://127.0.0.1:${port}/cli`;
+  try {
+    const json = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ argv: ['machines'] }) });
+    assert.equal(json.status, 200);
+    assert.deepEqual(JSON.parse(await json.text()), { argv: ['machines'] });
+
+    const form = new URLSearchParams();
+    form.append('v', '1');
+    form.append('arg', 'send');
+    form.append('arg', 'x');
+    form.append('arg', '-');
+    form.append('stdin', 'a & b = c');
+    const posted = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: form });
+    assert.equal(posted.status, 200);
+    assert.deepEqual(JSON.parse(await posted.text()), { argv: ['send', 'x', '-'], stdin: 'a & b = c' });
+
+    assert.equal((await fetch(url, { method: 'POST', body: '{}' })).status, 401);
+    assert.equal((await fetch(url, { method: 'POST', headers: { authorization: 'Bearer wrong' }, body: '{}' })).status, 401);
+    assert.equal((await fetch(url.replace('/cli', '/other'), { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: '{}' })).status, 404);
+  } finally {
+    bridge.stop();
+  }
+});

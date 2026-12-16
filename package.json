@@ -18,8 +18,8 @@
     "claude-code",
     "codex",
     "opencode",
-    "mcp",
-    "acp"
+    "pi",
+    "gemini-cli"
   ],
   "bin": {
     "vicar": "bin/vicar.js"
@@ -43,7 +43,6 @@
     "check": "node scripts/check.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
     "selfsigned": "^5.5.0",
     "ssh2": "^1.17.0",
     "ws": "^8.23.2"

@@ -11,7 +11,6 @@ export const state = {
   tasks: [],
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   voice: null,
-  secrets: [],
   vicarKey: null,
   view: { kind: 'orchestrator' },
   socket: 'connecting',
@@ -94,20 +93,15 @@ export function sessionTitle(s) {
   return s.name || agentName(s.agent);
 }
 
-/** What the orchestrator runs on, from settings (before the brain has started). */
+/** Which agent the orchestrator runs as, and where. */
 export function brainLabel() {
-  // The server knows which agent "Automatic" picked and where it runs.
   const srv = state.orchestrator;
   if (srv?.brain) return srv.brain;
-  if (srv?.brainError) return 'No agent found';
+  if (srv?.brainStarting) return 'Starting the orchestrator agent…';
+  if (srv?.brainError) return 'Orchestrator agent not running';
   const o = state.settings?.orchestrator;
   if (!o) return null;
-  if (!o.brain || o.brain === 'auto') return 'Looking for an agent…';
-  if (o.brain === 'anthropic') return `Claude API · ${o.anthropic.model}`;
-  if (o.brain === 'claude-code') return `Claude Code${o.claudeCode.model ? ` · ${o.claudeCode.model}` : ''}`;
-  if (o.brain === 'acp') return state.boot?.presets?.acp?.[o.acp.preset]?.label ?? 'ACP agent';
-  if (o.brain === 'openai') return `${state.boot?.presets?.openai?.[o.openai.preset]?.label ?? 'OpenAI-compatible'} · ${o.openai.model}`;
-  return null;
+  return o.agent && o.agent !== 'auto' ? `${state.boot?.presets?.harnesses?.[o.agent] ?? o.agent}` : 'Looking for an agent…';
 }
 
 export const STATUS_LABEL = {

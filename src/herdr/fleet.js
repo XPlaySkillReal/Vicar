@@ -15,9 +15,15 @@ export class Fleet extends EventEmitter {
     this.vault = vault;
     this.machines = new Map();
     this.changeTimer = null;
+    this.hidden = () => false;
     vault.on('unlocked', () => this.syncFromVault());
     vault.on('machines', () => this.syncFromVault());
     vault.on('locked', () => this.dropVaultMachines());
+  }
+
+  /** Panes that are not "your sessions" (the orchestrator agent itself). */
+  setHidden(fn) {
+    this.hidden = fn;
   }
 
   start() {
@@ -27,7 +33,9 @@ export class Fleet extends EventEmitter {
 
   ensureLocal() {
     if (this.machines.has(LOCAL_ID)) return;
-    this.add(new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local' }));
+    // VICAR_HERDR_SESSION picks a named herdr session, VICAR_HERDR_SOCKET a socket path.
+    const { VICAR_HERDR_SESSION: session, VICAR_HERDR_SOCKET: socketPath } = process.env;
+    this.add(new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local', session: session || undefined, socketPath: socketPath || undefined }));
   }
 
   add(machine) {
@@ -35,6 +43,7 @@ export class Fleet extends EventEmitter {
     machine.on('change', () => this.scheduleChange());
     machine.on('status', () => this.scheduleChange());
     machine.on('agent-status', (ev) => {
+      if (this.hidden(machine.id, ev.agent.pane_id)) return;
       const session = this.describeAgent(machine, ev.agent);
       this.emit('agent-status', { session, from: ev.from, to: ev.to });
     });
@@ -119,11 +128,14 @@ export class Fleet extends EventEmitter {
     };
   }
 
-  /** Every recognized agent on every online machine. */
-  sessions() {
+  /** Every recognized agent on every online machine (without the orchestrator's own). */
+  sessions({ includeHidden = false } = {}) {
     const out = [];
     for (const m of this.machines.values()) {
-      for (const a of m.snapshot.agents) out.push(this.describeAgent(m, a));
+      for (const a of m.snapshot.agents) {
+        if (!includeHidden && this.hidden(m.id, a.pane_id)) continue;
+        out.push(this.describeAgent(m, a));
+      }
     }
     return out;
   }
@@ -149,6 +161,7 @@ export class Fleet extends EventEmitter {
                 agent: a?.agent ?? p.agent ?? null,
                 name: a?.name ?? null,
                 status: a?.agent_status ?? p.agent_status ?? 'unknown',
+                orchestrator: this.hidden(m.id, p.pane_id) || undefined,
                 cwd: p.foreground_cwd ?? p.cwd ?? null,
                 title: p.terminal_title_stripped ?? null,
               };
@@ -162,9 +175,9 @@ export class Fleet extends EventEmitter {
    * Resolve a session reference: "<machineId>/<paneId>", "<machine label>/<name|paneId>",
    * a unique agent name, or a unique pane id.
    */
-  resolve(ref) {
+  resolve(ref, { includeHidden = false } = {}) {
     if (!ref || typeof ref !== 'string') throw new Error('A session reference is required');
-    const all = this.sessions();
+    const all = this.sessions({ includeHidden });
     const exact = all.find((s) => s.id === ref);
     if (exact) return this.bind(exact);
     const slash = ref.indexOf('/');
@@ -182,7 +195,7 @@ export class Fleet extends EventEmitter {
     if (byPane.length === 1) return this.bind(byPane[0]);
     const candidates = [...byName, ...byPane].map((s) => s.id);
     if (candidates.length > 1) throw new Error(`"${ref}" is ambiguous: ${candidates.join(', ')}`);
-    throw new Error(`No agent session matches "${ref}". Call list_sessions to see current ids.`);
+    throw new Error(`No agent session matches "${ref}". Run "vicar sessions" to see current ids.`);
   }
 
   bind(session) {

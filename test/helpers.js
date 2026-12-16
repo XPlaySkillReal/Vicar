@@ -13,7 +13,7 @@ export function tempDir(prefix = 'vicar-test-') {
 /**
  * A fake herdr: newline-delimited JSON over a unix socket, one request per
  * connection; `events.subscribe` keeps the connection open.
- * handlers: { [method]: (params) => result | throws {code, message} }
+ * handlers: { [method]: (params) => result | Promise<result> | throws {code, message} }
  */
 export function fakeHerdr(socketPath, handlers) {
   const subscribers = new Set();
@@ -32,12 +32,15 @@ export function fakeHerdr(socketPath, handlers) {
         return;
       }
       const fn = handlers[req.method];
-      try {
-        if (!fn) throw { code: 'unknown_method', message: `unknown method ${req.method}` };
-        sock.end(JSON.stringify({ id: req.id, result: fn(req.params ?? {}) }) + '\n');
-      } catch (err) {
-        sock.end(JSON.stringify({ id: req.id, error: { code: err.code ?? 'error', message: err.message ?? String(err) } }) + '\n');
-      }
+      Promise.resolve()
+        .then(() => {
+          if (!fn) throw { code: 'unknown_method', message: `unknown method ${req.method}` };
+          return fn(req.params ?? {});
+        })
+        .then(
+          (result) => sock.end(JSON.stringify({ id: req.id, result }) + '\n'),
+          (err) => sock.end(JSON.stringify({ id: req.id, error: { code: err.code ?? 'error', message: err.message ?? String(err) } }) + '\n'),
+        );
     });
     sock.on('error', () => {});
   });

@@ -16,7 +16,6 @@ export const paths = {
   tasks: path.join(DATA_DIR, 'tasks.json'),
   tlsDir: path.join(DATA_DIR, 'tls'),
   runDir: path.join(DATA_DIR, 'run'),
-  brainDir: path.join(DATA_DIR, 'brain'),
   voiceDir: path.join(DATA_DIR, 'voice'),
   krokoDir: path.join(DATA_DIR, 'voice', 'kroko'),
   kokoroDir: path.join(DATA_DIR, 'voice', 'kokoro'),
@@ -31,18 +30,16 @@ export const DEFAULT_SETTINGS = {
     tls: true,
   },
   orchestrator: {
-    // auto = the first signed-in agent CLI (Claude Code, Codex, OpenCode,
-    // Antigravity, Gemini CLI) on `host`; no API key needed.
-    // Or explicitly: claude-code | acp | anthropic | openai
-    brain: 'auto',
-    host: 'local', // 'local' (where Vicar runs) or the id of an SSH machine
-    anthropic: { model: 'claude-opus-5-5', effort: 'low' },
-    openai: { preset: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
-    claudeCode: { command: 'claude', model: '' },
-    acp: { preset: 'opencode', command: 'opencode acp' },
+    // The orchestrator is a coding agent in a herdr pane, signed in with your
+    // own account: no API keys. machine = 'local' (where Vicar runs) or the id
+    // of a machine connected over Vicar's SSH. agent = 'auto' (the agent that
+    // machine already uses, else the first one installed) or a herdr agent
+    // kind: claude, codex, opencode, pi, gemini, agy, ...
+    machine: 'local',
+    agent: 'auto',
+    args: '', // extra command-line arguments for that agent
     language: 'English',
     confirmDangerous: true,
-    historyTurns: 24,
   },
   voice: {
     // ptt = push to talk, handsfree = continuous listening
@@ -69,7 +66,6 @@ export const DEFAULT_SETTINGS = {
   memory: {
     enabled: true,
     reflection: 'auto', // auto | propose | off
-    reflectionModel: '', // empty = cheap default of the current provider
   },
   ui: {
     theme: 'vestry',
@@ -110,10 +106,24 @@ export function readJson(file, fallback) {
   }
 }
 
+/** Settings from older versions: the orchestrator used to talk to agents through adapters and APIs. */
+function migrate(saved) {
+  const o = saved?.orchestrator;
+  if (!isObject(o) || !('brain' in o || 'host' in o)) return saved;
+  const keep = Object.keys(DEFAULT_SETTINGS.orchestrator);
+  const next = Object.fromEntries(Object.entries(o).filter(([k]) => keep.includes(k)));
+  if (o.host && !o.machine) next.machine = o.host;
+  if (o.brain === 'claude-code') next.agent = 'claude';
+  else if (o.brain === 'acp' && o.acp?.preset && o.acp.preset !== 'custom' && o.acp.preset !== 'claude-acp') next.agent = o.acp.preset;
+  const memory = isObject(saved.memory) ? { ...saved.memory } : saved.memory;
+  if (isObject(memory)) delete memory.reflectionModel;
+  return { ...saved, orchestrator: next, memory };
+}
+
 export class Settings {
   constructor(file = paths.settings) {
     this.file = file;
-    this.value = deepMerge(DEFAULT_SETTINGS, readJson(file, {}));
+    this.value = deepMerge(DEFAULT_SETTINGS, migrate(readJson(file, {})));
     this.listeners = new Set();
   }
 

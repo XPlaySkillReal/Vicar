@@ -23,6 +23,8 @@ Environment:
   VICAR_TLS=off                Serve plain HTTP (e.g. behind a TLS reverse proxy)
   VICAR_TLS_CERT, VICAR_TLS_KEY  Use your own certificate
   VICAR_DATA_DIR               Where settings, vault and models live (default ./data)
+  VICAR_HERDR_SESSION          Named herdr session on this computer (default: the default session)
+  VICAR_BRAIN_DIR              Working folder of the orchestrator agent here (default ~/.cache/vicar/brain)
   VICAR_LOG_LEVEL              debug | info | warn | error
 
 Data directory: ${DATA_DIR}`);

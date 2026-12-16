@@ -1,6 +1,6 @@
 // The orchestrator's hands: every capability the voice agent has over the
-// herdr fleet. The same definitions are served to API brains (Anthropic /
-// OpenAI tool calling) and to CLI brains through the MCP bridge.
+// herdr fleet. The orchestrator agent reaches them through its `vicar`
+// command (cli.js maps each command onto one of these tools).
 
 import { HerdrError } from '../herdr/rpc.js';
 
@@ -339,7 +339,7 @@ const IMPL = {
     } catch (err) {
       if (err instanceof HerdrError && err.code === 'agent_blocked') {
         const tail = await readTail(machine, s.paneId, 30);
-        throw new Error(`The agent is blocked on a dialog and cannot take a new prompt. Screen:\n${tail}`);
+        throw new Error(`The agent is blocked on a dialog and cannot take a new prompt (answer it with "vicar answer" once the user decided). Screen:\n${tail}`);
       }
       throw err;
     }
@@ -481,7 +481,7 @@ const IMPL = {
   async remember({ kind, text, title, when, steps }, { memory }) {
     if (!memory) throw new Error('Memory is not available');
     const res = memory.add({ kind, text, title, when, steps, actor: 'live' });
-    if (res.error) return res.error;
+    if (res.error) throw new Error(res.error);
     return `Saved (${res.item.id}).`;
   },
 
@@ -493,7 +493,7 @@ const IMPL = {
   async forget({ query }, { memory }) {
     if (!memory) throw new Error('Memory is not available');
     const res = memory.forget(query);
-    if (res.error) return res.error;
+    if (res.error) throw new Error(res.error);
     return `Archived: ${res.item.text ?? res.item.title}`;
   },
 

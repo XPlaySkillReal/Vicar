@@ -1,78 +1,46 @@
-// Internal tool bridge for CLI brains (Claude Code, ACP agents). They load
-// bin/vicar-mcp.js as an MCP server; that process forwards tools/list and
-// tools/call to this HTTP server on a private unix socket (mode 0600; a named
-// pipe on Windows) with a per-process bearer token. An agent running on
-// another machine reaches the same tools as an MCP server over HTTP on
-// 127.0.0.1, which SSH forwards from that machine (see hosts.js). Nothing here
-// listens on the network.
+// How the orchestrator agent reaches Vicar: its `vicar` command (bin/vicar-cli.js
+// on this machine, a sh + curl script on a server, see hosts.js) posts the
+// command line to this HTTP server on 127.0.0.1 with a bearer token. On a
+// server the port arrives through an SSH remote forward. Nothing listens on a
+// network interface, and every request needs a token Vicar issued.
 
-import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import http from 'node:http';
-import path from 'node:path';
-import { ensureDir, paths, ROOT_DIR } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
 
 const log = logger('bridge');
-const IS_WINDOWS = process.platform === 'win32';
-export const BRIDGE_SCRIPT = path.join(ROOT_DIR, 'bin', 'vicar-mcp.js');
+const MAX_BODY = 1e6;
 
 export class ToolBridge {
   /**
    * @param {object} opts
-   * @param {() => object[]} opts.definitions  tool definitions (Anthropic format)
-   * @param {(name: string, args: object) => Promise<{ok: boolean, text: string}>} opts.call
+   * @param {(argv: string[], stdin: string|undefined) => Promise<{ok: boolean, text: string}>} opts.cli
    */
-  constructor({ definitions, call }) {
-    this.definitions = definitions;
-    this.call = call;
+  constructor({ cli }) {
+    this.cli = cli;
     this.tokens = new Set();
-    this.socketPath = IS_WINDOWS
-      ? `\\\\.\\pipe\\vicar-bridge-${createHash('sha256').update(paths.runDir).digest('hex').slice(0, 12)}`
-      : path.join(paths.runDir, 'bridge.sock');
-    this.server = null;
-    this.http = null; // { server, port } for remote agents, started on demand
+    this.http = null; // { server, port }, started on first use
+    this.starting = null;
   }
 
-  async start() {
-    ensureDir(paths.runDir);
-    if (!IS_WINDOWS) {
-      try {
-        fs.unlinkSync(this.socketPath);
-      } catch {
-        /* not there */
-      }
-    }
-    this.server = http.createServer((req, res) => this.handle(req, res));
-    await new Promise((resolve, reject) => {
-      this.server.once('error', reject);
-      this.server.listen(this.socketPath, resolve);
-    });
-    if (!IS_WINDOWS) fs.chmodSync(this.socketPath, 0o600);
-  }
-
-  /** Port of the token-protected MCP-over-HTTP endpoint on 127.0.0.1. */
-  async httpPort() {
-    if (this.http) return this.http.port;
-    const server = http.createServer((req, res) => this.handle(req, res));
-    await new Promise((resolve, reject) => {
+  /** Port of the token-protected endpoint on 127.0.0.1. */
+  httpPort() {
+    if (this.http) return Promise.resolve(this.http.port);
+    this.starting ??= new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => this.handle(req, res));
+      server.requestTimeout = 0; // `vicar wait` and confirmations can take minutes
       server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    this.http = { server, port: server.address().port };
-    return this.http.port;
+      server.listen(Number(process.env.VICAR_BRIDGE_PORT) || 0, '127.0.0.1', () => {
+        this.http = { server, port: server.address().port };
+        resolve(this.http.port);
+      });
+    }).finally(() => (this.starting = null));
+    return this.starting;
   }
 
   stop() {
     this.http?.server.close();
     this.http = null;
-    this.server?.close();
-    try {
-      fs.unlinkSync(this.socketPath);
-    } catch {
-      /* ignore */
-    }
   }
 
   issueToken() {
@@ -85,87 +53,40 @@ export class ToolBridge {
     this.tokens.delete(t);
   }
 
-  /** Environment for a spawned bin/vicar-mcp.js. */
-  env(token) {
-    return { VICAR_BRIDGE_SOCKET: this.socketPath, VICAR_BRIDGE_TOKEN: token };
-  }
-
   async handle(req, res) {
-    const send = (status, body) => {
-      res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(body));
+    const reply = (status, text) => {
+      res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(text);
     };
     const auth = req.headers.authorization ?? '';
-    if (!auth.startsWith('Bearer ') || !this.tokens.has(auth.slice(7))) return send(401, { error: 'unauthorized' });
-    if (req.url === '/mcp' && req.method !== 'POST') {
-      res.writeHead(405, { allow: 'POST' });
-      return res.end();
-    }
+    if (!auth.startsWith('Bearer ') || !this.tokens.has(auth.slice(7).trim())) return reply(401, 'vicar: not authorized (restart the orchestrator from Vicar).');
+    if (req.method !== 'POST' || req.url !== '/cli') return reply(404, 'not found');
     let body = '';
     for await (const chunk of req) {
       body += chunk;
-      if (body.length > 1e6) return send(413, { error: 'too large' });
+      if (body.length > MAX_BODY) return reply(413, 'vicar: input too large');
     }
-    let json = {};
-    try {
-      json = body ? JSON.parse(body) : {};
-    } catch {
-      return send(400, { error: 'bad json' });
-    }
-    if (req.url === '/mcp') return this.handleMcp(json, res);
-    if (req.url === '/tools/list') {
-      return send(200, {
-        tools: this.definitions().map((d) => ({ name: d.name, description: d.description, inputSchema: d.input_schema })),
-      });
-    }
-    if (req.url === '/tools/call') {
+    let argv;
+    let stdin;
+    if ((req.headers['content-type'] ?? '').startsWith('application/json')) {
       try {
-        const r = await this.call(String(json.name ?? ''), json.arguments ?? {});
-        return send(200, { content: [{ type: 'text', text: r.text }], isError: !r.ok });
-      } catch (err) {
-        log.warn('tool call failed', err.message);
-        return send(200, { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true });
+        const json = JSON.parse(body || '{}');
+        argv = Array.isArray(json.argv) ? json.argv.map(String) : [];
+        stdin = typeof json.stdin === 'string' ? json.stdin : undefined;
+      } catch {
+        return reply(400, 'vicar: bad request');
       }
+    } else {
+      const form = new URLSearchParams(body);
+      argv = form.getAll('arg');
+      stdin = form.has('stdin') ? form.get('stdin') : undefined;
     }
-    send(404, { error: 'not found' });
-  }
-
-  /** MCP Streamable HTTP, JSON responses only (no server-initiated messages). */
-  async handleMcp(body, res) {
-    const one = async (msg) => {
-      const { id, method, params } = msg ?? {};
-      if (id === undefined || id === null) return null; // notification
-      const ok = (result) => ({ jsonrpc: '2.0', id, result });
-      switch (method) {
-        case 'initialize':
-          return ok({
-            protocolVersion: params?.protocolVersion ?? '2025-06-18',
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: 'vicar', version: '0.1.0' },
-            instructions: 'Tools to control coding-agent sessions in herdr through Vicar.',
-          });
-        case 'ping':
-          return ok({});
-        case 'tools/list':
-          return ok({ tools: this.definitions().map((d) => ({ name: d.name, description: d.description, inputSchema: d.input_schema })) });
-        case 'tools/call':
-          try {
-            const r = await this.call(String(params?.name ?? ''), params?.arguments ?? {});
-            return ok({ content: [{ type: 'text', text: r.text }], isError: !r.ok });
-          } catch (err) {
-            log.warn('tool call failed', err.message);
-            return ok({ content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true });
-          }
-        default:
-          return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}` } };
-      }
-    };
-    const replies = Array.isArray(body) ? (await Promise.all(body.map(one))).filter(Boolean) : await one(body);
-    if (!replies || (Array.isArray(replies) && !replies.length)) {
-      res.writeHead(202);
-      return res.end();
+    try {
+      const r = await this.cli(argv, stdin);
+      reply(r.ok ? 200 : 422, r.text);
+    } catch (err) {
+      log.warn('vicar command failed', err.message);
+      reply(500, `vicar: ${err.message}`);
     }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(replies));
   }
 }

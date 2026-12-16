@@ -1,9 +1,9 @@
 // Background reflection: turns salient journal records into at most two
 // small, evidence-backed memory changes. Runs only when enough salience has
 // piled up and the user has been quiet for a moment, never on the speaking
-// path, and on a small model with a compact digest (no raw terminal output).
+// path, with a compact digest (no raw terminal output). The orchestrator agent
+// itself does the thinking, as a quiet maintenance message.
 
-import { completeJson } from '../llm/aux.js';
 import { scanText, similarity } from './gate.js';
 import { logger } from '../log.js';
 
@@ -77,11 +77,10 @@ function clean(s) {
 }
 
 export class Reflector {
-  constructor({ memory, settings, vault, agent }) {
+  constructor({ memory, settings, reflect }) {
     this.memory = memory;
     this.settings = settings;
-    this.vault = vault;
-    this.agent = agent; // () => Promise<{ kind, preset, host }> of the orchestrator
+    this.reflect = reflect; // ({ system, prompt, schema }) => Promise<object|null>
     this.running = false;
     this.timer = null;
     memory.on('turn', () => this.schedule());
@@ -101,9 +100,6 @@ export class Reflector {
   /** Run a reflection now. `force` skips the salience threshold and rate limit. */
   async run({ force = false } = {}) {
     if (this.running) return { skipped: 'already running' };
-    const agent = await this.agent().catch(() => null);
-    if (!agent) return { skipped: 'no agent available' };
-    if (!this.vault.unlocked && (agent.kind === 'anthropic' || agent.kind === 'openai')) return { skipped: 'vault locked' };
     const records = this.memory.unreflected().slice(-20);
     if (!records.length) return { skipped: 'nothing new to learn from' };
     if (!force) {
@@ -113,14 +109,12 @@ export class Reflector {
     this.running = true;
     try {
       log.info(`reflecting on ${records.length} turn(s)`);
-      const result = await completeJson({
-        settings: this.settings,
-        vault: this.vault,
-        agent,
-        system: SYSTEM,
-        prompt: digest(this.memory, records),
-        schema: SCHEMA,
-      });
+      const result = await this.reflect({ system: SYSTEM, prompt: digest(this.memory, records), schema: SCHEMA });
+      if (!result) {
+        // Don't ask again about the same turns.
+        this.memory.markReflected(records.map((r) => r.id));
+        return { skipped: 'the orchestrator agent gave no result' };
+      }
       const applied = this.apply(result?.ops ?? [], records);
       this.memory.markReflected(records.map((r) => r.id));
       log.info(`reflection done: ${applied.length} change(s)`);

@@ -52,7 +52,7 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      on(['settings', 'voice', 'fleet', 'machines', 'secrets', 'vicarKey'], () => this.renderSoon()),
+      on(['settings', 'voice', 'fleet', 'machines', 'vicarKey', 'orchestrator'], () => this.renderSoon()),
       on('voiceInstall', (p) => this.showInstallProgress(p)),
     ];
     document.body.append(this.backdrop);
@@ -398,185 +398,149 @@ class SettingsModal {
   // ------------------------------------------------------------ orchestrator
   render_orchestrator() {
     const o = state.settings.orchestrator;
-    const presets = state.boot.presets;
+    const srv = state.orchestrator ?? {};
     const save = (patch) => saveSettings({ orchestrator: patch }).catch((err) => toast(err.message, { level: 'warn' }));
     const input = (value, onchange, props = {}) => h('input.input', { value: value ?? '', onchange: (ev) => onchange(ev.target.value), ...props });
     const select = (value, options, onchange) =>
-      h('select.input', { onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+      h('select.input', { onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label, disabled]) => h('option', { value: v, selected: v === value, disabled: Boolean(disabled) }, label)));
 
-    const hostId = o.host || 'local';
-    const info = this.agentInfo?.hostId === hostId ? this.agentInfo : null;
-    if (!info && !this.agentLoading) this.loadAgents(hostId);
-    const hosts = info?.hosts ?? this.agentInfo?.hosts ?? [{ id: 'local', label: 'this machine', local: true }];
-    const hostLabel = hosts.find((x) => x.id === hostId)?.label ?? hostId;
-    const agents = info?.agents ?? [];
-    const brain = o.brain || 'auto';
-    const current = brain === 'claude-code' ? 'claude' : brain === 'acp' ? (o.acp.preset === 'claude-acp' ? 'claude' : o.acp.preset) : brain;
-    const firstUsable = agents.find((a) => a.usable);
-    const apiMode = brain === 'anthropic' || brain === 'openai';
+    const machineId = o.machine || 'local';
+    const info = this.agentInfo?.machineId === machineId ? this.agentInfo : null;
+    if (!info && !this.agentLoading) this.loadAgents(machineId);
+    const machines = info?.machines ?? this.agentInfo?.machines ?? [{ id: 'local', label: 'this computer', local: true, online: true, usable: true }];
+    const machineLabel = machines.find((m) => m.id === machineId)?.label ?? machineId;
+    const kinds = info?.kinds ?? [];
+    const agent = o.agent || 'auto';
+    // Agents worth listing: installed or in use there, plus the one picked.
+    const shown = kinds.filter((k) => k.installed || k.used || k.kind === agent);
 
-    const status = (a) => {
-      if (!a.installed) return h('span.badge', 'not installed');
-      if (a.note) return h('span.badge.warn', a.note);
-      if (a.signedIn) return h('span.badge.ok', 'signed in');
+    const badge = (k) => {
+      if (k.installed === false) return h('span.badge', 'not installed');
+      if (k.signedIn === false) return h('span.badge.warn', 'not signed in');
+      if (k.used) return h('span.badge.ok', k.used === 1 ? '1 session there' : `${k.used} sessions there`);
+      if (k.signedIn) return h('span.badge.ok', 'signed in');
       return h('span.badge.ok', 'installed');
     };
-    const pick = (a) => {
-      if (a.brain === 'claude-code') save({ brain: 'claude-code' });
-      else save({ brain: 'acp', acp: { preset: a.preset, command: presets.acp[a.preset]?.command ?? '' } });
-    };
-    const choice = (on, disabled, onclick, title, desc, badge) =>
+    const choice = (on, onclick, title, desc, extra) =>
       h(
-        'button.choice' + (on ? '.on' : '') + (disabled ? '.disabled' : ''),
-        { type: 'button', disabled: disabled && !on, onclick },
+        'button.choice' + (on ? '.on' : ''),
+        { type: 'button', onclick },
         h('input', { type: 'radio', checked: on, tabindex: -1, 'aria-hidden': 'true' }),
-        h('div.grow', h('div.t', title, badge ? h('span', { style: { marginLeft: '8px' } }, badge) : null), desc ? h('div.d', desc) : null),
+        h('div.grow', h('div.t', title, extra ? h('span', { style: { marginLeft: '8px' } }, extra) : null), desc ? h('div.d', desc) : null),
       );
 
+    const running = srv.brain && !srv.brainError;
     const autoDesc = !info
       ? 'Checking which agents are installed…'
-      : firstUsable
-        ? `Uses ${firstUsable.label} on ${hostLabel}, with the account it is signed in to.`
-        : `No signed-in agent on ${hostLabel} yet.`;
+      : agent === 'auto' && running
+        ? `Now: ${srv.brain}.`
+        : 'The agent this machine already uses most, otherwise the first one installed.';
 
-    let details = null;
-    if (brain === 'claude-code') {
-      details = h(
-        'div.grid2',
-        h('div.field', h('label', 'Model (optional)'), input(o.claudeCode.model, (v) => save({ claudeCode: { model: v } }), { placeholder: 'default, or sonnet / haiku / opus' })),
-        h('div.field', h('label', 'Command'), input(o.claudeCode.command, (v) => save({ claudeCode: { command: v } }))),
-      );
-    } else if (brain === 'acp') {
-      details = h('div.field', h('label', 'Command'), input(o.acp.command, (v) => save({ acp: { command: v } })), h('span.hint', 'Vicar only approves its own tools for this agent; it denies everything else it asks for.'));
-    } else if (brain === 'anthropic') {
-      details = [
-        this.secretField('anthropicApiKey', 'Anthropic API key', 'Optional if you signed in with `ant auth login` where Vicar runs. Stored encrypted.'),
-        h(
-          'div.grid2',
-          h('div.field', h('label', 'Model'), select(o.anthropic.model, [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5'], ['claude-haiku-5-5', 'Claude Haiku 5.5'], ['claude-fable-5-2', 'Claude Fable 5.2']], (v) => save({ anthropic: { model: v } }))),
-          h('div.field', h('label', 'Effort'), select(o.anthropic.effort, [['low', 'Low (fast, fewest tokens)'], ['medium', 'Medium'], ['high', 'High']], (v) => save({ anthropic: { effort: v } }))),
-        ),
-      ];
-    } else if (brain === 'openai') {
-      const p = presets.openai[o.openai.preset] ?? presets.openai.custom;
-      details = [
-        h('div.field', h('label', 'Provider'), select(o.openai.preset, Object.entries(presets.openai).map(([k, v]) => [k, v.label]), (v) => save({ openai: { preset: v, baseUrl: presets.openai[v].baseUrl, model: presets.openai[v].model } }))),
-        o.openai.preset === 'custom' ? h('div.field', h('label', 'Base URL'), input(o.openai.baseUrl, (v) => save({ openai: { baseUrl: v } }), { placeholder: 'https://…/v1' })) : null,
-        h('div.field', h('label', 'Model'), input(o.openai.model, (v) => save({ openai: { model: v } }))),
-        p.needsKey !== false || o.openai.preset === 'custom' ? this.secretField(`openaiApiKey:${o.openai.preset}`, `${p.label} API key`, 'Stored encrypted.') : null,
-      ];
-    }
+    const statusLine = srv.brainStarting
+      ? h('div.callout', 'Starting the orchestrator agent…')
+      : srv.brainError
+        ? h('div.callout.warn', srv.brainError)
+        : running
+          ? h(
+              'div.callout.ok',
+              h('span', `Running: ${srv.brain}, in the herdr workspace "Vicar". `),
+              srv.brainSession ? h('a', { href: `#/s/${encodeURIComponent(srv.brainSession)}`, onclick: () => this.close() }, 'Open its terminal') : null,
+            )
+          : null;
 
     return [
       h(
         'div.section',
         h('h2', 'Who thinks'),
-        h('p', 'The orchestrator is one of the coding agents you already use, signed in with your own account. It needs no API key, and it can only use Vicar\'s tools: it cannot edit files or run commands itself.'),
+        h(
+          'p',
+          'The orchestrator is a coding agent of your choice, running in its own herdr session and signed in with your own account. ' +
+            'Vicar types what you say into it and it answers through the `vicar` command. No API key, no adapter: any agent herdr knows works.',
+        ),
       ),
+      statusLine,
       h(
         'div.grid2',
         h(
           'div.field',
           h('label', 'Runs on'),
           select(
-            hostId,
-            hosts.map((x) => [x.id, x.local ? `${x.label} (where Vicar runs)` : `${x.label}${x.online === false ? ' (offline)' : ''}`]),
+            machineId,
+            machines.map((m) => [
+              m.id,
+              m.local ? `${m.label} (where Vicar runs)` : `${m.label}${m.usable ? (m.online ? '' : ' (offline)') : ' (needs Vicar’s SSH)'}`,
+              !m.usable,
+            ]),
             (v) => {
               this.agentInfo = null;
-              save({ host: v });
+              save({ machine: v });
             },
           ),
-          h('span.hint', 'Pick a server to use the agents installed and signed in there (over Vicar\'s SSH connection).'),
+          h('span.hint', 'A server works if Vicar connects to it with its own SSH; the agent there needs curl to reach Vicar.'),
         ),
-        h(
-          'div.field',
-          h('label', '\u00a0'),
-          h('button.btn', { type: 'button', onclick: () => this.loadAgents(hostId, true) }, icon('refresh'), this.agentLoading ? 'Checking…' : 'Check again'),
-        ),
+        h('div.field', h('label', ' '), h('button.btn', { type: 'button', onclick: () => this.loadAgents(machineId, true) }, icon('refresh'), this.agentLoading ? 'Checking…' : 'Check again')),
       ),
       info?.error ? h('div.callout.bad', info.error) : null,
       h(
         'div.choice-list',
-        choice(brain === 'auto', false, () => save({ brain: 'auto' }), 'Automatic', autoDesc, h('span.badge.accent', 'recommended')),
-        agents.map((a) => choice(!apiMode && current === a.id, !a.installed, () => pick(a), a.label, null, status(a))),
+        choice(agent === 'auto', () => save({ agent: 'auto' }), 'Automatic', autoDesc, h('span.badge.accent', 'recommended')),
+        shown.map((k) => choice(agent === k.kind, () => save({ agent: k.kind }), k.label, k.signedIn === false && k.login ? `Sign in on ${machineLabel} first: ${k.login}` : null, badge(k))),
       ),
-      state.orchestrator?.brainError && brain === 'auto' ? h('div.callout.warn', state.orchestrator.brainError) : null,
-      details && !apiMode ? details : null,
+      info && !shown.length ? h('p.hint', `No coding agent found on ${machineLabel}. Install one there (Claude Code, Codex, OpenCode, pi, …) and sign in.`) : null,
       h(
         'details.more',
-        { open: apiMode },
-        h('summary', 'Use an API key instead (optional)'),
+        h('summary', 'Another agent'),
         h(
-          'div.choice-list',
-          choice(brain === 'anthropic', false, () => save({ brain: 'anthropic' }), 'Claude API', 'Anthropic API key or `ant auth login`. Billed per token.'),
-          choice(brain === 'openai', false, () => save({ brain: 'openai' }), 'OpenAI-compatible API', 'OpenAI, OpenRouter, Gemini, Groq, or a local model with Ollama.'),
+          'div.field',
+          { style: { maxWidth: '360px' } },
+          h('label', 'herdr agent kind'),
+          select(
+            agent,
+            [['auto', 'Automatic'], ...kinds.map((k) => [k.kind, `${k.label}${k.installed === false ? ' (not found)' : ''}`])],
+            (v) => save({ agent: v }),
+          ),
+          h('span.hint', 'Every agent herdr recognises. Vicar starts it with `herdr agent start`.'),
         ),
-        apiMode ? details : null,
       ),
       h('div.section', { style: { marginTop: '24px' } }),
       h(
         'div.grid2',
+        h('div.field', h('label', 'Extra start options'), input(o.args, (v) => save({ args: v.trim() }), { placeholder: 'e.g. --model haiku' }), h('span.hint', 'Added to the agent’s command line. Changing them restarts it.')),
         h('div.field', h('label', 'Reply language'), input(o.language, (v) => save({ language: v }), { placeholder: 'English' }), h('span.hint', 'Pick a voice that speaks it, too.')),
-        h('div.field', h('label', 'Fresh start after'), select(String(o.historyTurns), [['12', '12 turns (cheapest)'], ['24', '24 turns'], ['48', '48 turns']], (v) => save({ historyTurns: Number(v) })), h('span.hint', 'Then Vicar continues with a short recap, which keeps token use low.')),
       ),
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), 'Ask before risky actions (closing sessions, answering prompts, running commands)'),
-      h('div.field', { style: { maxWidth: '360px' } }, h('label', 'Model for memory reflection'), input(state.settings.memory.reflectionModel, (v) => saveSettings({ memory: { reflectionModel: v } }), { placeholder: 'automatic (a small, cheap model)' })),
-    ];
-  }
-
-  async loadAgents(hostId, refresh = false) {
-    this.agentLoading = true;
-    if (refresh) this.renderSoon();
-    try {
-      const res = await get(`/api/orchestrator/agents?host=${encodeURIComponent(hostId)}${refresh ? '&refresh=1' : ''}`);
-      this.agentInfo = { hostId, ...res };
-    } catch (err) {
-      this.agentInfo = { hostId, hosts: this.agentInfo?.hosts, agents: [], error: err.message };
-    } finally {
-      this.agentLoading = false;
-      if (this.section === 'orchestrator') this.renderSoon();
-    }
-  }
-
-  secretField(name, label, hint) {
-    const has = state.secrets.includes(name);
-    const inputEl = h('input.input', { type: 'password', placeholder: has ? 'Saved. Paste a new one to replace it.' : 'Paste key', autocomplete: 'off' });
-    return h(
-      'div.field',
-      h('label', label, has ? h('span.badge.ok', { style: { marginLeft: '8px' } }, 'saved') : null),
       h(
         'div.row',
-        h('div.grow', inputEl),
+        { style: { marginTop: '16px' } },
         h(
           'button.btn',
           {
             type: 'button',
-            onclick: async () => {
-              if (!inputEl.value.trim()) return;
-              const res = await put(`/api/secrets/${encodeURIComponent(name)}`, { value: inputEl.value });
-              inputEl.value = '';
-              set('secrets', res.secrets);
-              toast('Saved encrypted.', { timeout: 2000 });
-            },
+            onclick: () =>
+              post('/api/conversation/new', {})
+                .then(() => toast('The next message starts a fresh orchestrator agent.', { timeout: 2500 }))
+                .catch((err) => toast(err.message, { level: 'warn' })),
           },
-          'Save',
+          icon('refresh'),
+          'Restart the orchestrator agent',
         ),
-        has
-          ? h(
-              'button.btn.ghost',
-              {
-                type: 'button',
-                onclick: async () => {
-                  const res = await del(`/api/secrets/${encodeURIComponent(name)}`);
-                  set('secrets', res.secrets);
-                },
-              },
-              'Remove',
-            )
-          : null,
+        h('span.hint', 'Closes its session; the next message starts it fresh (memory is kept).'),
       ),
-      h('span.hint', hint),
-    );
+    ];
+  }
+
+  async loadAgents(machineId, refresh = false) {
+    this.agentLoading = true;
+    if (refresh) this.renderSoon();
+    try {
+      const res = await get(`/api/orchestrator/options?machine=${encodeURIComponent(machineId)}${refresh ? '&refresh=1' : ''}`);
+      this.agentInfo = { machineId, ...res };
+    } catch (err) {
+      this.agentInfo = { machineId, machines: this.agentInfo?.machines, kinds: [], error: err.message };
+    } finally {
+      this.agentLoading = false;
+      if (this.section === 'orchestrator') this.renderSoon();
+    }
   }
 
   // ------------------------------------------------------------ voice
