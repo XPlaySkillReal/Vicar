@@ -95,7 +95,13 @@ export async function createApp() {
 
   // --- WebSocket messages ----------------------------------------------------
 
-  hub.on('open', (client) => client.send({ type: 'hello', version: VERSION }));
+  hub.on('open', (client) => {
+    client.send({ type: 'hello', version: VERSION });
+    // Someone is here who may talk or listen: get the speech models ready.
+    // Without a browser they are never loaded (they need several hundred MB).
+    voice.preload();
+    kroko.warm();
+  });
   hub.on('close', (client) => voice.dropClient(client));
   hub.on('audio', (client, data) => voice.feed(client, data));
   hub.on('message', (client, msg) => {
@@ -299,7 +305,7 @@ export async function createApp() {
       kroko.stop();
       kroko.warm();
     }
-    if (clean.voice?.tts?.dtype) tts.unload();
+    if (clean.voice?.tts?.dtype || (clean.voice?.tts?.engine && clean.voice.tts.engine !== 'kokoro')) tts.unload();
     if (clean.voice?.tts?.engine === 'kokoro') voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });
@@ -566,8 +572,6 @@ export async function createApp() {
     });
     await orchestrator.start();
     fleet.start();
-    voice.preload();
-    kroko.warm();
     await new Promise((resolve) => server.listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);

@@ -12,9 +12,11 @@ export const SESSION_COOKIE = 'vicar_session';
 export const MIN_PASSWORD_LENGTH = 10;
 
 export class Auth {
-  constructor(vault, file = paths.auth) {
+  /** `kdf` overrides the key-derivation cost (tests use a cheap one). */
+  constructor(vault, file = paths.auth, { kdf = KDF_DEFAULTS } = {}) {
     this.vault = vault;
     this.file = file;
+    this.kdf = kdf;
     this.sessions = new Map();
     this.failures = new Map(); // ip -> { count, until }
   }
@@ -26,7 +28,7 @@ export class Auth {
   async setup(password) {
     if (this.isSetUp()) throw httpError(409, 'Vicar is already set up.');
     validatePassword(password);
-    const kdf = { ...KDF_DEFAULTS, salt: newSalt() };
+    const kdf = { ...this.kdf, salt: newSalt() };
     const { vaultKey, authKey } = await deriveKeys(password, kdf);
     // An orphaned vault from an earlier install cannot be opened with a new
     // password; move it aside instead of silently deleting it.
@@ -55,7 +57,7 @@ export class Auth {
     const { authKey } = await deriveKeys(String(current ?? ''), stored.kdf);
     if (!verifierMatches(authKey, stored.verifier)) throw httpError(401, 'Current password is wrong.');
     validatePassword(next);
-    const kdf = { ...KDF_DEFAULTS, salt: newSalt() };
+    const kdf = { ...this.kdf, salt: newSalt() };
     const keys = await deriveKeys(next, kdf);
     this.vault.rekey(keys.vaultKey);
     writeFileAtomic(this.file, JSON.stringify({ v: 1, kdf, verifier: verifierFor(keys.authKey) }, null, 2));

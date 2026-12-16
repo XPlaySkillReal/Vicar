@@ -52,6 +52,7 @@ export class KrokoService extends EventEmitter {
     this.installing = null;
     this.nextId = 1;
     this.streams = new Map(); // id -> emitter
+    this.idleTimer = null;
   }
 
   get config() {
@@ -127,9 +128,27 @@ export class KrokoService extends EventEmitter {
     this.ensure().catch(() => {});
   }
 
+  /**
+   * Stop the recognizer after voice.unloadAfterMinutes without an open
+   * stream; it uses a few hundred MB and loads again in seconds.
+   */
+  armIdle() {
+    clearTimeout(this.idleTimer);
+    const minutes = Number(this.settings.get().voice.unloadAfterMinutes ?? 15);
+    if (!(minutes > 0)) return;
+    this.idleTimer = setTimeout(() => {
+      if (!this.child || this.streams.size > 0) return;
+      log.info(`stopping Kroko after ${minutes} minutes without speech`);
+      this.stop();
+      this.emit('status');
+    }, minutes * 60_000);
+    this.idleTimer.unref?.();
+  }
+
   /** Make sure a recognizer for the current language is loaded. */
   async ensure() {
     if (this.config.krokoUrl) return;
+    this.armIdle();
     const lang = this.config.language;
     if (this.child && this.childLang === lang) return this.loading ?? undefined;
     return this.start(lang);
@@ -215,6 +234,7 @@ export class KrokoService extends EventEmitter {
   }
 
   stop() {
+    clearTimeout(this.idleTimer);
     const child = this.child;
     this.child = null;
     this.childLang = null;
@@ -239,6 +259,8 @@ export class KrokoService extends EventEmitter {
     const id = this.nextId++;
     const stream = new EventEmitter();
     this.streams.set(id, stream);
+    stream.once('close', () => this.armIdle());
+    stream.once('end', () => this.armIdle());
     child.send({ type: 'open', id });
     stream.write = (float32) => {
       if (this.streams.has(id) && child.connected) child.send({ type: 'audio', id, samples: new Float32Array(float32) });

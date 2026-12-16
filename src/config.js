@@ -44,6 +44,9 @@ export const DEFAULT_SETTINGS = {
   voice: {
     // ptt = push to talk, handsfree = continuous listening
     mode: 'ptt',
+    // Speech models load when a browser connects and are freed after this
+    // many minutes without use (0 = keep them loaded).
+    unloadAfterMinutes: 15,
     stt: {
       engine: 'kroko', // kroko | browser
       language: 'en',

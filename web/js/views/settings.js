@@ -626,6 +626,21 @@ class SettingsModal {
           ),
         ),
       ),
+      h(
+        'div.field',
+        h('label', 'Free the speech models when unused'),
+        h(
+          'select.input',
+          { onchange: (ev) => save({ unloadAfterMinutes: Number(ev.target.value) }) },
+          [
+            [5, 'After 5 minutes'],
+            [15, 'After 15 minutes'],
+            [60, 'After an hour'],
+            [0, 'Never (always ready, uses the most memory)'],
+          ].map(([m, label]) => h('option', { value: m, selected: Number(v.unloadAfterMinutes ?? 15) === m }, label)),
+        ),
+        h('span.hint', 'They load when you open Vicar and take a few seconds to come back.'),
+      ),
       st.tts.error ? h('div.callout.bad', st.tts.error) : null,
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), 'Play a sample'),
       h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, 'Kokoro voices: Apache 2.0. Kroko community models: CC BY-SA 4.0, by Banafo.'),

@@ -74,7 +74,7 @@ test('vault never writes secrets in plain text', async () => {
 
 test('auth: setup, login, wrong password, rate limit, password change keeps the vault', async () => {
   const vault = new Vault(path.join(dir, 'vault.json'));
-  const auth = new Auth(vault);
+  const auth = new Auth(vault, undefined, { kdf: FAST });
   assert.equal(auth.isSetUp(), false);
   await assert.rejects(auth.setup('short'), /at least 10/);
   const token = await auth.setup('correct horse battery');
