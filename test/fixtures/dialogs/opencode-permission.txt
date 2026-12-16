@@ -1,0 +1,12 @@
+
+
+
+  ┃
+  ┃  △ Permission required
+  ┃    # Shell command
+  ┃
+  ┃  $ ls /tmp | head -2
+  ┃
+  ┃
+  ┃   Allow once   Allow always   Reject                                ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃

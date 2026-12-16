@@ -1,6 +1,7 @@
 import { h, clear, icon, timeAgo } from '../dom.js';
 import { post } from '../api.js';
 import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
+import { questionCard } from './question-card.js';
 import { saveSettings } from '../main.js';
 import { toast } from '../toast.js';
 
@@ -112,7 +113,8 @@ export class OrchestratorView {
         this.renderState();
         this.renderConfirms();
       }),
-      on(['fleet', 'tasks'], () => this.renderSide()),
+      on(['fleet', 'tasks', 'questions'], () => this.renderSide()),
+      on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
       on(['settings', 'voice'], () => {
         this.renderMode();
@@ -337,8 +339,11 @@ export class OrchestratorView {
 
   renderConfirms() {
     const cs = state.orchestrator.confirms ?? [];
+    const own = (state.questions ?? []).filter((q) => q.orchestrator);
+    const openOwn = () => state.orchestrator.brainSession && this.ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
     clear(
       this.confirmBox,
+      own.map((q) => h('div.confirm-card', questionCard(q, { showLabel: false, open: openOwn }))),
       cs.map((c) =>
         h(
           'div.confirm-card',
@@ -354,12 +359,13 @@ export class OrchestratorView {
         ),
       ),
     );
-    if (cs.length) this.scrollToEnd();
+    if (cs.length || own.length) this.scrollToEnd();
   }
 
   // ---- right column: attention + tasks ----
   renderSide() {
     const blocked = allSessions().filter((s) => s.status === 'blocked');
+    const asks = new Map((state.questions ?? []).filter((q) => !q.orchestrator).map((q) => [q.sessionId, q]));
     const tasks = state.tasks.slice(0, 12);
     const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
     clear(
@@ -369,12 +375,14 @@ export class OrchestratorView {
         ? h(
             'div.attention',
             blocked.map((s) =>
-              h(
-                'button.attn',
-                { onclick: () => open(s.id) },
-                h('div.row', h('span.dot.blocked'), h('strong', sessionTitle(s))),
-                h('span.faint', { style: { fontSize: '12px' } }, `${s.machine.label} · ${s.workspace.label}`),
-              ),
+              asks.has(s.id)
+                ? questionCard({ ...asks.get(s.id), label: sessionTitle(s) }, { compact: true, open: () => open(s.id) })
+                : h(
+                    'button.attn',
+                    { onclick: () => open(s.id) },
+                    h('div.row', h('span.dot.blocked'), h('strong', sessionTitle(s))),
+                    h('span.faint', { style: { fontSize: '12px' } }, `${s.machine.label} · ${s.workspace.label}`),
+                  ),
             ),
           )
         : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, 'Nothing is waiting for you.'),

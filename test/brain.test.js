@@ -218,7 +218,7 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
     orchestrator.say('this needs approval');
     result = await done;
     assert.equal(result.state, 'done');
-    assert.match(result.text, /^I need your OK in my own terminal.* Approved and done\.$/);
+    assert.match(result.text, /^I need your OK before I can go on\..* Approved and done\.$/);
     assert.ok(waiting.includes(true));
     assert.equal(orchestrator.publicState().brainWaiting, false);
 

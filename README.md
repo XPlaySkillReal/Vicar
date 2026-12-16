@@ -7,6 +7,7 @@ Claude Code in one pane, Codex in another, OpenCode on the build server, Antigra
 - **All sessions, one sidebar.** Every agent from every herdr instance (local and over SSH) with its live status: working, needs you, done, idle.
 - **Talk to the orchestrator.** Hold the mic button (or Space), say what you want. Speech recognition is Kroko, running wherever Vicar runs: on your server, or on your own PC. Replies are spoken by Kokoro, a small open voice model. No audio leaves your machine.
 - **Or go direct.** Click any session to see its terminal live and type to that agent yourself. No orchestrator involved.
+- **Questions get answered.** When an agent stops for an approval or a question, Vicar reads it off the screen and shows it as a card with the agent's own options as buttons. It also says it out loud, so you can just answer: "allow it once".
 - **Any agent can be the orchestrator.** The orchestrator is itself a herdr session running the agent you pick (Claude Code, Codex, OpenCode, Antigravity CLI, pi, Copilot CLI, Cursor CLI and [many more](#supported-agents)), signed in with your own account. No API keys, no adapters.
 - **Cheap to run.** The orchestrator is built for low token use: one compact command for everything, trimmed screen reads, diffed fleet snapshots and memory only when it is relevant.
 - **It learns.** A memory of your preferences, projects and workflows that improves itself from your corrections. Every change is listed, explained, and can be undone.
@@ -43,7 +44,13 @@ Out of the box it is set to *Automatic*: the agent that machine already uses mos
 
 On a server, the `vicar` command reaches Vicar through a port forward on that same SSH connection; nothing is opened to the network.
 
-The orchestrator agent keeps its usual tools, and its harness's own permission rules apply. Vicar tells it to use only the `vicar` command and, where the agent allows it, pre-approves exactly that command (see below). If the agent still stops at a permission question of its own, Vicar tells you, waits, and goes on as soon as you answer it in its terminal (*Terminal* button).
+The orchestrator agent keeps its usual tools, and its harness's own permission rules apply. Vicar tells it to use only the `vicar` command and, where the agent allows it, pre-approves exactly that command (see below). If the agent still stops at a permission question of its own, Vicar shows the question with its options, waits, and goes on as soon as you answer.
+
+### When an agent asks something
+
+herdr marks an agent as *blocked* when it waits for you: a permission to run a command, a folder-trust question, or a multiple-choice question of its own. Vicar then reads what it asks from the screen and shows it in *Needs you*, and above that session's terminal, with the agent's options as buttons. It also says it out loud. When the agent works on a task the orchestrator gave it, the orchestrator tells you instead and answers for you once you decide: "allow it once", "take the second one".
+
+Choosing an option works like doing it by hand: Vicar moves the highlight with the arrow keys, checks on the screen that the right option is highlighted, and only then presses Enter. Vicar never picks an option on its own. Dialogs it cannot read as a list (for example a free-text answer) show the bottom of the screen and a way to the terminal. Tested with Claude Code, Antigravity CLI and OpenCode; other agents whose menus use a `❯` / `›` / `>` pointer, or a button row like OpenCode's, work the same way.
 
 ### Supported agents
 
@@ -86,7 +93,7 @@ Things you can say:
 - "Who needs my input? … Tell it yes."
 - "Remember that I always want pnpm, never npm."
 
-Before risky actions (answering an agent's permission prompt, interrupting, closing a session, running a command) Vicar asks first. Say "yes" or "no", or click.
+Before risky actions (interrupting, closing a session, running a command, or answering an agent when you did not just say what to pick) Vicar asks first. Say "yes" or "no", or click.
 
 **Look yourself.** Click a session in the sidebar to see its terminal live, switch between the current screen and scrollback history, send it a message, or press keys like Enter, Esc, Ctrl+C, 1, 2, 3. Click *Orchestrator* at the top of the sidebar to get back.
 
@@ -140,6 +147,7 @@ To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
 - Node.js 20.11+, herdr 0.9+, and a coding agent signed in where the orchestrator runs (plus `curl` if that is a server).
 - Speech recognition runs on Linux, macOS and Windows (x64 and arm64) through sherpa-onnx's prebuilt packages. A loaded Kroko model takes about 300 MB of RAM and recognizes speech several times faster than real time on two CPU cores.
 - Kokoro needs about 900 MB of RAM in full precision (or about 500 MB in *Compact* mode) and speaks about twice as fast as real time on three CPU cores.
+- Both models load only when you open Vicar in a browser, and are freed again after 15 minutes without speech (*Settings → Voice*), so an idle Vicar stays small.
 
 ## Development
 

@@ -23,17 +23,19 @@ const YES = /^(yes|yeah|yep|yup|sure|ok(ay)?|confirm(ed)?|do it|go ahead|approve
 const NO = /^(no|nope|nah|cancel|stop|don'?t|deny|abort|reject|nein|abbrechen|lass( es)?)\b/i;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
     this.tasks = tasks;
     this.memory = memory;
+    this.questions = questions;
     this.runner = new ToolRunner({
       fleet,
       tasks,
       settings,
       memory,
+      questions,
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.bridge = new ToolBridge({ cli: (argv, stdin) => this.runCliCommand(argv, stdin) });
@@ -44,6 +46,7 @@ export class Orchestrator extends EventEmitter {
     this.brain.onBlocked = (waiting) => {
       this.brainWaiting = waiting;
       this.emitState();
+      this.emit('brain-waiting', waiting);
     };
     // The orchestrator's own pane is not one of "your sessions".
     fleet.setHidden((machineId, paneId) => this.brain.isOwnPane(machineId, paneId));
@@ -203,7 +206,7 @@ export class Orchestrator extends EventEmitter {
       this.lastContext = null;
       this.lastMemory = null;
     }
-    const ctx = fleetContext(this.fleet);
+    const ctx = fleetContext(this.fleet, this.questions);
     const context = ctx === this.lastContext ? null : ctx;
     this.lastContext = ctx;
     let memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
@@ -325,7 +328,7 @@ export class Orchestrator extends EventEmitter {
     const emit = this.currentEmit ?? (() => {});
     const id = 't_' + randomToken(6);
     emit({ type: 'tool_start', id, name, input: args });
-    const res = await this.runner.run(name, args);
+    const res = await this.runner.run(name, args, { turnKind: this.current?.item.kind });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     return res;
   }

@@ -95,6 +95,7 @@ async function enterApp() {
   state.machines = boot.machines;
   state.transcript = boot.transcript;
   state.tasks = boot.tasks;
+  state.questions = boot.questions ?? [];
   state.orchestrator = boot.orchestrator;
   state.voice = boot.voice;
   state.vicarKey = boot.vicarKey;
@@ -129,6 +130,7 @@ async function refresh() {
     const boot = await get('/api/bootstrap');
     set('fleet', boot.fleet);
     set('tasks', boot.tasks);
+    set('questions', boot.questions ?? []);
     set('orchestrator', boot.orchestrator);
     state.transcript = boot.transcript;
     emit('transcript', { op: 'reset' });
@@ -183,6 +185,9 @@ function handleMessage(msg) {
       break;
     case 'tasks':
       set('tasks', msg.tasks);
+      break;
+    case 'questions':
+      set('questions', msg.questions);
       break;
     case 'settings':
       set('settings', msg.settings);

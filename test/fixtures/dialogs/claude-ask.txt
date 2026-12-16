@@ -1,0 +1,14 @@
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Logo-Farbe
+
+  Welche Farbe soll das Logo haben?
+  ❯ 1. Rot
+       Logo in Rot
+    2. Grün
+       Logo in Grün
+    3. Blau
+       Logo in Blau
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

@@ -54,6 +54,20 @@ When the agent stops at a permission question during a turn, the turn stays open
 
 The orchestrator's own pane is hidden from "your sessions" (`Fleet.setHidden`): it is not listed to the agent, gets no status announcements and is reachable in the UI through the orchestrator view.
 
+## Questions
+
+herdr reports *that* an agent needs attention (status `blocked`, from its screen detection or the agent's hooks); what it asks exists only in the terminal. On the transition to `blocked`, `herdr/questions.js` reads the visible screen twice (`pane.read`, plain text and ANSI) and `herdr/question.js` parses it:
+
+- **vertical menus:** the lowest line with a pointer (`❯ › > ▶ ➤`, or `●` with `○` siblings) and the lines whose label starts in the same column; deeper-indented lines are descriptions. The group has to sit at the bottom of the screen.
+- **button rows:** a line of 2 to 5 short labels separated by wide gaps, after removing key hints; the highlighted one is the label whose background (or inverse) differs from the rest, read from the ANSI version.
+- **the question:** the text above the options, inside the dialog's left border if it has one, else up to a solid rule or a wide gap. The last sentence ending in `?` is the title, the rest is context.
+
+Open questions go to the UI (`questions` messages, part of `/api/bootstrap`), into the orchestrator's snapshot ("Waiting for an answer: …, Options: 1) … 2) …") and, for tracked tasks, into a `[Vicar event]`, so the orchestrator does not need to read the screen. Agents that were already waiting when Vicar started are picked up from the fleet snapshot without an announcement.
+
+An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) re-reads the screen, checks that the options are still the ones the user saw, presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. Afterwards the status is checked again; a follow-up dialog becomes the new question.
+
+The orchestrator's own pane is not one of your sessions, but its questions work the same way: `brain.js` reports while it waits, and the card appears in the orchestrator view.
+
 ## Tasks
 
 When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). Status events move it through sent → working → done or blocked. Finishing a tracked task triggers a short orchestrator turn that reads the session and reports the result. Untracked agents get a template notice without a model call, unless you choose otherwise in *Settings → Notifications*.
@@ -64,6 +78,7 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 - **Models:** a Kroko `.data` file is a JSON header plus four length-prefixed blocks (encoder, decoder, joiner, tokens). Community models are not encrypted, so `voice/kroko-models.js` downloads one from Hugging Face and unpacks it into `data/voice/kroko/models/<lang>/`. Settings → Voice starts the download; progress goes out over the WebSocket. An external Kroko WebSocket server can be used instead (`voice.stt.krokoUrl`).
 - **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized by Kokoro on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides.
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
+- **Memory:** neither model loads at startup. They load when a browser connects (the WebSocket `open`), and each frees itself after `voice.unloadAfterMinutes` (default 15) without use: Kokoro disposes its ONNX sessions, the Kroko child process exits.
 
 ## Files in `data/`
 

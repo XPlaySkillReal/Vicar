@@ -10,10 +10,12 @@ import { Vault } from './vault.js';
 import { Auth, SESSION_COOKIE, httpError } from './auth.js';
 import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
+import { Questions } from './herdr/questions.js';
+import { describeQuestion } from './herdr/question.js';
 import { LocalTransport, OpenSshTransport, SshTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { AGENT_KINDS, HARNESSES, allKinds, detectHarnesses } from './orchestrator/harnesses.js';
+import { AGENT_KINDS, HARNESSES, allKinds, detectHarnesses, harnessLabel } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
@@ -38,7 +40,8 @@ export async function createApp() {
   const fleet = new Fleet({ vault });
   const tasks = new Tasks();
   const memory = new Memory({ settings, fleet });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory });
+  const questions = new Questions({ fleet });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   const kroko = new KrokoService({ settings });
@@ -49,7 +52,9 @@ export async function createApp() {
 
   fleet.on('change', () => {
     hub.broadcast({ type: 'fleet', tree: fleet.tree(), summary: fleet.summary() });
-    memory.observeFleet(fleet.sessions());
+    const sessions = fleet.sessions();
+    memory.observeFleet(sessions);
+    syncQuestions(sessions);
   });
   for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
@@ -68,11 +73,17 @@ export async function createApp() {
     if (speak) voice.speak(text);
   }
 
-  // Agent status transitions -> task ledger, notices, orchestrator summaries.
+  // Agent status transitions -> task ledger, questions, notices, orchestrator summaries.
   const lastNotice = new Map();
+  questions.on('change', () => hub.broadcast({ type: 'questions', questions: questions.list() }));
   fleet.on('agent-status', ({ session, from, to }) => {
     const task = tasks.onAgentStatus(session.id, to);
     hub.broadcast({ type: 'agent-status', session, from, to, task });
+    if (from === 'blocked' && to !== 'blocked') questions.clear(session.id);
+    if (to === 'blocked') {
+      onBlocked(session, task).catch((err) => log.warn(`reading the question of ${session.id} failed: ${err.message}`));
+      return;
+    }
     const key = `${session.id}:${to}`;
     if (Date.now() - (lastNotice.get(key) ?? 0) < 15000) return;
     lastNotice.set(key, Date.now());
@@ -80,10 +91,7 @@ export async function createApp() {
     const label = `${session.agent ?? 'agent'}${session.name ? ` ${session.name}` : ''}`;
     const where = `${label} on ${session.machine} (session ${session.id}, workspace ${session.workspace})`;
     const summarize = n.summarize === 'all' || (n.summarize === 'tasks' && task);
-    if (to === 'blocked' && n.announceBlocked) {
-      if (summarize) orchestrator.notify(`[Vicar event] ${where} is blocked waiting for the user. Read it and say in one sentence what it asks.`);
-      else notice(`${label} needs your input.`, { level: 'warn' });
-    } else if (from === 'working' && (to === 'done' || (to === 'idle' && task)) && n.announceDone) {
+    if (from === 'working' && (to === 'done' || (to === 'idle' && task)) && n.announceDone) {
       if (summarize) {
         const what = task ? ` the task "${task.text.slice(0, 200)}"` : ' its work';
         orchestrator.notify(`[Vicar event] ${where} finished${what}. Read the session and report the outcome in one or two sentences.`);
@@ -91,6 +99,98 @@ export async function createApp() {
         notice(`${label} on ${session.machine} is done.`, { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
+  });
+
+  function whereIs(session) {
+    const machine = fleet.get(session.machineId);
+    if (!machine) return null;
+    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
+    return { machine, paneId: session.paneId, sessionId: session.id, label, machineLabel: session.machine, agent: session.agent };
+  }
+
+  /**
+   * Keep open questions in step with the fleet: agents that were already
+   * waiting when Vicar started (or reconnected) get theirs read quietly, and
+   * questions of agents that are gone or no longer blocked are dropped.
+   */
+  const capturing = new Set();
+  function syncQuestions(sessions) {
+    const blocked = new Map(sessions.filter((s) => s.status === 'blocked').map((s) => [s.id, s]));
+    for (const q of questions.list()) if (!q.orchestrator && !blocked.has(q.sessionId) && !capturing.has(q.sessionId)) questions.clear(q.sessionId);
+    for (const s of blocked.values()) {
+      if (questions.get(s.id) || capturing.has(s.id)) continue;
+      const where = whereIs(s);
+      if (!where) continue;
+      capturing.add(s.id);
+      questions
+        .capture(where)
+        .catch((err) => log.debug(`reading the question of ${s.id} failed: ${err.message}`))
+        .finally(() => capturing.delete(s.id));
+    }
+  }
+
+  /** An agent waits for an answer: read what it asks, show it, say it. */
+  async function onBlocked(session, task) {
+    const where = whereIs(session);
+    if (!where) return;
+    const { label } = where;
+    capturing.add(session.id);
+    let question;
+    try {
+      ({ question } = await questions.capture(where));
+    } finally {
+      capturing.delete(session.id);
+    }
+    // The status can flip a moment before the dialog is drawn completely.
+    if (!question.options.length) {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (!questions.get(session.id)) return;
+      ({ question } = await questions.capture(where));
+    }
+    setTimeout(() => questions.get(session.id) && questions.capture(where).catch(() => {}), 4000).unref?.();
+
+    const key = `${session.id}:blocked:${question.title}`;
+    if (Date.now() - (lastNotice.get(key) ?? 0) < 15000) return;
+    lastNotice.set(key, Date.now());
+    const n = settings.get().notifications;
+    if (!n.announceBlocked) return;
+    const summarize = n.summarize === 'all' || (n.summarize === 'tasks' && task);
+    if (summarize) {
+      const how = question.options.length
+        ? `Answer only after they decide, with: answer ${session.id} <option number>.`
+        : 'Vicar cannot read it as a list of choices; they answer it in its terminal.';
+      orchestrator.notify(
+        `[Vicar event] ${label} on ${session.machine} (session ${session.id}) is waiting for an answer.\n${describeQuestion(question)}\nTell the user in one or two short sentences what it asks${question.options.length ? ' and the choices' : ''}. ${how}`,
+      );
+    } else {
+      notice(spokenQuestion(label, question), { level: 'warn' });
+    }
+  }
+
+  function spokenQuestion(label, q) {
+    let text = `${label} asks: ${q.title}`;
+    const labels = q.options.map((o) => o.label);
+    if (labels.length && labels.length <= 4 && labels.every((l) => l.length <= 40)) {
+      text += ` ${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}?`;
+    }
+    return text;
+  }
+
+  // The orchestrator itself stopped at a question in its own terminal.
+  orchestrator.on('brain-waiting', (waiting) => {
+    const sessionId = orchestrator.brain.sessionId();
+    const state = orchestrator.brain.state;
+    if (!sessionId || !state) return;
+    if (!waiting) return questions.clear(sessionId);
+    const machine = fleet.get(state.machineId);
+    if (!machine) return;
+    const where = { machine, paneId: state.paneId, sessionId, label: 'Orchestrator', machineLabel: machine.label, agent: state.kind, orchestrator: true };
+    questions
+      .capture(where)
+      .then(({ question }) => {
+        if (!question.options.length) setTimeout(() => questions.get(sessionId) && questions.capture(where).catch(() => {}), 1200).unref?.();
+      })
+      .catch((err) => log.warn(`reading the orchestrator's question failed: ${err.message}`));
   });
 
   // --- WebSocket messages ----------------------------------------------------
@@ -239,6 +339,7 @@ export async function createApp() {
       fleet: { tree: fleet.tree(), summary: fleet.summary() },
       machines: vault.unlocked ? vault.listMachines().map(publicMachine) : [],
       tasks: tasks.recent(),
+      questions: questions.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       voice: voiceStatus(),
@@ -295,6 +396,24 @@ export async function createApp() {
   });
 
   r.on('GET', '/api/bootstrap', () => bootstrap());
+
+  // Answer an agent's question by choosing one of its options (0-based).
+  r.on('POST', '/api/questions/answer', async (ctx) => {
+    const { session, option, expect } = ctx.body ?? {};
+    if (typeof session !== 'string' || !Number.isInteger(option)) throw httpError(400, 'session and option are required');
+    try {
+      const res = await questions.answer(session, option, { expect: Array.isArray(expect) ? expect.map(String) : undefined });
+      return { ok: true, answered: res.answered, status: res.status };
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
+  });
+
+  r.on('POST', '/api/questions/refresh', async (ctx) => {
+    const session = ctx.body?.session;
+    if (typeof session !== 'string') throw httpError(400, 'session is required');
+    return { question: await questions.refresh(session) };
+  });
 
   r.on('PUT', '/api/settings', (ctx) => {
     const patch = ctx.body ?? {};

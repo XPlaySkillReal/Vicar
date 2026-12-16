@@ -36,7 +36,9 @@ test('parsing: positionals, flags, free text and stdin', () => {
     name: 'api',
     prompt: 'run the tests',
   });
-  assert.deepEqual(parseCli(['answer', 'x', 'down', 'enter', '--summary', 'chose yes']).args, { session: 'x', keys: ['down', 'enter'], summary: 'chose yes' });
+  assert.deepEqual(parseCli(['answer', 'x', '2']).args, { session: 'x', option: 2 });
+  assert.deepEqual(parseCli(['answer', 'x', '--keys', 'down enter', '--summary', 'chose yes']).args, { session: 'x', keys: ['down', 'enter'], summary: 'chose yes' });
+  assert.throws(() => parseCli(['answer', 'x', 'yes']), /"yes" is not a number/);
   assert.deepEqual(parseCli(['remember', 'rule', 'always', 'run', 'tests']).args, { kind: 'rule', text: 'always run tests' });
   assert.equal(parseCli(['help']).command, 'help');
   assert.equal(parseCli([]).command, 'help');

@@ -24,11 +24,10 @@ const COMMANDS = {
   wait: { tool: 'wait_for_session', pos: ['session'], flags: { timeout: 'timeout_seconds:int' }, usage: 'wait <session> [--timeout SECONDS]', help: 'Wait until an agent stops working (max 300 s). Only when the user wants to wait.' },
   answer: {
     tool: 'answer_session',
-    pos: ['session'],
-    rest: 'keys:list',
-    flags: { summary: 'summary' },
-    usage: 'answer <session> <key...> --summary "<what this does>"',
-    help: 'Press keys in a blocked agent (enter, esc, up, down, y, 1, ...). Vicar asks the user first.',
+    pos: ['session', 'option:int'],
+    flags: { keys: 'keys:list', summary: 'summary' },
+    usage: 'answer <session> <option number>   |   answer <session> --keys "<key...>" --summary "<what this does>"',
+    help: "Answer a blocked agent's question: the option number from its list. --keys presses keys instead (esc, y, ...; Vicar asks the user first).",
   },
   interrupt: { tool: 'interrupt_session', pos: ['session'], usage: 'interrupt <session>', help: 'Stop the current turn of a working agent (asks the user first).' },
   close: { tool: 'close_session', pos: ['session'], usage: 'close <session>', help: 'Close a session and end its process (asks the user first).' },
@@ -103,8 +102,13 @@ export function parseCli(argv, stdin) {
     }
     positional.push(a);
   }
-  const pos = spec.pos ?? [];
-  for (let i = 0; i < pos.length && positional.length; i++) args[pos[i]] = positional.shift();
+  const pos = (spec.pos ?? []).map((p) => p.split(':'));
+  for (let i = 0; i < pos.length && positional.length; i++) {
+    const [param, type] = pos[i];
+    const value = positional.shift();
+    if (type === 'int' && !/^\d+$/.test(value)) throw new Error(`"${value}" is not a number. Usage: vicar ${spec.usage}`);
+    args[param] = type === 'int' ? Number(value) : value;
+  }
   if (spec.rest && positional.length) {
     const [param, type] = spec.rest.split(':');
     if (type === 'list') args[param] = positional.flatMap((p) => (p === '-' ? (stdin ?? '').split(/\s+/).filter(Boolean) : [p]));
@@ -112,7 +116,7 @@ export function parseCli(argv, stdin) {
   } else if (positional.length) {
     throw new Error(`Too many arguments for "${name}". Usage: vicar ${spec.usage}`);
   }
-  for (const p of pos) {
+  for (const [p] of pos) {
     if (args[p] === '-') args[p] = (stdin ?? '').trim();
   }
   if (name === 'remember' && !['preference', 'rule', 'note', 'playbook'].includes(args.kind)) {

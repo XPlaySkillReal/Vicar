@@ -3,6 +3,7 @@
 // command (cli.js maps each command onto one of these tools).
 
 import { HerdrError } from '../herdr/rpc.js';
+import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, harnessLabel } from './harnesses.js';
 import { NotInstalledError, promptAgent, startInPane, waitForAgent } from './launch.js';
 
@@ -98,16 +99,20 @@ export const TOOL_DEFS = [
   {
     name: 'answer_session',
     risk: 'confirm',
+    // Picking an option the user just named needs no second confirmation;
+    // raw keys, and answers in turns the user did not start, still do.
+    userTurnOk: (input) => input.option !== undefined,
     description:
-      'Send key presses to an agent, typically to answer an approval or question dialog when it is blocked (for example ["enter"] to accept the highlighted option, ["esc"] to cancel, ["down","enter"] to pick the second option, or ["y"]). Read the session first so you know what the dialog offers. Only do this when the user explicitly decided.',
+      'Answer a blocked agent\'s question or approval dialog. Prefer `option` (the number from the question\'s option list): Vicar moves to it, checks the highlight and presses Enter. Use `keys` (for example ["esc"], ["y"]) only for dialogs Vicar cannot read as a list. Only do this when the user explicitly decided.',
     input_schema: {
       type: 'object',
       properties: {
         session: { type: 'string' },
+        option: { type: 'integer', minimum: 1, description: 'Number of the option to choose (1 = first).' },
         keys: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 12 },
         summary: { type: 'string', description: 'Plain-language description of what this answer does, shown to the user.' },
       },
-      required: ['session', 'keys', 'summary'],
+      required: ['session'],
       additionalProperties: false,
     },
   },
@@ -224,7 +229,7 @@ function sessionLine(s) {
   return parts.join(' | ');
 }
 
-export function fleetContext(fleet) {
+export function fleetContext(fleet, questions) {
   const machines = fleet.list().map((m) => `${m.label} [${m.id}] ${m.status}${m.error ? ` (${m.error})` : ''}`);
   const sessions = fleet.sessions();
   const lines = [`Machines: ${machines.join('; ') || 'none'}`];
@@ -235,7 +240,19 @@ export function fleetContext(fleet) {
   } else {
     lines.push('Agent sessions: none running.');
   }
+  const open = (questions?.list() ?? []).filter((q) => !q.orchestrator);
+  if (open.length) {
+    lines.push('Waiting for an answer:');
+    for (const q of open.slice(0, 8)) lines.push(`- ${q.sessionId} (${q.label}): ${describeQuestion(q).replace(/\n/g, ' | ')}`);
+  }
   return lines.join('\n');
+}
+
+/** The open question a session reference points to. */
+function questionId(ref, { fleet, questions }) {
+  if (questions.get(ref)) return ref;
+  const { session } = fleet.resolve(ref);
+  return session.id;
 }
 
 export function cleanTerminalText(text, maxChars = 7000) {
@@ -416,7 +433,16 @@ const IMPL = {
     return `Status: ${status}\n--- recent output ---\n${tail}`;
   },
 
-  async answer_session({ session, keys }, { fleet }) {
+  async answer_session({ session, option, keys }, { fleet, questions }) {
+    if (option !== undefined) {
+      if (!questions) throw new Error('Answering by option is not available here.');
+      const id = questionId(session, { fleet, questions });
+      const { answered, status } = await questions.answer(id, Number(option) - 1);
+      const next = questions.get(id);
+      if (status === 'blocked' && next) return `Chose "${answered}". It asks something else now:\n${describeQuestion(next)}`;
+      return `Chose "${answered}" in ${id}. Its status is now ${status}.`;
+    }
+    if (!keys?.length) throw new Error('Give the option number to choose (or keys to press).');
     const { machine, session: s } = fleet.resolve(session);
     const bad = keys.filter((k) => !KEY_PATTERN.test(k));
     if (bad.length) throw new Error(`Unsupported keys: ${bad.join(', ')}`);
@@ -505,7 +531,8 @@ function labelOf(s) {
 }
 
 /** Plain-language confirmation text for risky tools. */
-function describeRisk(name, input, fleet) {
+function describeRisk(name, input, ctx) {
+  const fleet = ctx.fleet;
   let label = input.session;
   try {
     if (input.session) label = labelOf(fleet.resolve(input.session).session);
@@ -513,8 +540,14 @@ function describeRisk(name, input, fleet) {
     /* keep raw */
   }
   switch (name) {
-    case 'answer_session':
-      return { title: `Answer ${label}`, detail: `${input.summary ?? ''}\nKeys: ${input.keys.join(' ')}`.trim() };
+    case 'answer_session': {
+      if (input.option !== undefined) {
+        const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
+        const choice = q?.options?.[Number(input.option) - 1]?.label ?? `option ${input.option}`;
+        return { title: `Answer ${label}: “${choice}”`, detail: q ? q.title : input.summary ?? '' };
+      }
+      return { title: `Answer ${label}`, detail: `${input.summary ?? ''}\nKeys: ${(input.keys ?? []).join(' ')}`.trim() };
+    }
     case 'interrupt_session':
       return { title: `Interrupt ${label}`, detail: 'Stops the agent’s current turn.' };
     case 'close_session':
@@ -535,7 +568,7 @@ export class ToolRunner {
   }
 
   definitions() {
-    return TOOL_DEFS.map(({ risk, ...def }) => def);
+    return TOOL_DEFS.map(({ risk, userTurnOk, ...def }) => def);
   }
 
   async run(name, input, hooks = {}) {
@@ -545,8 +578,9 @@ export class ToolRunner {
     const args = input && typeof input === 'object' ? input : {};
     const missing = (def.input_schema.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === '');
     if (missing.length) return { ok: false, text: `Missing required argument(s): ${missing.join(', ')}` };
-    if (def.risk === 'confirm' && this.ctx.settings.get().orchestrator.confirmDangerous) {
-      const ask = describeRisk(name, args, this.ctx.fleet);
+    const userTurn = hooks.turnKind === 'user' && def.userTurnOk?.(args);
+    if (def.risk === 'confirm' && !userTurn && this.ctx.settings.get().orchestrator.confirmDangerous) {
+      const ask = describeRisk(name, args, this.ctx);
       hooks.onConfirm?.(ask);
       const approved = await this.ctx.confirm(ask);
       if (!approved) return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
@@ -557,5 +591,13 @@ export class ToolRunner {
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
+  }
+}
+
+function safe(fn) {
+  try {
+    return fn();
+  } catch {
+    return null;
   }
 }

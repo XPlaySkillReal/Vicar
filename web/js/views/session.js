@@ -3,6 +3,7 @@ import { post } from '../api.js';
 import { ansiToHtml } from '../ansi.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL } from '../store.js';
 import { toast } from '../toast.js';
+import { questionCard } from './question-card.js';
 
 const KEYS = [
   ['Enter', 'enter'],
@@ -64,16 +65,26 @@ export class SessionView {
         KEYS.map(([label, key]) => h('button.btn', { title: `Send ${label}`, onclick: () => this.key(key) }, label)),
       ),
     );
-    this.el = h('section.session-view', topbar, this.term, compose);
+    this.askBox = h('div.session-ask');
+    this.el = h('section.session-view', topbar, this.term, this.askBox, compose);
 
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
+      on('questions', () => this.renderAsk()),
       on('screen', (_v, msg) => this.onScreen(msg)),
       on('rewatch', () => this.watch()),
     );
     this.renderHead();
     this.renderMode();
+    this.renderAsk();
     this.watch();
+  }
+
+  /** The question this agent waits on, with its options as buttons. */
+  renderAsk() {
+    const q = (state.questions ?? []).find((x) => x.sessionId === this.id);
+    // Its own screen is right above: no need to repeat an unreadable one.
+    clear(this.askBox, q && (q.options.length || q.title) ? questionCard({ ...q, screen: '' }, { showLabel: false }) : null);
   }
 
   mounted() {
@@ -157,7 +168,7 @@ export class SessionView {
       this.box.value = '';
       this.box.style.height = '44px';
     } catch (err) {
-      if (err.code === 'agent_blocked') toast('The agent is waiting for an answer. Use the key buttons (for example 1, y or Enter) to respond.', { level: 'warn' });
+      if (err.code === 'agent_blocked') toast('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).', { level: 'warn' });
       else toast(err.message, { level: 'warn' });
     } finally {
       this.sendBtn.disabled = false;

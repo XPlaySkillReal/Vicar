@@ -9,6 +9,7 @@ export const state = {
   machines: [],
   transcript: [],
   tasks: [],
+  questions: [], // agents waiting for an answer (see questions.js on the server)
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   voice: null,
   vicarKey: null,

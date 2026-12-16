@@ -26,7 +26,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const BLOCKED_TEXT =
   'The orchestrator agent is waiting for an answer in its own terminal. Open it with the Terminal button and answer it.';
-const APPROVAL_TEXT = 'I need your OK in my own terminal before I can go on. Open it with the Terminal button; I continue as soon as you answer.';
+const APPROVAL_TEXT = 'I need your OK before I can go on. Answer the question shown here, or in my terminal; I continue as soon as you do.';
 
 export class HerdrBrain {
   /**
@@ -270,28 +270,38 @@ export class HerdrBrain {
       this.turns += 1;
       let status = res?.agent?.agent_status;
       // The agent stopped at a question of its own (permission to run
-      // something). The user answers it in its terminal; the turn goes on.
+      // something). The user answers it (in Vicar or its terminal); the turn goes on.
       let told = false;
-      while (status === 'blocked' && !signal?.aborted) {
-        if (quiet) {
-          await machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
-          return;
+      let waiting = false;
+      const setWaiting = (w) => {
+        if (w === waiting) return;
+        waiting = w;
+        this.onBlocked?.(w);
+      };
+      try {
+        while (status === 'blocked' && !signal?.aborted) {
+          if (quiet) {
+            await machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
+            return;
+          }
+          if (!told) {
+            told = true;
+            emit({ type: 'text', delta: APPROVAL_TEXT });
+            emit({ type: 'break' });
+          }
+          setWaiting(true);
+          if (Date.now() > deadline) throw Object.assign(new Error('timeout'), { code: 'timeout' });
+          await sleep(POLL_MS);
+          status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status ?? 'blocked';
+          if (status !== 'blocked') setWaiting(false);
+          if (status === 'working') {
+            await machine.call('agent.wait', { target: st.paneId, timeout_ms: Math.max(1000, deadline - Date.now()) }, { timeoutMs: Math.max(1000, deadline - Date.now()) + 15000 });
+            status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status;
+          }
         }
-        if (!told) {
-          told = true;
-          emit({ type: 'text', delta: APPROVAL_TEXT });
-          emit({ type: 'break' });
-          this.onBlocked?.(true);
-        }
-        if (Date.now() > deadline) throw Object.assign(new Error('timeout'), { code: 'timeout' });
-        await sleep(POLL_MS);
-        status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status ?? 'blocked';
-        if (status === 'working') {
-          await machine.call('agent.wait', { target: st.paneId, timeout_ms: Math.max(1000, deadline - Date.now()) }, { timeoutMs: Math.max(1000, deadline - Date.now()) + 15000 });
-          status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status;
-        }
+      } finally {
+        setWaiting(false);
       }
-      if (told) this.onBlocked?.(false);
       if (!this.current.said && !quiet && !signal?.aborted) {
         const reply = extractReply(before, await this.read(machine, st.paneId), text);
         if (reply) emit({ type: 'text', delta: reply });
