@@ -35,7 +35,7 @@ export function shQuote(s) {
 function instructionFiles(instructions) {
   return {
     'AGENTS.md': instructions,
-    // Claude Code and Gemini CLI read their own file names; both import AGENTS.md.
+    // Claude Code and Antigravity read their own file names; both import AGENTS.md.
     'CLAUDE.md': '@AGENTS.md\n',
     'GEMINI.md': '@AGENTS.md\n',
   };
@@ -99,7 +99,7 @@ export class LocalHost {
    * Write the orchestrator's folder: instructions and the `vicar` command.
    * @returns {Promise<{dir: string, cli: string}>}
    */
-  async install({ bridge, token, instructions }) {
+  async install({ bridge, token, instructions, files = () => ({}) }) {
     const dir = await this.workDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const port = await bridge.httpPort();
@@ -115,8 +115,10 @@ export class LocalHost {
       fs.writeFileSync(cli, `#!/bin/sh\n# Vicar's command for the orchestrator agent (written by Vicar).\nexec ${shQuote(process.execPath)} ${shQuote(CLI_SCRIPT)} ${shQuote(conf)} "$@"\n`, { mode: 0o700 });
       fs.chmodSync(cli, 0o700);
     }
-    for (const [name, content] of Object.entries(instructionFiles(instructions(cli)))) {
-      fs.writeFileSync(path.join(dir, name), content);
+    for (const [name, content] of Object.entries({ ...instructionFiles(instructions(cli)), ...files(cli) })) {
+      const file = path.join(dir, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, content);
     }
     return { dir, cli };
   }
@@ -227,14 +229,14 @@ export class RemoteHost {
     if (r.code !== 0) throw new Error(`Cannot write to ${this.label}: ${r.stderr.trim() || r.code}`);
   }
 
-  async install({ token, instructions }) {
+  async install({ token, instructions, files = () => ({}) }) {
     const dir = await this.workDir();
     const port = await this.ensureForward();
     const auth = `${dir}/.vicar-auth`;
     const cli = `${dir}/vicar`;
     await this.writeFile(auth, `Authorization: Bearer ${token}\n`);
     await this.writeFile(cli, remoteCliScript(`http://127.0.0.1:${port}/cli`, auth), '700');
-    for (const [name, content] of Object.entries(instructionFiles(instructions(cli)))) {
+    for (const [name, content] of Object.entries({ ...instructionFiles(instructions(cli)), ...files(cli) })) {
       await this.writeFile(`${dir}/${name}`, content);
     }
     return { dir, cli };

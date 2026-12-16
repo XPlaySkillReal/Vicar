@@ -16,7 +16,7 @@ const { parseCli, runCli } = await import('../src/orchestrator/cli.js');
 const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { LocalHost } = await import('../src/orchestrator/hosts.js');
 const { instructions } = await import('../src/orchestrator/prompt.js');
-const { harnessArgs, splitArgs } = await import('../src/orchestrator/harnesses.js');
+const { harnessArgs, harnessFiles, splitArgs, AGENT_KINDS, allKinds } = await import('../src/orchestrator/harnesses.js');
 
 test('parsing: positionals, flags, free text and stdin', () => {
   assert.deepEqual(parseCli(['sessions', '--machine', 'box', '--all']).args, { machine: 'box', include_shells: true });
@@ -75,6 +75,22 @@ test('harness start options', () => {
   assert.deepEqual(harnessArgs('claude', '/b/vicar', '--model haiku'), ['--allowedTools', 'Bash(/b/vicar:*)', '--model', 'haiku']);
   assert.ok(harnessArgs('codex', '/b/vicar').includes('workspace-write'));
   assert.deepEqual(harnessArgs('opencode', '/b/vicar'), []);
+  assert.deepEqual(harnessArgs('copilot', '/b/vicar'), ['--allow-tool', 'shell(/b/vicar:*)']);
+  assert.deepEqual(harnessArgs('qwen', '/b/vicar'), ['--allowed-tools', 'Bash(/b/vicar)', 'Bash(/b/vicar *)']);
+  const agy = harnessArgs('agy', '/b/vicar');
+  assert.equal(agy[0], '--settings');
+  assert.deepEqual(JSON.parse(agy[1]), { permissions: { allow: ['command(/b/vicar)'] } });
+  // Settings files only pre-approve the vicar command.
+  const oc = JSON.parse(harnessFiles('opencode', '/b/vicar')['opencode.json']);
+  assert.deepEqual(oc.permission.bash, { '*': 'ask', '/b/vicar': 'allow', '/b/vicar *': 'allow' });
+  assert.ok(harnessFiles('cursor', '/b/vicar')['.cursor/cli.json'].includes('Shell(/b/vicar)'));
+  for (const kind of AGENT_KINDS) {
+    for (const content of Object.values(harnessFiles(kind, '/b/vicar'))) JSON.parse(content);
+  }
+  assert.deepEqual(harnessFiles('pi', '/b/vicar'), {});
+  // Gemini CLI is not offered.
+  assert.ok(!AGENT_KINDS.includes('gemini') && !allKinds().includes('gemini'));
+  assert.ok(['agy', 'copilot', 'cursor', 'qwen', 'kiro', 'letta', 'qodercli', 'devin', 'hermes', 'omp'].every((k) => AGENT_KINDS.includes(k)));
 });
 
 test('the installed vicar command reaches Vicar with its token, and only with it', async () => {
@@ -89,7 +105,13 @@ test('the installed vicar command reaches Vicar with its token, and only with it
   const host = new LocalHost();
   const token = bridge.issueToken();
   try {
-    const { dir, cli } = await host.install({ bridge, token, instructions: (c) => instructions({ cli: c, language: 'German' }) });
+    const { dir, cli } = await host.install({
+      bridge,
+      token,
+      instructions: (c) => instructions({ cli: c, language: 'German' }),
+      files: (c) => harnessFiles('cursor', c),
+    });
+    assert.ok(fs.readFileSync(path.join(dir, '.cursor', 'cli.json'), 'utf8').includes(`Shell(${cli})`));
     assert.equal(dir, process.env.VICAR_BRAIN_DIR);
     assert.equal(cli, path.join(dir, 'vicar'));
 

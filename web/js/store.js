@@ -53,10 +53,10 @@ export function findSession(id) {
 const GLYPHS = {
   claude: 'Cl',
   codex: 'Cx',
-  gemini: 'Ge',
   agy: 'Ag',
   opencode: 'Oc',
   pi: 'Pi',
+  omp: 'Op',
   cursor: 'Cu',
   copilot: 'Co',
   amp: 'Am',
@@ -67,6 +67,13 @@ const GLYPHS = {
   grok: 'Gk',
   hermes: 'He',
   cline: 'Cn',
+  kilo: 'Kl',
+  letta: 'Le',
+  qodercli: 'Qo',
+  devin: 'Dv',
+  mastracode: 'Ma',
+  maki: 'Mk',
+  muse: 'Mu',
 };
 
 export function glyph(agent) {
@@ -77,12 +84,27 @@ export function glyph(agent) {
 const AGENT_NAMES = {
   claude: 'Claude Code',
   codex: 'Codex',
-  gemini: 'Gemini CLI',
   agy: 'Antigravity',
   opencode: 'OpenCode',
-  pi: 'Pi',
+  pi: 'pi',
+  omp: 'oh-my-pi',
   cursor: 'Cursor',
   copilot: 'Copilot',
+  amp: 'Amp',
+  droid: 'Droid',
+  kimi: 'Kimi Code',
+  kiro: 'Kiro',
+  qwen: 'Qwen Code',
+  grok: 'Grok',
+  hermes: 'Hermes',
+  cline: 'Cline',
+  kilo: 'Kilo',
+  letta: 'Letta Code',
+  qodercli: 'Qoder',
+  devin: 'Devin',
+  mastracode: 'Mastra Code',
+  maki: 'Maki',
+  muse: 'Muse Code',
 };
 
 export function agentName(agent) {

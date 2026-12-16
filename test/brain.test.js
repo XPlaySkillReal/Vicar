@@ -26,8 +26,10 @@ test('trust questions: pick "yes" for our own folder, nothing else', () => {
   assert.deepEqual(trustKeys(claude, brain), ['down', 'enter']);
   const codex = [`> You are in ${brain}`, '', '  Do you trust the contents of this directory?', '', '› 1. Yes, continue', '  2. No, quit'].join('\n');
   assert.deepEqual(trustKeys(codex, brain), ['enter']);
-  const gemini = ['Do you trust this folder?', '', '● 1. Trust folder (brain)', '  2. Trust parent folder (vicar)', "  3. Don't trust (esc)"].join('\n');
-  assert.deepEqual(trustKeys(gemini, brain), ['enter']);
+  const qwen = ['Do you trust this folder?', '', '● 1. Trust folder (brain)', '  2. Trust parent folder (vicar)', "  3. Don't trust (esc)"].join('\n');
+  assert.deepEqual(trustKeys(qwen, brain), ['enter']);
+  const agy = ['Accessing workspace:', brain, 'Do you trust the contents of this project?', '> Yes, I trust this folder', '  No, exit', '  ↑/↓ Navigate · enter Confirm'].join('\n');
+  assert.deepEqual(trustKeys(agy, brain), ['enter']);
   // Not a trust question, or about another folder: hands off.
   assert.equal(trustKeys(' Allow rm -rf build?\n ❯ Yes\n   No', brain), null);
   assert.equal(trustKeys(' Do you trust /srv/other?\n ❯ No, exit\n   Yes, I trust it', brain), null);
@@ -87,14 +89,26 @@ function herdrWorld() {
     },
     'agent.start': ({ name, kind, pane_id, args }) => {
       const pane = world.panes.find((p) => p.pane_id === pane_id);
+      if (kind === 'cursor') {
+        // Not installed: the shell complains, no agent shows up.
+        world.screen.set(pane_id, '$ cursor-agent\nbash: cursor-agent: command not found\n$ ');
+        return { type: 'agent_started', agent: { name, pane_id, launch_pending: true } };
+      }
       const a = { pane_id, workspace_id: pane.workspace_id, name, agent: kind, agent_status: 'blocked', cwd: pane.cwd };
       world.agents.push(a);
       world.started.push({ name, kind, args });
       world.screen.set(pane_id, `Accessing workspace:\n\n ${pane.cwd}\n\n Do you trust this folder?\n\n ❯ No, exit\n   Yes, I trust this folder\n`);
       return { type: 'agent_started', agent: { ...a, launch_pending: true } };
     },
+    'tab.create': ({ workspace_id, cwd }) => {
+      const n = world.panes.filter((p) => p.workspace_id === workspace_id).length + 1;
+      const pane_id = `${workspace_id}:p${n}x`;
+      world.panes.push({ pane_id, workspace_id, tab_id: `${workspace_id}:t${n}`, cwd });
+      return { tab: {}, root_pane: { pane_id } };
+    },
     'agent.get': ({ target }) => ({ agent: agent(target) }),
     'agent.read': ({ target }) => ({ read: { text: world.screen.get(agent(target)?.pane_id) ?? '' } }),
+    'pane.read': ({ pane_id }) => ({ read: { text: world.screen.get(pane_id) ?? '' } }),
     'agent.send_keys': ({ target, keys }) => {
       world.keys.push(keys);
       const a = agent(target);
@@ -110,6 +124,14 @@ function herdrWorld() {
       if (a.name === 'vicar') {
         if (text.includes('[Vicar maintenance]')) {
           await vicar(a, ['submit', '-'], '```json\n{"ops":[{"op":"noop"}]}\n```');
+        } else if (text.includes('needs approval')) {
+          // Stops at a permission question; the user answers it in the terminal.
+          a.agent_status = 'blocked';
+          setTimeout(async () => {
+            await vicar(a, ['say', 'Approved and done.']);
+            a.agent_status = 'idle';
+          }, 1200);
+          return { type: 'agent_prompted', agent: { ...a } };
         } else if (text.includes('stay quiet')) {
           world.screen.set(a.pane_id, `> ${text}\n\nThe api agent looks fine.\n\n> `);
         } else if (text.includes('what runs')) {
@@ -139,6 +161,7 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
   const fleet = new Fleet({ vault });
   fleet.start();
   const orchestrator = new Orchestrator({ settings, fleet, tasks: new Tasks() });
+  let again = null;
   const nextDone = () => new Promise((resolve) => orchestrator.once('transcript.done', resolve));
   try {
     for (let i = 0; i < 50 && fleet.get('local')?.status !== 'online'; i++) await new Promise((r) => setTimeout(r, 100));
@@ -188,6 +211,17 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
     result = await done;
     assert.equal(result.text, 'The api agent looks fine.');
 
+    // The agent stops at a question of its own: Vicar tells the user and keeps the turn open.
+    done = nextDone();
+    const waiting = [];
+    orchestrator.on('state', (st) => waiting.push(st.brainWaiting));
+    orchestrator.say('this needs approval');
+    result = await done;
+    assert.equal(result.state, 'done');
+    assert.match(result.text, /^I need your OK in my own terminal.* Approved and done\.$/);
+    assert.ok(waiting.includes(true));
+    assert.equal(orchestrator.publicState().brainWaiting, false);
+
     // Background reflection: a maintenance message, answered with `vicar submit`.
     const before = orchestrator.transcript.length;
     const json = await orchestrator.reflect({ system: 'Reflect.', prompt: 'Recent turns: none', schema: { type: 'object' } });
@@ -197,17 +231,28 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
 
     // The agent survives a Vicar restart: a new orchestrator adopts it.
     orchestrator.stop();
-    const again = new Orchestrator({ settings, fleet, tasks: new Tasks() });
+    again = new Orchestrator({ settings, fleet, tasks: new Tasks() });
     await again.brain.ensure();
     assert.equal(again.brain.sessionId(), `local/${brainPane}`);
     assert.equal(world.started.length, 1);
     again.stop();
 
-    // New conversation: the pane is closed, the next message starts a fresh agent.
+    // Switching to an agent that is not installed: a clear error, and nothing
+    // pretends to run.
+    settings.update({ orchestrator: { agent: 'cursor' } });
+    await assert.rejects(again.brain.ensure(), /Cursor CLI is not installed/);
+    assert.equal(again.brain.state, null);
+    assert.ok(!world.agents.some((a) => a.name === 'vicar'));
+
+    // Back to Claude; "New conversation" closes the pane again.
+    settings.update({ orchestrator: { agent: 'claude' } });
+    await again.brain.ensure();
+    assert.ok(world.agents.some((a) => a.name === 'vicar'));
     await again.brain.reset();
     assert.ok(!world.agents.some((a) => a.name === 'vicar'));
   } finally {
     orchestrator.stop();
+    again?.stop();
     fleet.stop?.();
     for (const m of fleet.list()) m.stop?.();
     await herdr.close();

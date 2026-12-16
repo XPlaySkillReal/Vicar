@@ -19,7 +19,7 @@ const COMMANDS = {
     pos: ['kind', 'cwd'],
     flags: { name: 'name', machine: 'machine', prompt: 'prompt', placement: 'placement', target: 'target', args: 'args:list' },
     usage: 'start <kind> <folder> [--name N] [--machine M] [--prompt "<task>"] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
-    help: 'Start a new agent (claude, codex, opencode, pi, gemini, agy, ...) in a folder, optionally with a first task.',
+    help: 'Start a new agent (claude, codex, opencode, agy, pi, copilot, cursor, qwen, ...) in a folder, optionally with a first task.',
   },
   wait: { tool: 'wait_for_session', pos: ['session'], flags: { timeout: 'timeout_seconds:int' }, usage: 'wait <session> [--timeout SECONDS]', help: 'Wait until an agent stops working (max 300 s). Only when the user wants to wait.' },
   answer: {

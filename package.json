@@ -1,7 +1,7 @@
 {
   "name": "vicar",
   "version": "0.1.0",
-  "description": "Voice-first command center for every coding agent you run in herdr: Claude Code, Codex, OpenCode, Antigravity, Gemini, pi and more, on local and remote machines.",
+  "description": "Voice-first command center for every coding agent you run in herdr: Claude Code, Codex, OpenCode, Antigravity CLI, pi, Copilot CLI, Cursor CLI and more, on local and remote machines.",
   "type": "module",
   "license": "MIT",
   "author": "XPlaySkill",
@@ -19,7 +19,9 @@
     "codex",
     "opencode",
     "pi",
-    "gemini-cli"
+    "antigravity",
+    "copilot-cli",
+    "cursor-cli"
   ],
   "bin": {
     "vicar": "bin/vicar.js"

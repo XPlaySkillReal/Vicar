@@ -34,7 +34,7 @@ export const DEFAULT_SETTINGS = {
     // own account: no API keys. machine = 'local' (where Vicar runs) or the id
     // of a machine connected over Vicar's SSH. agent = 'auto' (the agent that
     // machine already uses, else the first one installed) or a herdr agent
-    // kind: claude, codex, opencode, pi, gemini, agy, ...
+    // kind: claude, codex, opencode, agy, pi, copilot, cursor, qwen, ... (see harnesses.js)
     machine: 'local',
     agent: 'auto',
     args: '', // extra command-line arguments for that agent

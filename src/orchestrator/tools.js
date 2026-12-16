@@ -3,11 +3,10 @@
 // command (cli.js maps each command onto one of these tools).
 
 import { HerdrError } from '../herdr/rpc.js';
+import { AGENT_KINDS, harnessLabel } from './harnesses.js';
+import { NotInstalledError, promptAgent, startInPane, waitForAgent } from './launch.js';
 
-export const AGENT_KINDS = [
-  'claude', 'codex', 'opencode', 'gemini', 'agy', 'pi', 'cursor', 'copilot', 'amp', 'droid', 'grok',
-  'kimi', 'kiro', 'qwen', 'cline', 'devin', 'hermes', 'kilo', 'letta', 'mastracode', 'omp', 'qodercli', 'maki', 'muse',
-];
+export { AGENT_KINDS };
 
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
 
@@ -349,7 +348,7 @@ const IMPL = {
 
   async start_agent({ machine: machineRef, kind, cwd, name, prompt, placement = 'new_workspace', target, args = [] }, { fleet, tasks }) {
     const machine = pickMachine(fleet, machineRef);
-    if (!AGENT_KINDS.includes(kind)) throw new Error(`Unsupported agent kind ${kind}`);
+    if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
     if (!cwd || !(cwd.startsWith('/') || cwd.startsWith('~'))) throw new Error('cwd must be an absolute path or start with ~');
     const base = sanitizeName(name) ?? sanitizeName(`${kind}-${cwd.split('/').filter(Boolean).pop() ?? 'home'}`) ?? kind;
     const agentName = uniqueName(machine, base);
@@ -372,35 +371,30 @@ const IMPL = {
       paneId = res.root_pane.pane_id;
     }
 
-    // The fresh shell needs a moment before it sits at an interactive prompt.
-    let lastErr;
-    let started = false;
-    for (let attempt = 0; attempt < 8 && !started; attempt++) {
-      await sleep(attempt === 0 ? 400 : 700);
-      try {
-        await machine.call(
-          'agent.start',
-          { name: agentName, kind, pane_id: paneId, args, timeout_ms: 90000 },
-          { timeoutMs: 100000 },
-        );
-        started = true;
-      } catch (err) {
-        lastErr = err;
-        if (err.code === 'agent_not_ready') {
-          // Started, but a startup dialog (e.g. "trust this folder?") is showing.
-          const tail = await readTail(machine, paneId, 30);
-          await machine.refresh().catch(() => {});
-          return `Started ${kind} as "${agentName}" (session ${machine.id}/${paneId}) but it is waiting at a startup dialog before it can take prompts:\n${tail}\nAsk the user how to answer it.`;
-        }
-        if (!/not available|prompt|foreground|busy|not ready|shell/i.test(err.message)) break;
-      }
+    let ready;
+    try {
+      await startInPane(machine, { name: agentName, kind, paneId, args });
+      ready = await waitForAgent(machine, paneId, kind, { timeoutMs: 90000 });
+    } catch (err) {
+      if (err instanceof NotInstalledError) await machine.call('pane.close', { pane_id: paneId }).catch(() => {});
+      throw err;
     }
-    if (!started) throw new Error(`Could not start ${kind}: ${lastErr?.message ?? 'unknown error'}`);
     await machine.refresh().catch(() => {});
     const sessionId = `${machine.id}/${paneId}`;
-    let out = `Started ${kind} as "${agentName}" on ${machine.label} in ${cwd} (session ${sessionId}).`;
+    const who = `${harnessLabel(kind)} as "${agentName}"`;
+    if (ready === 'blocked') {
+      const tail = await readTail(machine, paneId, 30);
+      return `Started ${who} (session ${sessionId}) but it is waiting at a startup dialog before it can take prompts:\n${tail}\nAsk the user how to answer it.`;
+    }
+    let out = `Started ${who} on ${machine.label} in ${cwd} (session ${sessionId}).`;
     if (prompt?.trim()) {
-      await machine.call('agent.prompt', { target: paneId, text: prompt });
+      await sleep(1500); // a fresh agent can look idle a moment before its input box takes text
+      try {
+        // A short wait only to see the agent pick the task up.
+        await promptAgent(machine, paneId, prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });
+      } catch (err) {
+        if (err.code !== 'timeout') throw err;
+      }
       const task = tasks.create({ sessionId, sessionLabel: `${kind} "${agentName}"`, text: prompt });
       out += ` Gave it the task (${task.id}); it is working in the background.`;
     }

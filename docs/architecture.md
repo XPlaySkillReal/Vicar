@@ -41,10 +41,14 @@ The orchestrator's brain is an ordinary coding agent in a herdr pane, and Vicar 
 
 **Starting the agent** (`brain.js`). On the machine chosen in `orchestrator.machine` (local, or one connected with the built-in SSH client), `hosts.js` writes the agent's folder (`~/.cache/vicar/brain`):
 
-- `AGENTS.md` with its instructions (`prompt.js`), and `CLAUDE.md` / `GEMINI.md` that import it;
-- the `vicar` command, and the token it uses in a `0600` file.
+- `AGENTS.md` with its instructions (`prompt.js`), and `CLAUDE.md` / `GEMINI.md` (read by Claude Code and Antigravity CLI) that import it;
+- the `vicar` command, and the token it uses in a `0600` file;
 
-Then `brain.js` opens a tab in the herdr workspace *Vicar* (or creates it) and runs `agent.start` with name `vicar`, the chosen kind (`orchestrator.agent`; *auto* = the kind already running most on that machine, else the first installed from `harnesses.js`), and per-harness start options (`harnesses.js`, plus `orchestrator.args`). A folder-trust question about its own folder is answered; any other startup screen is left to you. If an agent named `vicar` already runs in that folder (for example after Vicar restarted), it is adopted with its conversation.
+- per-harness settings files that pre-approve the `vicar` command (`harnesses.js`, for example `opencode.json` or `.cursor/cli.json`).
+
+Then `brain.js` opens a tab in the herdr workspace *Vicar* (or creates it) and runs `agent.start` with name `vicar`, the chosen kind (`orchestrator.agent`; *auto* = the kind already running most on that machine, else the first installed from `harnesses.js`), and per-harness start options (`harnesses.js`, plus `orchestrator.args`). `launch.js` waits for the agent: herdr reports a start as soon as it typed the command, so "command not found" in the pane is turned into a clear "not installed" error, and a first message that a still-settling agent swallowed (`agent_prompt_stalled`) is sent again, or submitted with Enter if it is still in the input box. A folder-trust question about its own folder is answered; any other startup screen is left to you. If an agent named `vicar` already runs in that folder (for example after Vicar restarted), it is adopted with its conversation.
+
+When the agent stops at a permission question during a turn, the turn stays open: Vicar tells the user once, polls until the question is answered in the terminal, and then waits for the turn to finish. Maintenance turns dismiss such a question instead.
 
 **The `vicar` command.** Locally it is a small shell wrapper around `bin/vicar-cli.js`, which POSTs `{argv, stdin}` as JSON to `http://127.0.0.1:<port>/cli`. On a server it is a POSIX `sh` script that posts the same as form fields with `curl`, reading the bearer token from a header file (`curl -H @file`), through an SSH remote forward from that server's `127.0.0.1:<random>` back to Vicar's bridge. `vicar submit -` is reserved for maintenance messages (memory reflection), whose answer is JSON rather than speech.
 

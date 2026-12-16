@@ -2,12 +2,12 @@
 
 **A voice-first command center for the coding agents you run in [herdr](https://herdr.dev).**
 
-Claude Code in one pane, Codex in another, OpenCode on the build server, Antigravity on your laptop: Vicar puts every one of those sessions in a single web page, across as many machines as you like. Then you talk to it. One orchestrator agent listens, delegates tasks to the right session, keeps track of them, and tells you, out loud, when something is done or needs you.
+Claude Code in one pane, Codex in another, OpenCode on the build server, Antigravity CLI on your laptop: Vicar puts every one of those sessions in a single web page, across as many machines as you like. Then you talk to it. One orchestrator agent listens, delegates tasks to the right session, keeps track of them, and tells you, out loud, when something is done or needs you.
 
 - **All sessions, one sidebar.** Every agent from every herdr instance (local and over SSH) with its live status: working, needs you, done, idle.
 - **Talk to the orchestrator.** Hold the mic button (or Space), say what you want. Speech recognition is Kroko, running wherever Vicar runs: on your server, or on your own PC. Replies are spoken by Kokoro, a small open voice model. No audio leaves your machine.
 - **Or go direct.** Click any session to see its terminal live and type to that agent yourself. No orchestrator involved.
-- **Any agent can be the orchestrator.** The orchestrator is itself a herdr session running the agent you pick (Claude Code, Codex, OpenCode, pi, Gemini CLI, Antigravity, …), signed in with your own account. No API keys, no adapters.
+- **Any agent can be the orchestrator.** The orchestrator is itself a herdr session running the agent you pick (Claude Code, Codex, OpenCode, Antigravity CLI, pi, Copilot CLI, Cursor CLI and [many more](#supported-agents)), signed in with your own account. No API keys, no adapters.
 - **Cheap to run.** The orchestrator is built for low token use: one compact command for everything, trimmed screen reads, diffed fleet snapshots and memory only when it is relevant.
 - **It learns.** A memory of your preferences, projects and workflows that improves itself from your corrections. Every change is listed, explained, and can be undone.
 - **No plain-text secrets.** SSH keys and passwords live in a vault encrypted with a key derived from your password. The password itself is never stored.
@@ -34,7 +34,7 @@ Prefer the command line? `npm run setup:voice -- --stt-lang de` downloads the Ge
 
 **The orchestrator is an agent in herdr.** Vicar starts a coding agent you already use and are signed in to, in a herdr workspace called *Vicar*, in its own folder (`~/.cache/vicar/brain`). Whatever you say is typed into it; it answers and acts through one shell command, `vicar` (`vicar sessions`, `vicar send`, `vicar start`, `vicar say`, …), which Vicar puts in that folder together with its instructions (`AGENTS.md`, plus `CLAUDE.md` and `GEMINI.md` pointing to it). Because Vicar only types and reads like you would, every agent herdr knows works the same way. You can open its terminal any time (*Terminal* at the top of the orchestrator view) and talk to it directly.
 
-Out of the box it is set to *Automatic*: the agent that machine already uses most, otherwise the first one installed (Claude Code, Codex, OpenCode, pi, Gemini CLI, Antigravity, …). In *Settings → Orchestrator* you can pick one yourself, add start options (for example `--model haiku`), or let it run on one of your servers.
+Out of the box it is set to *Automatic*: the agent that machine already uses most, otherwise the first one installed (Claude Code, Codex, OpenCode, Antigravity CLI, pi, …). In *Settings → Orchestrator* you can pick one yourself, add start options (for example `--model haiku`), or let it run on one of your servers.
 
 | Where it runs | What you need |
 |---|---|
@@ -43,7 +43,32 @@ Out of the box it is set to *Automatic*: the agent that machine already uses mos
 
 On a server, the `vicar` command reaches Vicar through a port forward on that same SSH connection; nothing is opened to the network.
 
-The orchestrator agent keeps its usual tools, and its harness's own permission rules apply. Vicar tells it to use only the `vicar` command, and starts Claude Code with just that command allowed and Codex in its workspace sandbox. If the agent stops at a permission question of its own, Vicar tells you, and you answer it in its terminal.
+The orchestrator agent keeps its usual tools, and its harness's own permission rules apply. Vicar tells it to use only the `vicar` command and, where the agent allows it, pre-approves exactly that command (see below). If the agent still stops at a permission question of its own, Vicar tells you, waits, and goes on as soon as you answer it in its terminal (*Terminal* button).
+
+### Supported agents
+
+Every agent works as a session you see and control, and every one of these can also be the orchestrator. The last column says how Vicar lets the orchestrator run `vicar` without asking; everything else keeps the agent's own rules.
+
+| Agent | herdr kind | Command | `vicar` pre-approved by |
+|---|---|---|---|
+| Claude Code | `claude` | `claude` | `--allowedTools "Bash(<folder>/vicar:*)"` |
+| Codex | `codex` | `codex` | its `workspace-write` sandbox without prompts |
+| OpenCode | `opencode` | `opencode` | `opencode.json` (other shell commands ask) |
+| Antigravity CLI | `agy` | `agy` | session-only `--settings` rule `command(<folder>/vicar)` |
+| pi, oh-my-pi | `pi`, `omp` | `pi`, `omp` | no permission prompts |
+| GitHub Copilot CLI | `copilot` | `copilot` | `--allow-tool "shell(<folder>/vicar:*)"` |
+| Cursor CLI | `cursor` | `cursor-agent` | `.cursor/cli.json` |
+| Qwen Code | `qwen` | `qwen` | `--allowed-tools "Bash(<folder>/vicar *)"` |
+| Amp | `amp` | `amp` | `.amp/settings.json` |
+| Factory Droid | `droid` | `droid` | `.factory/settings.json` (`commandAllowlist`) |
+| Kilo CLI | `kilo` | `kilo` | `.kilo/kilo.json` |
+| Letta Code | `letta` | `letta` | `.letta/settings.json` |
+| Qoder CLI | `qodercli` | `qodercli` | `.qoder/settings.json` |
+| Devin CLI | `devin` | `devin` | `.devin/config.json` |
+| Hermes Agent | `hermes` | `hermes` | only asks for dangerous commands |
+| Kimi Code, Kiro CLI, Grok Build, Cline CLI, Mastra Code, Maki, Muse Code | `kimi`, `kiro`, `grok`, `cline`, `mastracode`, `maki`, `muse` | `kimi`, `kiro-cli`, `grok`, `cline`, `mastracode`, `maki`, `muse` | asks once in its terminal (choose "allow for this session") |
+
+Settings files are written only into the orchestrator's own folder, never into your projects. Tested live as the orchestrator: Claude Code, OpenCode and Antigravity CLI. The others follow their published documentation. Gemini CLI is not supported.
 
 **Add machines.** The herdr on the Vicar server shows up by itself. For other machines, go to *Settings → Machines → Add machine*:
 

@@ -233,7 +233,8 @@ export class OrchestratorView {
     const o = state.orchestrator;
     this.stopBtn.classList.toggle('hidden', !o.busy);
     this.termBtn.classList.toggle('hidden', !o.brainSession);
-    const parts = [brainLabel() ?? 'No agent yet'];
+    this.termBtn.classList.toggle('primary', Boolean(o.brainWaiting));
+    const parts = [o.brainWaiting ? 'Waiting for your OK in its terminal' : (brainLabel() ?? 'No agent yet')];
     if (o.busy) parts.push(o.queued ? `working, ${o.queued} queued` : 'working');
     this.sub.textContent = parts.join(' · ');
   }

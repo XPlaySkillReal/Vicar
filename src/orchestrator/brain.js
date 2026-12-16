@@ -1,5 +1,5 @@
 // The orchestrator's brain is an ordinary coding agent in a herdr pane:
-// Claude Code, Codex, OpenCode, pi, Gemini CLI or any other agent herdr knows,
+// Claude Code, Codex, OpenCode, Antigravity, pi or any other agent herdr knows,
 // signed in with the user's own account. Vicar starts it with herdr (agent
 // "vicar" in a workspace called "Vicar"), types each message into it with
 // agent.prompt and waits until herdr sees it settle. The agent acts through
@@ -10,7 +10,8 @@
 // on the machine Vicar runs on or on any server connected over Vicar's SSH.
 
 import { LOCAL_ID } from '../herdr/fleet.js';
-import { PREFERRED, detectHarnesses, harnessArgs, harnessLabel } from './harnesses.js';
+import { PREFERRED, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind } from './harnesses.js';
+import { promptAgent, startInPane, waitForAgent } from './launch.js';
 import { instructions, primer } from './prompt.js';
 import { logger } from '../log.js';
 
@@ -19,11 +20,13 @@ export const BRAIN_NAME = 'vicar';
 const WORKSPACE_LABEL = 'Vicar';
 const TURN_MS = 15 * 60 * 1000;
 const READY_MS = 90 * 1000;
+const POLL_MS = 1500;
 const READ_LINES = 300;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const BLOCKED_TEXT =
-  'The orchestrator agent is waiting for an answer in its own terminal. Open the Vicar workspace in herdr, or its session here, and answer it.';
+  'The orchestrator agent is waiting for an answer in its own terminal. Open it with the Terminal button and answer it.';
+const APPROVAL_TEXT = 'I need your OK in my own terminal before I can go on. Open it with the Terminal button; I continue as soon as you answer.';
 
 export class HerdrBrain {
   /**
@@ -90,6 +93,7 @@ export class HerdrBrain {
     const own = this.findOwn(machine, dir);
     const auto = cfg.agent === 'auto';
     const kind = auto ? await this.pickKind(machine, host, own) : cfg.agent;
+    if (!isKnownKind(kind)) throw new Error(`Vicar does not support "${kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.`);
     const restartKey = JSON.stringify([machine.id, kind, cfg.args]);
     const langKey = cfg.language;
 
@@ -104,6 +108,7 @@ export class HerdrBrain {
       bridge: this.bridge,
       token: this.token,
       instructions: (c) => instructions({ cli: c, language: cfg.language }),
+      files: (c) => harnessFiles(kind, c),
     });
 
     // Keep a running agent (its conversation survives a Vicar restart) unless
@@ -118,6 +123,8 @@ export class HerdrBrain {
     } else {
       if (own) await this.closePane(machine, own.pane_id);
       this.stopOld(machine);
+      // The old agent is gone; if the new one fails to start, nothing runs.
+      this.state = null;
       paneId = await this.startAgent(machine, kind, dir, cli, cfg.args);
       this.turns = 0;
       this.primed = false;
@@ -131,7 +138,7 @@ export class HerdrBrain {
 
   /** The agent named "vicar" in our folder on that machine, if it runs. */
   findOwn(machine, dir) {
-    const a = machine.snapshot.agents.find((x) => x.name === BRAIN_NAME);
+    const a = machine.snapshot.agents.find((x) => x.name === BRAIN_NAME && isKnownKind(x.agent));
     if (!a) return null;
     if (a.cwd !== dir && a.foreground_cwd !== dir) {
       throw new Error(`Another session on ${machine.label} is already named "${BRAIN_NAME}". Rename it so Vicar can start its orchestrator there.`);
@@ -162,7 +169,7 @@ export class HerdrBrain {
     }
     const counts = new Map();
     for (const a of machine.snapshot.agents) {
-      if (a.agent && a.name !== BRAIN_NAME) counts.set(a.agent, (counts.get(a.agent) ?? 0) + 1);
+      if (isKnownKind(a.agent) && a.name !== BRAIN_NAME) counts.set(a.agent, (counts.get(a.agent) ?? 0) + 1);
     }
     const used = [...counts.entries()]
       .sort((x, y) => y[1] - x[1])
@@ -174,7 +181,7 @@ export class HerdrBrain {
       if (f?.installed && f.signedIn !== false) return k;
     }
     throw new Error(
-      `No coding agent found on ${machine.label}. Install and sign in to Claude Code, Codex, OpenCode, pi or another agent there, ` +
+      `No coding agent found on ${machine.label}. Install and sign in to Claude Code, Codex, OpenCode, Antigravity, pi or another agent there, ` +
         'or pick one in Settings → Orchestrator.',
     );
   }
@@ -185,52 +192,33 @@ export class HerdrBrain {
       ? await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd: dir, label: 'orchestrator', focus: false })
       : await machine.call('workspace.create', { cwd: dir, label: WORKSPACE_LABEL, focus: false });
     const paneId = res.root_pane.pane_id;
-    const args = harnessArgs(kind, cli, extra);
-    // The fresh shell needs a moment before it sits at its prompt.
-    let started = false;
-    let lastErr;
-    for (let attempt = 0; attempt < 8 && !started; attempt++) {
-      await sleep(attempt === 0 ? 500 : 700);
-      try {
-        await machine.call('agent.start', { name: BRAIN_NAME, kind, pane_id: paneId, args, timeout_ms: 60000 }, { timeoutMs: 70000 });
-        started = true;
-      } catch (err) {
-        lastErr = err;
-        if (err.code === 'agent_not_ready') started = true; // a startup screen; handled below
-        else if (!/not available|prompt|foreground|busy|not ready|shell/i.test(err.message)) break;
-      }
-    }
-    if (!started) {
+    try {
+      await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: harnessArgs(kind, cli, extra) });
+      await this.waitReady(machine, paneId, dir, kind);
+    } catch (err) {
       await this.closePane(machine, paneId);
-      throw new Error(`Could not start ${harnessLabel(kind)} on ${machine.label}: ${lastErr?.message ?? 'unknown error'}`);
+      throw err;
     }
-    await this.waitReady(machine, paneId, dir, kind);
     await machine.refresh().catch(() => {});
+    // A fresh agent can look idle a moment before its input box takes text.
+    await sleep(1500);
     return paneId;
   }
 
   /** Wait until the agent takes input; accept the "trust this folder?" question for our own folder. */
   async waitReady(machine, paneId, dir, kind) {
-    const deadline = Date.now() + READY_MS;
-    let trustAnswers = 0;
-    while (Date.now() < deadline) {
-      const a = (await machine.call('agent.get', { target: paneId }).catch(() => null))?.agent;
-      const st = a?.agent_status;
-      if (st === 'idle' || st === 'done') return;
-      if (st === 'blocked') {
-        if (trustAnswers < 2 && (await this.answerTrust(machine, paneId, dir))) {
-          trustAnswers += 1;
-          await sleep(1500);
-          continue;
-        }
-        throw new Error(
-          `${harnessLabel(kind)} is waiting at a startup screen on ${machine.label} (a sign-in, perhaps). ` +
-            'Open the Vicar workspace in herdr, or its session here, and finish it.',
-        );
+    for (let trustAnswers = 0; ; trustAnswers++) {
+      const st = await waitForAgent(machine, paneId, kind, { timeoutMs: READY_MS });
+      if (st !== 'blocked') return;
+      if (trustAnswers < 2 && (await this.answerTrust(machine, paneId, dir))) {
+        await sleep(1500);
+        continue;
       }
-      await sleep(700);
+      throw new Error(
+        `${harnessLabel(kind)} is waiting at a startup screen on ${machine.label} (a sign-in, perhaps). ` +
+          'Open the Vicar workspace in herdr and finish it there, then send your message again.',
+      );
     }
-    throw new Error(`${harnessLabel(kind)} did not get ready on ${machine.label}. Open its session in the Vicar workspace to see why.`);
   }
 
   async answerTrust(machine, paneId, dir) {
@@ -275,14 +263,35 @@ export class HerdrBrain {
     this.current = { emit, said: false };
     const onAbort = () => machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
     signal?.addEventListener('abort', onAbort, { once: true });
+    const deadline = Date.now() + TURN_MS;
     try {
-      const res = await machine.call('agent.prompt', { target: st.paneId, text, wait: { timeout_ms: TURN_MS } }, { timeoutMs: TURN_MS + 15000 });
+      const res = await promptAgent(machine, st.paneId, text, { wait: { timeout_ms: TURN_MS }, timeoutMs: TURN_MS + 15000 });
       this.primed = true;
       this.turns += 1;
-      if (res?.agent?.agent_status === 'blocked') {
-        if (!quiet) emit({ type: 'text', delta: (this.current.said ? ' ' : '') + 'I need an approval in my own terminal before I can go on. Open the Vicar workspace to answer it.' });
-        return;
+      let status = res?.agent?.agent_status;
+      // The agent stopped at a question of its own (permission to run
+      // something). The user answers it in its terminal; the turn goes on.
+      let told = false;
+      while (status === 'blocked' && !signal?.aborted) {
+        if (quiet) {
+          await machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
+          return;
+        }
+        if (!told) {
+          told = true;
+          emit({ type: 'text', delta: APPROVAL_TEXT });
+          emit({ type: 'break' });
+          this.onBlocked?.(true);
+        }
+        if (Date.now() > deadline) throw Object.assign(new Error('timeout'), { code: 'timeout' });
+        await sleep(POLL_MS);
+        status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status ?? 'blocked';
+        if (status === 'working') {
+          await machine.call('agent.wait', { target: st.paneId, timeout_ms: Math.max(1000, deadline - Date.now()) }, { timeoutMs: Math.max(1000, deadline - Date.now()) + 15000 });
+          status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status;
+        }
       }
+      if (told) this.onBlocked?.(false);
       if (!this.current.said && !quiet && !signal?.aborted) {
         const reply = extractReply(before, await this.read(machine, st.paneId), text);
         if (reply) emit({ type: 'text', delta: reply });

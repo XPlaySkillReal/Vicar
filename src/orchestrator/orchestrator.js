@@ -40,6 +40,11 @@ export class Orchestrator extends EventEmitter {
     this.localHost = new LocalHost();
     this.remoteHosts = new Map();
     this.brain = new HerdrBrain({ settings, fleet, bridge: this.bridge, hostFor: (m) => this.hostFor(m) });
+    this.brainWaiting = false; // stopped at a question in its own terminal
+    this.brain.onBlocked = (waiting) => {
+      this.brainWaiting = waiting;
+      this.emitState();
+    };
     // The orchestrator's own pane is not one of "your sessions".
     fleet.setHidden((machineId, paneId) => this.brain.isOwnPane(machineId, paneId));
     this.brainError = null;
@@ -260,6 +265,7 @@ export class Orchestrator extends EventEmitter {
       }
     } finally {
       this.brainStarting = false;
+      this.brainWaiting = false;
       this.current = null;
       this.currentEmit = null;
     }
@@ -390,6 +396,7 @@ export class Orchestrator extends EventEmitter {
       brainError: this.brain.state ? null : this.brainError,
       brainStarting: this.brainStarting,
       brainSession: this.brain.sessionId(),
+      brainWaiting: this.brainWaiting,
       confirms: [...this.confirms.values()].map(({ id, title, detail }) => ({ id, title, detail })),
     };
   }
