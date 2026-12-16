@@ -1,26 +1,29 @@
 // Orchestrator brain running on Claude Code (your Claude subscription, no API
 // key). One long-lived `claude -p` process speaks stream-json on stdin/stdout,
 // so turns don't pay the CLI start-up cost. It has no built-in tools at all;
-// its only tools are Vicar's, served through bin/vicar-mcp.js.
+// its only tools are Vicar's (see hosts.js for how they reach it). It runs on
+// the machine Vicar runs on or, over SSH, on one of your servers.
 
-import fs from 'node:fs';
-import { spawn } from 'node:child_process';
 import readline from 'node:readline';
-import { BRIDGE_SCRIPT } from '../bridge.js';
-import { ensureDir, paths } from '../../config.js';
+import { randomToken } from '../../crypto.js';
 import { logger } from '../../log.js';
 
 const log = logger('brain:claude-code');
 
 export class ClaudeCodeBrain {
-  constructor({ settings, bridge, system }) {
+  constructor({ settings, bridge, system, host }) {
     this.settings = settings;
     this.bridge = bridge;
     this.system = system;
+    this.host = host;
     this.child = null;
+    this.starting = null;
     this.token = null;
+    this.mcpFile = null;
     this.current = null; // { resolve, reject, emit }
-    this.sessionId = settings.get().orchestrator.claudeCode.sessionId || null;
+    const cc = settings.get().orchestrator.claudeCode;
+    // A Claude Code session lives on one machine; only resume it there.
+    this.sessionId = (cc.sessionHost ?? 'local') === host.id ? cc.sessionId || null : null;
     this.turns = 0;
   }
 
@@ -38,19 +41,27 @@ export class ClaudeCodeBrain {
 
   reset() {
     this.sessionId = null;
-    this.settings.update({ orchestrator: { claudeCode: { sessionId: '' } } });
+    this.settings.update({ orchestrator: { claudeCode: { sessionId: '', sessionHost: this.host.id } } });
     this.dispose();
   }
 
   ensureProcess() {
-    if (this.child) return;
-    ensureDir(paths.brainDir);
+    if (this.child) return Promise.resolve();
+    this.starting ??= this.startProcess().finally(() => (this.starting = null));
+    return this.starting;
+  }
+
+  async startProcess() {
     this.token = this.bridge.issueToken();
-    const mcp = {
-      mcpServers: {
-        vicar: { type: 'stdio', command: process.execPath, args: [BRIDGE_SCRIPT], env: this.bridge.env(this.token) },
-      },
-    };
+    const server = await this.host.toolServer(this.bridge, this.token);
+    const mcp = JSON.stringify({ mcpServers: { vicar: server } });
+    // Remote: the config holds a token, so it goes into a private file
+    // rather than onto the command line.
+    let mcpArg = mcp;
+    if (this.host.remote) {
+      this.mcpFile = await this.host.writePrivateFile(`mcp-${randomToken().slice(0, 12)}.json`, mcp);
+      mcpArg = this.mcpFile;
+    }
     const args = [
       '-p',
       '--input-format', 'stream-json',
@@ -58,7 +69,7 @@ export class ClaudeCodeBrain {
       '--verbose',
       '--include-partial-messages',
       '--system-prompt', this.system,
-      '--mcp-config', JSON.stringify(mcp),
+      '--mcp-config', mcpArg,
       '--strict-mcp-config',
       '--tools', '',
       '--allowedTools', 'mcp__vicar',
@@ -68,8 +79,8 @@ export class ClaudeCodeBrain {
     if (this.config.model) args.push('--model', this.config.model);
     if (this.sessionId) args.push('--resume', this.sessionId);
     const command = this.config.command || 'claude';
-    log.info(`starting ${command}${this.sessionId ? ' (resuming)' : ''}`);
-    const child = spawn(command, args, { cwd: paths.brainDir, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+    log.info(`starting ${command} on ${this.host.label}${this.sessionId ? ' (resuming)' : ''}`);
+    const child = this.host.spawn(command, args);
     this.child = child;
     let stderr = '';
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
@@ -77,7 +88,12 @@ export class ClaudeCodeBrain {
     child.on('close', (code) => {
       if (this.child === child) this.child = null;
       this.bridge.revokeToken(this.token);
-      if (this.current) this.fail(new Error(`Claude Code exited (${code}). ${stderr.trim().split('\n').slice(-2).join(' ')}`));
+      if (this.current) {
+        let why = stderr.trim().split('\n').slice(-2).join(' ');
+        if (code === 127) why = `claude was not found on ${this.host.label}.`;
+        else if (/log ?in|auth|credential/i.test(why)) why += ` Sign in on ${this.host.label} with "claude auth login".`;
+        this.fail(new Error(`Claude Code exited (${code}). ${why}`));
+      }
     });
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.onLine(line));
   }
@@ -92,7 +108,7 @@ export class ClaudeCodeBrain {
     if (msg.type === 'system' && msg.subtype === 'init') {
       if (msg.session_id && msg.session_id !== this.sessionId) {
         this.sessionId = msg.session_id;
-        this.settings.update({ orchestrator: { claudeCode: { sessionId: msg.session_id } } });
+        this.settings.update({ orchestrator: { claudeCode: { sessionId: msg.session_id, sessionHost: this.host.id } } });
       }
       const vicar = (msg.mcp_servers ?? []).find((s) => s.name === 'vicar');
       if (vicar && vicar.status !== 'connected') log.warn(`vicar MCP server status: ${vicar.status}`);
@@ -120,7 +136,7 @@ export class ClaudeCodeBrain {
   }
 
   async turn({ content, emit, signal }) {
-    this.ensureProcess();
+    await this.ensureProcess();
     this.turns += 1;
     return new Promise((resolve, reject) => {
       this.current = { resolve, reject, emit };
@@ -144,17 +160,7 @@ export class ClaudeCodeBrain {
     this.child = null;
     child?.kill();
     if (this.token) this.bridge.revokeToken(this.token);
+    if (this.mcpFile) this.host.removeFile(this.mcpFile);
+    this.mcpFile = null;
   }
-}
-
-export function claudeAvailable(command = 'claude') {
-  const dirs = (process.env.PATH ?? '').split(':');
-  return dirs.some((d) => {
-    try {
-      fs.accessSync(`${d}/${command}`, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
 }

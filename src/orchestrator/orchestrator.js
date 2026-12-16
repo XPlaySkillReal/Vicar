@@ -8,6 +8,8 @@ import { OpenAIBrain } from './brains/openai.js';
 import { ClaudeCodeBrain } from './brains/claude-code.js';
 import { AcpBrain } from './brains/acp.js';
 import { ToolBridge } from './bridge.js';
+import { LocalHost, RemoteHost } from './hosts.js';
+import { detectAgents } from './agents.js';
 import { ToolRunner, fleetContext } from './tools.js';
 import { systemPrompt, userTurn } from './prompt.js';
 import { randomToken } from '../crypto.js';
@@ -40,6 +42,12 @@ export class Orchestrator extends EventEmitter {
     });
     this.brain = null;
     this.brainKey = null;
+    this.brainIntent = null;
+    this.brainError = null;
+    this.brainChain = Promise.resolve();
+    this.resolved = null; // { kind, preset, host, auto }
+    this.localHost = new LocalHost();
+    this.remoteHosts = new Map();
     this.queue = [];
     this.busy = false;
     this.current = null; // { entry, abort }
@@ -53,44 +61,121 @@ export class Orchestrator extends EventEmitter {
   async start() {
     await this.bridge.start();
     this.settings.onChange((_v, patch) => {
-      if (patch.orchestrator) this.ensureBrain();
+      if (patch.orchestrator) this.ensureBrain().catch(() => {});
     });
+    // Find the agent early so the UI can show which one thinks.
+    setTimeout(() => this.ensureBrain().catch(() => {}), 3000).unref?.();
   }
 
   stop() {
     this.brain?.dispose?.();
+    for (const h of this.remoteHosts.values()) h.release();
     this.bridge.stop();
   }
 
   // --- brain management -----------------------------------------------------
 
-  brainConfigKey() {
-    const o = this.settings.get().orchestrator;
-    const sub = { anthropic: o.anthropic, openai: o.openai, 'claude-code': { ...o.claudeCode, sessionId: undefined }, acp: o.acp }[o.brain];
-    return JSON.stringify([o.brain, sub, o.language]);
+  /** The machine the orchestrator's agent CLI runs on. */
+  host(id = this.settings.get().orchestrator.host) {
+    if (!id || id === 'local') return this.localHost;
+    const machine = this.fleet.get(id);
+    if (!machine) throw new Error('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.');
+    let h = this.remoteHosts.get(id);
+    if (!h || h.machine !== machine) {
+      h?.release();
+      h = new RemoteHost(machine, this.bridge);
+      this.remoteHosts.set(id, h);
+    }
+    return h;
   }
 
-  ensureBrain() {
-    const key = this.brainConfigKey();
-    if (this.brain && this.brainKey === key) return this.brain;
-    this.brain?.dispose?.();
+  /** Decide which brain thinks: an explicit choice, or the first signed-in agent CLI. */
+  async resolveBrain() {
     const o = this.settings.get().orchestrator;
+    const kind = o.brain || 'auto';
+    if (kind === 'anthropic' || kind === 'openai') return { kind, preset: null, host: this.localHost, auto: false };
+    const host = this.host(o.host);
+    if (kind !== 'auto') return { kind, preset: null, host, auto: false };
+    const agents = await detectAgents(host);
+    const pick = agents.find((a) => a.usable);
+    if (pick) return { kind: pick.brain, preset: pick.preset ?? null, host, auto: true };
+    let hasKey = Boolean(process.env.ANTHROPIC_API_KEY);
+    try {
+      hasKey ||= Boolean(this.vault.getSecret('anthropicApiKey'));
+    } catch {
+      /* vault locked */
+    }
+    if (hasKey) return { kind: 'anthropic', preset: null, host: this.localHost, auto: true };
+    const notes = agents.filter((a) => a.installed && a.note).map((a) => `${a.label} is ${a.note}`);
+    throw new Error(
+      `No signed-in coding agent found on ${host.label}. ${notes.length ? notes.join('; ') + '. ' : ''}` +
+        `Install Claude Code, Codex, OpenCode or Antigravity there and sign in, or pick another machine in Settings → Orchestrator.`,
+    );
+  }
+
+  /** Make sure the right brain exists (serialized; detection is cached). */
+  ensureBrain() {
+    const run = this.brainChain.then(() => this.switchBrain());
+    this.brainChain = run.catch(() => {});
+    return run;
+  }
+
+  async switchBrain() {
+    const o = this.settings.get().orchestrator;
+    const intent = JSON.stringify([o.brain || 'auto', o.host || 'local', o.anthropic, o.openai, o.claudeCode.command, o.claudeCode.model, o.acp, o.language]);
+    if (this.brain && this.brainIntent === intent) return this.brain;
+    let r;
+    try {
+      r = await this.resolveBrain();
+    } catch (err) {
+      this.brain?.dispose?.();
+      this.brain = null;
+      this.brainKey = null;
+      this.brainIntent = null;
+      this.resolved = null;
+      this.brainError = err.message;
+      this.emitState();
+      throw err;
+    }
+    const key = JSON.stringify([r.kind, r.preset, r.host.id, intent]);
+    if (this.brain && this.brainKey === key) {
+      this.brainIntent = intent;
+      return this.brain;
+    }
+    this.brain?.dispose?.();
     const deps = {
       settings: this.settings,
       vault: this.vault,
       runner: this.runner,
       bridge: this.bridge,
+      host: r.host,
+      preset: r.preset,
       system: systemPrompt({ language: o.language }),
     };
-    const Brain = { anthropic: AnthropicBrain, openai: OpenAIBrain, 'claude-code': ClaudeCodeBrain, acp: AcpBrain }[o.brain];
-    if (!Brain) throw new Error(`Unknown brain "${o.brain}"`);
+    const Brain = { anthropic: AnthropicBrain, openai: OpenAIBrain, 'claude-code': ClaudeCodeBrain, acp: AcpBrain }[r.kind];
+    if (!Brain) throw new Error(`Unknown brain "${r.kind}"`);
     this.brain = new Brain(deps);
     this.brainKey = key;
+    this.brainIntent = intent;
+    this.resolved = r;
+    this.brainError = null;
     this.lastContext = null;
     this.lastMemory = null;
-    log.info(`brain: ${this.brain.label()}`);
+    log.info(`brain: ${this.brainLabel()}${r.auto ? ' (automatic)' : ''}`);
     this.emitState();
     return this.brain;
+  }
+
+  brainLabel() {
+    if (!this.brain) return null;
+    const host = this.resolved?.host;
+    return `${this.brain.label()}${host && this.resolved.kind !== 'anthropic' && this.resolved.kind !== 'openai' ? ` on ${host.label}` : ''}`;
+  }
+
+  /** For background jobs (memory reflection): the agent and machine in use. */
+  async sideAgent() {
+    await this.ensureBrain();
+    return this.resolved;
   }
 
   // --- input ----------------------------------------------------------------
@@ -181,7 +266,7 @@ export class Orchestrator extends EventEmitter {
   async runTurn(item) {
     let brain;
     try {
-      brain = this.ensureBrain();
+      brain = await this.ensureBrain();
     } catch (err) {
       this.addEntry({ role: 'system', text: err.message, state: 'error' });
       return;
@@ -310,7 +395,7 @@ export class Orchestrator extends EventEmitter {
   publicState() {
     let label = null;
     try {
-      label = this.brain?.label() ?? null;
+      label = this.brainLabel();
     } catch {
       /* ignore */
     }
@@ -318,6 +403,8 @@ export class Orchestrator extends EventEmitter {
       busy: this.busy,
       queued: this.queue.length,
       brain: label,
+      brainAuto: Boolean(this.resolved?.auto),
+      brainError: this.brainError,
       confirms: [...this.confirms.values()].map(({ id, title, detail }) => ({ id, title, detail })),
     };
   }

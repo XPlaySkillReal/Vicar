@@ -1268,6 +1268,19 @@ textarea.input {
   color: var(--text-faint);
 }
 
+.choice .t .badge {
+  font-weight: 400;
+}
+
+.choice.disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+details.more .choice-list {
+  margin-bottom: 12px;
+}
+
 .callout {
   padding: 12px 14px;
   border: 1px solid var(--line);

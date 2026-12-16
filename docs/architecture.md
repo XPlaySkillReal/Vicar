@@ -7,7 +7,7 @@
  Voice dock      ◄── WebSocket /ws ──►  hub.js  (events, audio, screens)
    mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► kroko-worker (sherpa-onnx)
    speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro, ONNX)
-                                        orchestrator/ ──── brains/ ─► Claude API / claude -p / ACP / OpenAI
+                                        orchestrator/ ──── brains/ ─► claude -p / ACP agents (local or over SSH) / APIs
                                           tools.js ◄── bridge.js ◄── bin/vicar-mcp.js (for CLI brains)
                                         herdr/fleet.js ─ machine.js ─ transports.js ─► herdr socket
                                                                          local │ ssh2 │ ssh -L
@@ -34,6 +34,11 @@ herdr exposes a JSON API on a unix socket: newline-delimited JSON, one request p
 2. Runs one brain turn, streaming text to the transcript and the voice pipeline sentence by sentence.
 3. Executes tool calls through `ToolRunner`. Risky tools first ask you via a confirmation card and a spoken question.
 4. Records the turn in the memory journal for credit assignment and reflection.
+
+**Which brain.** By default (`orchestrator.brain = auto`) `agents.js` looks for Claude Code, Codex, OpenCode, Antigravity and Gemini CLI on the chosen machine (`orchestrator.host`), checks sign-in where the CLI can tell (`claude auth status`, `codex login status`) and starts the first usable one. No API key is involved; the agent uses its own sign-in. `hosts.js` abstracts where it runs:
+
+- `LocalHost` spawns the CLI next to Vicar (with the usual per-user bin folders added to `PATH`) and hands it `bin/vicar-mcp.js` over stdio.
+- `RemoteHost` runs it over the machine's existing ssh2 connection (`exec`), and requests an SSH remote forward from the server's `127.0.0.1:<random>` to `bridge.js`, which also serves MCP over HTTP. Claude Code gets that as an `http` MCP server in a private config file; ACP agents get it in `session/new` if they support MCP over HTTP.
 
 Brains:
 
@@ -65,4 +70,4 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 | `tls/` | self-signed certificate |
 | `run/` | the bridge socket and SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache |
-| `brain/` | working directory of the claude-code brain |
+| `brain/` | working directory of a local CLI brain (on a remote server: `~/.cache/vicar/brain`) |

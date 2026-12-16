@@ -77,10 +77,11 @@ function clean(s) {
 }
 
 export class Reflector {
-  constructor({ memory, settings, vault }) {
+  constructor({ memory, settings, vault, agent }) {
     this.memory = memory;
     this.settings = settings;
     this.vault = vault;
+    this.agent = agent; // () => Promise<{ kind, preset, host }> of the orchestrator
     this.running = false;
     this.timer = null;
     memory.on('turn', () => this.schedule());
@@ -100,7 +101,9 @@ export class Reflector {
   /** Run a reflection now. `force` skips the salience threshold and rate limit. */
   async run({ force = false } = {}) {
     if (this.running) return { skipped: 'already running' };
-    if (!this.vault.unlocked && this.settings.get().orchestrator.brain !== 'claude-code') return { skipped: 'vault locked' };
+    const agent = await this.agent().catch(() => null);
+    if (!agent) return { skipped: 'no agent available' };
+    if (!this.vault.unlocked && (agent.kind === 'anthropic' || agent.kind === 'openai')) return { skipped: 'vault locked' };
     const records = this.memory.unreflected().slice(-20);
     if (!records.length) return { skipped: 'nothing new to learn from' };
     if (!force) {
@@ -113,6 +116,7 @@ export class Reflector {
       const result = await completeJson({
         settings: this.settings,
         vault: this.vault,
+        agent,
         system: SYSTEM,
         prompt: digest(this.memory, records),
         schema: SCHEMA,

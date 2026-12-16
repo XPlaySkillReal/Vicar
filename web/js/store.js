@@ -96,8 +96,13 @@ export function sessionTitle(s) {
 
 /** What the orchestrator runs on, from settings (before the brain has started). */
 export function brainLabel() {
+  // The server knows which agent "Automatic" picked and where it runs.
+  const srv = state.orchestrator;
+  if (srv?.brain) return srv.brain;
+  if (srv?.brainError) return 'No agent found';
   const o = state.settings?.orchestrator;
   if (!o) return null;
+  if (!o.brain || o.brain === 'auto') return 'Looking for an agent…';
   if (o.brain === 'anthropic') return `Claude API · ${o.anthropic.model}`;
   if (o.brain === 'claude-code') return `Claude Code${o.claudeCode.model ? ` · ${o.claudeCode.model}` : ''}`;
   if (o.brain === 'acp') return state.boot?.presets?.acp?.[o.acp.preset]?.label ?? 'ACP agent';

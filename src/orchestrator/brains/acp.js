@@ -4,11 +4,10 @@
 // through their ACP adapters, and others. Vicar's tools are handed to the
 // agent as an MCP server in session/new; every other tool permission request
 // is rejected, so the brain cannot edit files or run shell commands itself.
+// The agent runs on the machine Vicar runs on or, over SSH, on a server
+// (then it needs MCP-over-HTTP support, see hosts.js).
 
-import { spawn } from 'node:child_process';
 import readline from 'node:readline';
-import { BRIDGE_SCRIPT } from '../bridge.js';
-import { ensureDir, paths } from '../../config.js';
 import { TOOL_DEFS } from '../tools.js';
 import { logger } from '../../log.js';
 
@@ -25,10 +24,12 @@ export const ACP_PRESETS = {
 };
 
 export class AcpBrain {
-  constructor({ settings, bridge, system }) {
+  constructor({ settings, bridge, system, host, preset = null }) {
     this.settings = settings;
     this.bridge = bridge;
     this.system = system;
+    this.host = host;
+    this.preset = preset; // set by "Automatic"; otherwise from settings
     this.child = null;
     this.pending = new Map();
     this.nextId = 1;
@@ -40,11 +41,13 @@ export class AcpBrain {
   }
 
   get config() {
-    return this.settings.get().orchestrator.acp;
+    const acp = this.settings.get().orchestrator.acp;
+    if (this.preset) return { preset: this.preset, command: ACP_PRESETS[this.preset]?.command ?? '' };
+    return acp;
   }
 
   label() {
-    return ACP_PRESETS[this.config.preset]?.label ?? 'ACP agent';
+    return (ACP_PRESETS[this.config.preset]?.label ?? 'ACP agent').replace(' (ACP adapter)', '');
   }
 
   turnCount() {
@@ -69,10 +72,9 @@ export class AcpBrain {
     if (this.ready) return this.ready;
     const command = this.config.command || ACP_PRESETS[this.config.preset]?.command;
     if (!command) throw new Error('Set the command for the ACP agent in Settings.');
-    ensureDir(paths.brainDir);
     this.token = this.bridge.issueToken();
-    log.info(`starting ${command}`);
-    const child = spawn('/bin/sh', ['-c', `exec ${command}`], { cwd: paths.brainDir, stdio: ['pipe', 'pipe', 'pipe'] });
+    log.info(`starting ${command} on ${this.host.label}`);
+    const child = this.host.spawnShell(command);
     this.child = child;
     let stderr = '';
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
@@ -81,7 +83,8 @@ export class AcpBrain {
       this.child = null;
       this.ready = null;
       this.bridge.revokeToken(this.token);
-      const err = new Error(`ACP agent exited (${code}). ${stderr.trim().split('\n').slice(-2).join(' ')}`);
+      const why = code === 127 ? `"${command.split(' ')[0]}" was not found on ${this.host.label}.` : stderr.trim().split('\n').slice(-2).join(' ');
+      const err = new Error(`${this.label()} exited (${code}). ${why}`);
       for (const p of this.pending.values()) p.reject(err);
       this.pending.clear();
       this.current?.reject(err);
@@ -90,16 +93,22 @@ export class AcpBrain {
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.onLine(line));
 
     this.ready = (async () => {
-      await this.rpc('initialize', {
+      const init = await this.rpc('initialize', {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: 'vicar', version: '0.1.0' },
       });
-      const env = Object.entries(this.bridge.env(this.token)).map(([name, value]) => ({ name, value }));
-      const res = await this.rpc('session/new', {
-        cwd: paths.brainDir,
-        mcpServers: [{ name: 'vicar', command: process.execPath, args: [BRIDGE_SCRIPT], env }],
-      });
+      const server = await this.host.toolServer(this.bridge, this.token);
+      let mcp;
+      if (server.type === 'stdio') {
+        mcp = { name: 'vicar', command: server.command, args: server.args, env: Object.entries(server.env).map(([name, value]) => ({ name, value })) };
+      } else {
+        if (!init?.agentCapabilities?.mcpCapabilities?.http) {
+          throw new Error(`${this.label()} cannot use Vicar's tools from ${this.host.label} (no MCP over HTTP). Use Claude Code or OpenCode there, or run Vicar on that machine.`);
+        }
+        mcp = { type: 'http', name: 'vicar', url: server.url, headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })) };
+      }
+      const res = await this.rpc('session/new', { cwd: await this.host.workDir(), mcpServers: [mcp] });
       this.sessionId = res.sessionId;
       this.primed = false;
     })();

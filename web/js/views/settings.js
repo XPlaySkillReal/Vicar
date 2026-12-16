@@ -399,69 +399,120 @@ class SettingsModal {
   render_orchestrator() {
     const o = state.settings.orchestrator;
     const presets = state.boot.presets;
-    const brains = [
-      ['anthropic', 'Claude API', 'Best results. Uses an Anthropic API key or your `ant auth login` sign-in. Billed per token.'],
-      ['claude-code', 'Claude Code', 'Runs the claude CLI installed on this server, with your Claude subscription. No API key needed.'],
-      ['acp', 'Another coding agent', 'OpenCode, Antigravity, Gemini CLI or Codex, through the Agent Client Protocol.'],
-      ['openai', 'OpenAI-compatible API', 'OpenAI, OpenRouter, Gemini, Groq, or a local model with Ollama.'],
-    ];
-    const pickBrain = (id) => saveSettings({ orchestrator: { brain: id } });
     const save = (patch) => saveSettings({ orchestrator: patch }).catch((err) => toast(err.message, { level: 'warn' }));
     const input = (value, onchange, props = {}) => h('input.input', { value: value ?? '', onchange: (ev) => onchange(ev.target.value), ...props });
     const select = (value, options, onchange) =>
       h('select.input', { onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
 
-    let details;
-    if (o.brain === 'anthropic') {
+    const hostId = o.host || 'local';
+    const info = this.agentInfo?.hostId === hostId ? this.agentInfo : null;
+    if (!info && !this.agentLoading) this.loadAgents(hostId);
+    const hosts = info?.hosts ?? this.agentInfo?.hosts ?? [{ id: 'local', label: 'this machine', local: true }];
+    const hostLabel = hosts.find((x) => x.id === hostId)?.label ?? hostId;
+    const agents = info?.agents ?? [];
+    const brain = o.brain || 'auto';
+    const current = brain === 'claude-code' ? 'claude' : brain === 'acp' ? (o.acp.preset === 'claude-acp' ? 'claude' : o.acp.preset) : brain;
+    const firstUsable = agents.find((a) => a.usable);
+    const apiMode = brain === 'anthropic' || brain === 'openai';
+
+    const status = (a) => {
+      if (!a.installed) return h('span.badge', 'not installed');
+      if (a.note) return h('span.badge.warn', a.note);
+      if (a.signedIn) return h('span.badge.ok', 'signed in');
+      return h('span.badge.ok', 'installed');
+    };
+    const pick = (a) => {
+      if (a.brain === 'claude-code') save({ brain: 'claude-code' });
+      else save({ brain: 'acp', acp: { preset: a.preset, command: presets.acp[a.preset]?.command ?? '' } });
+    };
+    const choice = (on, disabled, onclick, title, desc, badge) =>
+      h(
+        'button.choice' + (on ? '.on' : '') + (disabled ? '.disabled' : ''),
+        { type: 'button', disabled: disabled && !on, onclick },
+        h('input', { type: 'radio', checked: on, tabindex: -1, 'aria-hidden': 'true' }),
+        h('div.grow', h('div.t', title, badge ? h('span', { style: { marginLeft: '8px' } }, badge) : null), desc ? h('div.d', desc) : null),
+      );
+
+    const autoDesc = !info
+      ? 'Checking which agents are installed…'
+      : firstUsable
+        ? `Uses ${firstUsable.label} on ${hostLabel}, with the account it is signed in to.`
+        : `No signed-in agent on ${hostLabel} yet.`;
+
+    let details = null;
+    if (brain === 'claude-code') {
+      details = h(
+        'div.grid2',
+        h('div.field', h('label', 'Model (optional)'), input(o.claudeCode.model, (v) => save({ claudeCode: { model: v } }), { placeholder: 'default, or sonnet / haiku / opus' })),
+        h('div.field', h('label', 'Command'), input(o.claudeCode.command, (v) => save({ claudeCode: { command: v } }))),
+      );
+    } else if (brain === 'acp') {
+      details = h('div.field', h('label', 'Command'), input(o.acp.command, (v) => save({ acp: { command: v } })), h('span.hint', 'Vicar only approves its own tools for this agent; it denies everything else it asks for.'));
+    } else if (brain === 'anthropic') {
       details = [
-        this.secretField('anthropicApiKey', 'Anthropic API key', 'Optional if you signed in with `ant auth login` on this server. Stored encrypted.'),
+        this.secretField('anthropicApiKey', 'Anthropic API key', 'Optional if you signed in with `ant auth login` where Vicar runs. Stored encrypted.'),
         h(
           'div.grid2',
           h('div.field', h('label', 'Model'), select(o.anthropic.model, [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5'], ['claude-haiku-5-5', 'Claude Haiku 5.5'], ['claude-fable-5-2', 'Claude Fable 5.2']], (v) => save({ anthropic: { model: v } }))),
           h('div.field', h('label', 'Effort'), select(o.anthropic.effort, [['low', 'Low (fast, fewest tokens)'], ['medium', 'Medium'], ['high', 'High']], (v) => save({ anthropic: { effort: v } }))),
         ),
       ];
-    } else if (o.brain === 'openai') {
+    } else if (brain === 'openai') {
       const p = presets.openai[o.openai.preset] ?? presets.openai.custom;
       details = [
-        h(
-          'div.field',
-          h('label', 'Provider'),
-          select(
-            o.openai.preset,
-            Object.entries(presets.openai).map(([k, v]) => [k, v.label]),
-            (v) => save({ openai: { preset: v, baseUrl: presets.openai[v].baseUrl, model: presets.openai[v].model } }),
-          ),
-        ),
+        h('div.field', h('label', 'Provider'), select(o.openai.preset, Object.entries(presets.openai).map(([k, v]) => [k, v.label]), (v) => save({ openai: { preset: v, baseUrl: presets.openai[v].baseUrl, model: presets.openai[v].model } }))),
         o.openai.preset === 'custom' ? h('div.field', h('label', 'Base URL'), input(o.openai.baseUrl, (v) => save({ openai: { baseUrl: v } }), { placeholder: 'https://…/v1' })) : null,
         h('div.field', h('label', 'Model'), input(o.openai.model, (v) => save({ openai: { model: v } }))),
         p.needsKey !== false || o.openai.preset === 'custom' ? this.secretField(`openaiApiKey:${o.openai.preset}`, `${p.label} API key`, 'Stored encrypted.') : null,
-      ];
-    } else if (o.brain === 'claude-code') {
-      details = [
-        h('div.callout', 'Vicar starts ', h('code', 'claude -p'), ' with only its own tools: it cannot touch files or run commands on this server by itself.'),
-        h('div.grid2', h('div.field', h('label', 'Command'), input(o.claudeCode.command, (v) => save({ claudeCode: { command: v } }))), h('div.field', h('label', 'Model (optional)'), input(o.claudeCode.model, (v) => save({ claudeCode: { model: v } }), { placeholder: 'default, or sonnet / haiku / opus' }))),
-      ];
-    } else {
-      details = [
-        h('div.field', h('label', 'Agent'), select(o.acp.preset, Object.entries(presets.acp).map(([k, v]) => [k, v.label]), (v) => save({ acp: { preset: v, command: presets.acp[v].command } }))),
-        h('div.field', h('label', 'Command'), input(o.acp.command, (v) => save({ acp: { command: v } })), h('span.hint', 'Vicar only approves its own tools for this agent; it denies everything else it asks for.')),
       ];
     }
 
     return [
       h(
-        'div.choice-list',
-        brains.map(([id, t, d]) =>
-          h(
-            'button.choice' + (o.brain === id ? '.on' : ''),
-            { type: 'button', onclick: () => pickBrain(id) },
-            h('input', { type: 'radio', checked: o.brain === id, tabindex: -1, 'aria-hidden': 'true' }),
-            h('div', h('div.t', t), h('div.d', d)),
+        'div.section',
+        h('h2', 'Who thinks'),
+        h('p', 'The orchestrator is one of the coding agents you already use, signed in with your own account. It needs no API key, and it can only use Vicar\'s tools: it cannot edit files or run commands itself.'),
+      ),
+      h(
+        'div.grid2',
+        h(
+          'div.field',
+          h('label', 'Runs on'),
+          select(
+            hostId,
+            hosts.map((x) => [x.id, x.local ? `${x.label} (where Vicar runs)` : `${x.label}${x.online === false ? ' (offline)' : ''}`]),
+            (v) => {
+              this.agentInfo = null;
+              save({ host: v });
+            },
           ),
+          h('span.hint', 'Pick a server to use the agents installed and signed in there (over Vicar\'s SSH connection).'),
+        ),
+        h(
+          'div.field',
+          h('label', '\u00a0'),
+          h('button.btn', { type: 'button', onclick: () => this.loadAgents(hostId, true) }, icon('refresh'), this.agentLoading ? 'Checking…' : 'Check again'),
         ),
       ),
-      details,
+      info?.error ? h('div.callout.bad', info.error) : null,
+      h(
+        'div.choice-list',
+        choice(brain === 'auto', false, () => save({ brain: 'auto' }), 'Automatic', autoDesc, h('span.badge.accent', 'recommended')),
+        agents.map((a) => choice(!apiMode && current === a.id, !a.installed, () => pick(a), a.label, null, status(a))),
+      ),
+      state.orchestrator?.brainError && brain === 'auto' ? h('div.callout.warn', state.orchestrator.brainError) : null,
+      details && !apiMode ? details : null,
+      h(
+        'details.more',
+        { open: apiMode },
+        h('summary', 'Use an API key instead (optional)'),
+        h(
+          'div.choice-list',
+          choice(brain === 'anthropic', false, () => save({ brain: 'anthropic' }), 'Claude API', 'Anthropic API key or `ant auth login`. Billed per token.'),
+          choice(brain === 'openai', false, () => save({ brain: 'openai' }), 'OpenAI-compatible API', 'OpenAI, OpenRouter, Gemini, Groq, or a local model with Ollama.'),
+        ),
+        apiMode ? details : null,
+      ),
       h('div.section', { style: { marginTop: '24px' } }),
       h(
         'div.grid2',
@@ -471,6 +522,20 @@ class SettingsModal {
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), 'Ask before risky actions (closing sessions, answering prompts, running commands)'),
       h('div.field', { style: { maxWidth: '360px' } }, h('label', 'Model for memory reflection'), input(state.settings.memory.reflectionModel, (v) => saveSettings({ memory: { reflectionModel: v } }), { placeholder: 'automatic (a small, cheap model)' })),
     ];
+  }
+
+  async loadAgents(hostId, refresh = false) {
+    this.agentLoading = true;
+    if (refresh) this.renderSoon();
+    try {
+      const res = await get(`/api/orchestrator/agents?host=${encodeURIComponent(hostId)}${refresh ? '&refresh=1' : ''}`);
+      this.agentInfo = { hostId, ...res };
+    } catch (err) {
+      this.agentInfo = { hostId, hosts: this.agentInfo?.hosts, agents: [], error: err.message };
+    } finally {
+      this.agentLoading = false;
+      if (this.section === 'orchestrator') this.renderSoon();
+    }
   }
 
   secretField(name, label, hint) {

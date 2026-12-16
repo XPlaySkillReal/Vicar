@@ -32,14 +32,16 @@ Prefer the command line? `npm run setup:voice -- --stt-lang de` downloads the Ge
 
 ## Using it
 
-**Pick a brain.** Open *Settings → Orchestrator*. Four choices:
+**The orchestrator needs no API key.** It thinks with a coding agent you already use and are signed in to: Claude Code, Codex, OpenCode, Antigravity or Gemini CLI. Out of the box it is set to *Automatic*: Vicar looks for those CLIs on the machine it runs on and uses the first one that is signed in (Claude Code first). In *Settings → Orchestrator* you can pick one yourself, or let it run on one of your servers: Vicar then starts the agent there over its SSH connection and hands it Vicar's tools through that same connection. Either way the orchestrator can only use Vicar's tools; it cannot edit files or run commands by itself.
 
-| Option | What you need | Good for |
-|---|---|---|
-| Claude API | An Anthropic API key, or `ant auth login` on the server | Best delegation quality, prompt caching |
-| Claude Code | `claude` installed and signed in on the server | Using your Claude subscription |
-| Another coding agent | `opencode`, `agy`, `gemini` or Codex (via its ACP adapter) | Using the agent you already pay for |
-| OpenAI-compatible | A key for OpenAI, OpenRouter, Gemini or Groq, or a local Ollama | Anything else |
+| Option | What you need |
+|---|---|
+| Claude Code | `claude` installed and signed in (`claude auth login`) |
+| Codex | `codex` signed in, plus Node.js for its ACP adapter (`npx @zed-industries/codex-acp`) |
+| OpenCode, Antigravity, Gemini CLI | `opencode`, `agy` or `gemini` installed and set up |
+| Optional: Claude API or an OpenAI-compatible API | An API key, if you prefer paying per token |
+
+Agents on another machine need to speak MCP over HTTP to reach Vicar's tools: Claude Code and OpenCode do.
 
 **Add machines.** The herdr on the Vicar server shows up by itself. For other machines, go to *Settings → Machines → Add machine*:
 

@@ -31,8 +31,11 @@ export const DEFAULT_SETTINGS = {
     tls: true,
   },
   orchestrator: {
-    // anthropic | openai | claude-code | acp
-    brain: 'anthropic',
+    // auto = the first signed-in agent CLI (Claude Code, Codex, OpenCode,
+    // Antigravity, Gemini CLI) on `host`; no API key needed.
+    // Or explicitly: claude-code | acp | anthropic | openai
+    brain: 'auto',
+    host: 'local', // 'local' (where Vicar runs) or the id of an SSH machine
     anthropic: { model: 'claude-opus-5-5', effort: 'low' },
     openai: { preset: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
     claudeCode: { command: 'claude', model: '' },

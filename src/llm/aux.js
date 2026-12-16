@@ -1,17 +1,18 @@
 // A small, cheap side-channel model for background jobs (memory reflection).
-// It follows the orchestrator's provider choice so no extra credentials are
-// needed: Claude API -> Claude Haiku 5.5, OpenAI-compatible -> the configured
-// model, Claude Code / ACP -> a one-shot `claude -p` on the haiku alias.
+// It follows the orchestrator's choice so no extra credentials are needed:
+// Claude API -> Claude Haiku 5.5, OpenAI-compatible -> the configured model,
+// Claude Code -> a one-shot `claude -p` on the haiku alias, other agents ->
+// one prompt in a fresh ACP session. CLI jobs run on the orchestrator's machine.
 
-import { spawn } from 'node:child_process';
+import readline from 'node:readline';
 import Anthropic from '@anthropic-ai/sdk';
-import { paths, ensureDir } from '../config.js';
-import { claudeAvailable } from '../orchestrator/brains/claude-code.js';
+import { ACP_PRESETS } from '../orchestrator/brains/acp.js';
 
-export async function completeJson({ settings, vault, system, prompt, schema, signal }) {
+/** agent: { kind, preset, host } from the orchestrator. */
+export async function completeJson({ settings, vault, agent, system, prompt, schema, signal }) {
   const o = settings.get().orchestrator;
   const override = settings.get().memory?.reflectionModel || '';
-  const provider = o.brain === 'openai' ? 'openai' : o.brain === 'anthropic' ? 'anthropic' : 'claude-cli';
+  const provider = agent.kind;
 
   if (provider === 'anthropic') {
     const key = vault.getSecret('anthropicApiKey');
@@ -52,36 +53,72 @@ export async function completeJson({ settings, vault, system, prompt, schema, si
     return parseJsonLoose(json.choices?.[0]?.message?.content ?? '');
   }
 
+  const full = `${prompt}\n\nRespond with JSON only, matching this schema: ${JSON.stringify(schema)}`;
+  if (provider === 'acp') {
+    const command = agent.preset ? ACP_PRESETS[agent.preset]?.command : o.acp.command || ACP_PRESETS[o.acp.preset]?.command;
+    return parseJsonLoose(await acpOnce(agent.host, command, `${system}\n\n${full}`, signal));
+  }
+
   const command = o.claudeCode?.command || 'claude';
-  if (!claudeAvailable(command)) throw new Error('No model available for reflection (install Claude Code or use an API brain).');
-  ensureDir(paths.brainDir);
-  const args = [
-    '-p', `${prompt}\n\nRespond with JSON only, matching this schema: ${JSON.stringify(schema)}`,
-    '--model', override || 'haiku',
-    '--output-format', 'json',
-    '--system-prompt', system,
-    '--tools', '',
-    '--setting-sources', 'project',
-    '--no-session-persistence',
-  ];
-  const out = await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: paths.brainDir, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => child.kill(), 120000);
-    signal?.addEventListener('abort', () => child.kill());
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', reject);
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr.trim().split('\n').pop() || `claude exited ${code}`));
-    });
-  });
-  const wrapper = JSON.parse(out);
+  const args = ['-p', full, '--model', override || 'haiku', '--output-format', 'json', '--system-prompt', system, '--tools', '', '--setting-sources', 'project', '--no-session-persistence'];
+  const r = await agent.host.run(command, args, { timeoutMs: 120000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `claude exited ${r.code}`);
+  const wrapper = JSON.parse(r.stdout);
   if (wrapper.is_error) throw new Error(wrapper.result || 'claude error');
   return parseJsonLoose(wrapper.result ?? '');
+}
+
+/** One prompt in a fresh ACP session without tools; returns the reply text. */
+async function acpOnce(host, command, text, signal) {
+  if (!command) throw new Error('No ACP agent configured');
+  const child = host.spawnShell(command);
+  const pending = new Map();
+  let nextId = 1;
+  let reply = '';
+  const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
+  const rpc = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      send({ jsonrpc: '2.0', id, method, params });
+    });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (msg.id !== undefined && !msg.method) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p?.reject(new Error(msg.error.message ?? 'ACP error'));
+      else p?.resolve(msg.result ?? {});
+    } else if (msg.method === 'session/update') {
+      const u = msg.params?.update ?? {};
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') reply += u.content.text;
+    } else if (msg.method === 'session/request_permission') {
+      const reject = (msg.params?.options ?? []).find((x) => x.kind?.startsWith('reject'));
+      send({ jsonrpc: '2.0', id: msg.id, result: { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } } });
+    } else if (msg.id !== undefined) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'not supported' } });
+    }
+  });
+  const exited = new Promise((_, reject) => child.on('close', (code) => reject(new Error(`agent exited (${code})`))));
+  const timer = setTimeout(() => child.kill(), 120000);
+  signal?.addEventListener('abort', () => child.kill());
+  try {
+    const work = (async () => {
+      await rpc('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      const { sessionId } = await rpc('session/new', { cwd: await host.workDir(), mcpServers: [] });
+      await rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+      return reply;
+    })();
+    return await Promise.race([work, exited]);
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+  }
 }
 
 export function parseJsonLoose(text) {

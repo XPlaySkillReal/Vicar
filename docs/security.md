@@ -31,7 +31,8 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 
 ## The orchestrator's reach
 
-- **Claude Code brain:** started with `--tools ""`, `--strict-mcp-config` and only Vicar's MCP server allowed, in a private working directory. It cannot read files or run commands on the Vicar server by itself.
+- **Claude Code brain:** started with `--tools ""`, `--strict-mcp-config` and only Vicar's MCP server allowed, in a private working directory. It cannot read files or run commands by itself, on the Vicar host or on the server it runs on.
+- **Orchestrator on another machine:** Vicar starts the agent over its existing SSH connection and asks that server to forward a random port on its `127.0.0.1` back to Vicar (an SSH remote forward). Through it the agent reaches Vicar's tools as MCP over HTTP, with a random bearer token per process. The token sits in a `0600` file under `~/.cache/vicar/` on that server, never on a command line, and is deleted when the agent stops. Nothing listens on a public interface on either side.
 - **ACP brains:** permission requests are denied unless they are for one of Vicar's tools.
 - **Risky tools** (answering an agent's prompt, interrupting, closing a session, running a shell command) require your confirmation unless you turn that off.
 - **Memory** refuses to store text that looks like credentials or prompt injection, and refuses rules that would weaken confirmations or approve things automatically.

@@ -13,6 +13,7 @@ import { herdrRequest } from './herdr/rpc.js';
 import { LocalTransport, OpenSshTransport, SshTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
+import { detectAgents } from './orchestrator/agents.js';
 import { OPENAI_PRESETS } from './orchestrator/brains/openai.js';
 import { ACP_PRESETS } from './orchestrator/brains/acp.js';
 import { AGENT_KINDS } from './orchestrator/tools.js';
@@ -41,7 +42,7 @@ export async function createApp() {
   const fleet = new Fleet({ vault });
   const tasks = new Tasks();
   const memory = new Memory({ settings, fleet });
-  const reflector = new Reflector({ memory, settings, vault });
+  const reflector = new Reflector({ memory, settings, vault, agent: () => orchestrator.sideAgent() });
   const orchestrator = new Orchestrator({ settings, vault, fleet, tasks, memory });
   const hub = new Hub({ fleet });
   const kroko = new KrokoService({ settings });
@@ -298,7 +299,10 @@ export async function createApp() {
     const patch = ctx.body ?? {};
     const allowed = ['orchestrator', 'voice', 'notifications', 'memory', 'ui', 'server'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
-    if (clean.orchestrator?.claudeCode) delete clean.orchestrator.claudeCode.sessionId;
+    if (clean.orchestrator?.claudeCode) {
+      delete clean.orchestrator.claudeCode.sessionId;
+      delete clean.orchestrator.claudeCode.sessionHost;
+    }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
@@ -475,6 +479,30 @@ export async function createApp() {
     return { ok: true };
   });
 
+  // Which coding-agent CLIs the orchestrator could use, per machine.
+  r.on('GET', '/api/orchestrator/agents', async (ctx) => {
+    const hostId = ctx.query.get('host') || 'local';
+    const hosts = [
+      { id: 'local', label: os.hostname(), local: true },
+      ...fleet
+        .list()
+        .filter((m) => m.def.kind === 'ssh')
+        .map((m) => ({ id: m.id, label: m.label, local: false, online: m.status === 'online' })),
+    ];
+    let host;
+    try {
+      host = orchestrator.host(hostId);
+    } catch (err) {
+      return { hosts, agents: [], error: err.message };
+    }
+    try {
+      const agents = await detectAgents(host, { refresh: ctx.query.get('refresh') === '1' });
+      return { hosts, host: { id: host.id, label: host.label }, agents };
+    } catch (err) {
+      return { hosts, host: { id: host.id, label: host.label }, agents: [], error: err.message };
+    }
+  });
+
   r.on('GET', '/api/voice', () => voiceStatus());
   // Speech models are downloaded on this machine (where Vicar runs).
   r.on('POST', '/api/voice/stt/models/:lang', (ctx) => {
@@ -509,6 +537,7 @@ export async function createApp() {
       token,
       authed: auth.validate(token),
       ip: req.socket.remoteAddress,
+      query: url.searchParams,
       params: {},
       body: {},
       setSession: (t) =>
