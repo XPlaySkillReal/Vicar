@@ -5,7 +5,7 @@
  ─────────────────                      ──────────────────────────                  ─────────────────
  Sidebar, views  ◄── JSON API ───────►  app.js  (routes, auth, wiring)
  Voice dock      ◄── WebSocket /ws ──►  hub.js  (events, audio, screens)
-   mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► Kroko process
+   mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► kroko-worker (sherpa-onnx)
    speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro, ONNX)
                                         orchestrator/ ──── brains/ ─► Claude API / claude -p / ACP / OpenAI
                                           tools.js ◄── bridge.js ◄── bin/vicar-mcp.js (for CLI brains)
@@ -48,7 +48,8 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 
 ## Voice
 
-- **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server relays them to the Kroko WebSocket server, which answers with partial and final transcripts. Push-to-talk finishes with a short burst of silence so Kroko finalizes immediately; hands-free submits on Kroko's own endpointing.
+- **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server passes them to a child process (`voice/kroko-worker.js`) that runs the Kroko model with sherpa-onnx and answers with partial and final transcripts. The child keeps native inference off the web server's event loop and apart from the ONNX Runtime that Kokoro uses. Push-to-talk ends the stream with 1.6 s of padding so the streaming model emits the last word; hands-free submits on Kroko's own endpointing (0.9 s of trailing silence).
+- **Models:** a Kroko `.data` file is a JSON header plus four length-prefixed blocks (encoder, decoder, joiner, tokens). Community models are not encrypted, so `voice/kroko-models.js` downloads one from Hugging Face and unpacks it into `data/voice/kroko/models/<lang>/`. Settings → Voice starts the download; progress goes out over the WebSocket. An external Kroko WebSocket server can be used instead (`voice.stt.krokoUrl`).
 - **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized by Kokoro on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides.
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
 
@@ -63,5 +64,5 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 | `memory/` | items, projects, journal, ledger |
 | `tls/` | self-signed certificate |
 | `run/` | the bridge socket and SSH tunnel sockets |
-| `voice/` | Kroko binary, libraries and models, Kokoro cache |
+| `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache |
 | `brain/` | working directory of the claude-code brain |

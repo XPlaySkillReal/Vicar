@@ -5,7 +5,7 @@
 Claude Code in one pane, Codex in another, OpenCode on the build server, Antigravity on your laptop: Vicar puts every one of those sessions in a single web page, across as many machines as you like. Then you talk to it. One orchestrator agent listens, delegates tasks to the right session, keeps track of them, and tells you, out loud, when something is done or needs you.
 
 - **All sessions, one sidebar.** Every agent from every herdr instance (local and over SSH) with its live status: working, needs you, done, idle.
-- **Talk to the orchestrator.** Hold the mic button (or Space), say what you want. Speech recognition is Kroko, running on your server. Replies are spoken by Kokoro, a small open voice model. No audio leaves your machine.
+- **Talk to the orchestrator.** Hold the mic button (or Space), say what you want. Speech recognition is Kroko, running wherever Vicar runs: on your server, or on your own PC. Replies are spoken by Kokoro, a small open voice model. No audio leaves your machine.
 - **Or go direct.** Click any session to see its terminal live and type to that agent yourself. No orchestrator involved.
 - **Bring your own brain.** The orchestrator can run on the Claude API, your Claude Code subscription, OpenCode, Antigravity, Gemini CLI, Codex, or any OpenAI-compatible API (including local Ollama).
 - **Cheap to run.** The orchestrator is built for low token use: compact tools, cached prompts, diffed fleet snapshots, and fresh conversations with a recap instead of an ever-growing history.
@@ -21,13 +21,14 @@ You need Node.js 20.11 or newer and [herdr](https://herdr.dev) 0.9 or newer on e
 git clone https://github.com/XPlaySkillReal/Vicar.git
 cd Vicar
 npm install
-npm run setup:voice              # downloads Kroko (English) and the Kokoro voice, ~600 MB
 npm start
 ```
 
 Open `https://<your-server>:3077`. The first visit asks you to set a password. Vicar uses a self-signed certificate, because browsers only allow the microphone on secure pages, so your browser warns once. You can also bring your own certificate (see [Configuration](#configuration)).
 
-For another language, set it during setup: `npm run setup:voice -- --stt-lang de`. Kroko has models for English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+**Voice models.** Open *Settings → Voice*, pick the language you speak and click *Download*. The Kroko model (about 156 MB) is fetched once from Hugging Face and runs on the machine Vicar runs on, whether that is a Linux server or your Windows, macOS or Linux PC. The Kokoro voice (about 330 MB) downloads on first use. Kroko has models for English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+
+Prefer the command line? `npm run setup:voice -- --stt-lang de` downloads the German recognizer and the voice in one go.
 
 ## Using it
 
@@ -99,7 +100,6 @@ Settings live in `data/settings.json`, and most can be changed in the web UI. En
 | `VICAR_TLS_CERT` / `VICAR_TLS_KEY` | self-signed | Your own certificate files |
 | `VICAR_DATA_DIR` | `./data` | Vault, settings, memory, models |
 | `VICAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
-| `VICAR_KROKO_PORT` | `6016` | Port of the local Kroko process |
 
 Forgot the password? `npx vicar reset-password` deletes the password and the vault. Saved machines and keys are lost then; memory and settings stay.
 
@@ -108,7 +108,7 @@ To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
 ## Requirements and footprint
 
 - Node.js 20.11+, herdr 0.9+.
-- Kroko's prebuilt server is for Linux x86-64. On other platforms, run Kroko elsewhere and point Vicar at it, or use the browser's speech recognition.
+- Speech recognition runs on Linux, macOS and Windows (x64 and arm64) through sherpa-onnx's prebuilt packages. A loaded Kroko model takes about 300 MB of RAM and recognizes speech several times faster than real time on two CPU cores.
 - Kokoro needs about 900 MB of RAM in full precision (or about 500 MB in *Compact* mode) and speaks about twice as fast as real time on three CPU cores.
 
 ## Development
@@ -123,8 +123,8 @@ The code is plain Node.js ES modules on the server and plain ES modules in the b
 
 ## Licenses
 
-Vicar is MIT licensed. It downloads, but does not ship, these models and binaries:
+Vicar is MIT licensed. It downloads, but does not ship, these models, and uses these libraries:
 
 - [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) voice model: Apache 2.0, run through [kokoro-js](https://www.npmjs.com/package/kokoro-js).
-- [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models: CC BY-SA 4.0 by Banafo. The server binary comes from [kroko.ai](https://docs.kroko.ai); see [kroko-onnx](https://github.com/kroko-ai/kroko-onnx).
+- [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models: CC BY-SA 4.0 by Banafo ([kroko-onnx](https://github.com/kroko-ai/kroko-onnx)). Vicar unpacks the model file into its ONNX parts and runs them with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0).
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime): MIT.

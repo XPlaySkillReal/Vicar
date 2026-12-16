@@ -1441,3 +1441,109 @@ textarea.input {
     grid-template-columns: 1fr;
   }
 }
+
+/* Speech model download (Settings → Voice) */
+.model-panel {
+  margin-bottom: 16px;
+}
+
+.model-panel .callout {
+  margin-bottom: 12px;
+}
+
+.install-progress {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  margin-bottom: 12px;
+}
+
+.progress-label {
+  font-size: 13px;
+  color: var(--text-soft);
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.progress > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.progress.busy > span {
+  animation: progress-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes progress-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.model-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-soft);
+}
+
+.chip-x {
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 0 1px 2px;
+}
+
+.chip-x:hover {
+  color: var(--danger);
+}
+
+details.more {
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+
+details.more summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  margin-bottom: 10px;
+}
+
+details.more summary:hover {
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress > span {
+    transition: none;
+  }
+
+  .progress.busy > span {
+    animation: none;
+  }
+}

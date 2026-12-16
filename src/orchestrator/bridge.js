@@ -1,9 +1,11 @@
 // Internal tool bridge for CLI brains (Claude Code, ACP agents). They load
 // bin/vicar-mcp.js as an MCP server; that process forwards tools/list and
-// tools/call to this HTTP server on a private unix socket (mode 0600) with a
-// per-process bearer token. Nothing here listens on the network.
+// tools/call to this HTTP server on a private unix socket (mode 0600; a named
+// pipe on Windows) with a per-process bearer token. Nothing here listens on
+// the network.
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { ensureDir, paths, ROOT_DIR } from '../config.js';
@@ -11,6 +13,7 @@ import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
 
 const log = logger('bridge');
+const IS_WINDOWS = process.platform === 'win32';
 export const BRIDGE_SCRIPT = path.join(ROOT_DIR, 'bin', 'vicar-mcp.js');
 
 export class ToolBridge {
@@ -23,23 +26,27 @@ export class ToolBridge {
     this.definitions = definitions;
     this.call = call;
     this.tokens = new Set();
-    this.socketPath = path.join(paths.runDir, 'bridge.sock');
+    this.socketPath = IS_WINDOWS
+      ? `\\\\.\\pipe\\vicar-bridge-${createHash('sha256').update(paths.runDir).digest('hex').slice(0, 12)}`
+      : path.join(paths.runDir, 'bridge.sock');
     this.server = null;
   }
 
   async start() {
     ensureDir(paths.runDir);
-    try {
-      fs.unlinkSync(this.socketPath);
-    } catch {
-      /* not there */
+    if (!IS_WINDOWS) {
+      try {
+        fs.unlinkSync(this.socketPath);
+      } catch {
+        /* not there */
+      }
     }
     this.server = http.createServer((req, res) => this.handle(req, res));
     await new Promise((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(this.socketPath, resolve);
     });
-    fs.chmodSync(this.socketPath, 0o600);
+    if (!IS_WINDOWS) fs.chmodSync(this.socketPath, 0o600);
   }
 
   stop() {

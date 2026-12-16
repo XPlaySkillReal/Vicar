@@ -192,6 +192,10 @@ function handleMessage(msg) {
     case 'voice':
       set('voice', msg.voice);
       break;
+    case 'voice.install':
+      if (state.voice?.stt) state.voice.stt.install = msg.install;
+      set('voiceInstall', msg.install);
+      break;
     case 'notice':
       toast(msg.text, { level: msg.level });
       break;

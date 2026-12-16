@@ -122,7 +122,7 @@ export class VoicePipeline {
     state.stream.write(f32);
   }
 
-  /** End of push-to-talk: flush with silence so Kroko finalizes, then submit. */
+  /** End of push-to-talk: let Kroko finalize the last words, then submit. */
   async stopListening(client, { submit = true } = {}) {
     const state = this.listening.get(client);
     if (!state) return;
@@ -130,14 +130,7 @@ export class VoicePipeline {
     state.closed = true;
     state.stopping = true;
     if (state.stream) {
-      if (submit) {
-        const gotFinal = new Promise((resolve) => {
-          state.stream.once('final', resolve);
-          setTimeout(resolve, 1600);
-        });
-        state.stream.silence(1.2);
-        await gotFinal;
-      }
+      if (submit) await state.stream.finish();
       state.stream.close();
     }
     const text = [...state.finals, state.partial].filter(Boolean).join(' ').trim();

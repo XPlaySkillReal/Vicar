@@ -51,7 +51,10 @@ class SettingsModal {
     );
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
-    this.unsubs = [on(['settings', 'voice', 'fleet', 'machines', 'secrets', 'vicarKey'], () => this.renderSoon())];
+    this.unsubs = [
+      on(['settings', 'voice', 'fleet', 'machines', 'secrets', 'vicarKey'], () => this.renderSoon()),
+      on('voiceInstall', (p) => this.showInstallProgress(p)),
+    ];
     document.body.append(this.backdrop);
     this.show(section);
     this.refreshMachines();
@@ -519,8 +522,13 @@ class SettingsModal {
     const langNames = { en: 'English', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', nl: 'Dutch', pt: 'Portuguese', sv: 'Swedish', tr: 'Turkish', he: 'Hebrew' };
     const sttInstalled = st.stt.installedLanguages ?? [];
     const ttsState = st.tts.error ? h('span.badge.bad', 'unavailable') : st.tts.ready ? h('span.badge.ok', 'ready') : st.tts.loading ? h('span.badge.warn', 'loading…') : null;
+    const host = st.stt.host ? `on ${st.stt.host}` : 'on this machine';
     return [
-      h('div.section', h('h2', 'Listening'), h('p', 'Kroko recognizes speech on this server, in real time and without sending audio anywhere.')),
+      h(
+        'div.section',
+        h('h2', 'Listening ', this.sttBadge(st.stt, v.stt)),
+        h('p', `Kroko turns your speech into text ${host}, the machine Vicar runs on, in real time. Your audio never leaves it.`),
+      ),
       h(
         'div.grid2',
         h(
@@ -529,23 +537,37 @@ class SettingsModal {
           h(
             'select.input',
             { onchange: (ev) => save({ stt: { engine: ev.target.value } }) },
-            h('option', { value: 'kroko', selected: v.stt.engine === 'kroko' }, 'Kroko (on this server)'),
+            h('option', { value: 'kroko', selected: v.stt.engine === 'kroko' }, `Kroko (${host})`),
             h('option', { value: 'browser', selected: v.stt.engine === 'browser' }, 'Browser speech recognition'),
           ),
         ),
         h(
           'div.field',
           h('label', 'Language you speak'),
-          h('select.input', { onchange: (ev) => save({ stt: { language: ev.target.value } }) }, Object.entries(langNames).map(([k, n]) => h('option', { value: k, selected: v.stt.language === k }, n + (sttInstalled.includes(k) ? '' : v.stt.engine === 'kroko' ? ' (not installed)' : '')))),
+          h(
+            'select.input',
+            { onchange: (ev) => save({ stt: { language: ev.target.value } }) },
+            Object.entries(langNames).map(([k, n]) =>
+              h('option', { value: k, selected: v.stt.language === k }, n + (v.stt.engine === 'kroko' && !v.stt.krokoUrl && !sttInstalled.includes(k) ? ' (download needed)' : '')),
+            ),
+          ),
         ),
       ),
-      v.stt.engine === 'kroko' && !st.stt.installed
-        ? h('div.callout.warn', 'Kroko is not installed for this language yet. On the server, run ', h('code', `npm run setup:voice -- --stt-lang ${v.stt.language}`), '. Until then, Vicar uses the browser recognizer where available.')
-        : null,
-      st.stt.error && st.stt.installed ? h('div.callout.bad', st.stt.error) : null,
-      h('div.field', h('label', 'External Kroko server (optional)'), h('input.input', { value: v.stt.krokoUrl, placeholder: 'ws://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) })),
+      v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttModelPanel(st.stt, v.stt.language, langNames) : null,
+      st.stt.error && v.stt.engine === 'kroko' && st.stt.available !== false ? h('div.callout.bad', st.stt.error) : null,
+      h(
+        'details.more',
+        { open: Boolean(v.stt.krokoUrl) },
+        h('summary', 'Use an external Kroko server instead'),
+        h(
+          'div.field',
+          h('label', 'Kroko WebSocket URL'),
+          h('input.input', { value: v.stt.krokoUrl, placeholder: 'ws://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) }),
+          h('span.hint', 'Leave empty to run Kroko inside Vicar.'),
+        ),
+      ),
 
-      h('div.section', { style: { marginTop: '24px' } }, h('h2', 'Speaking ', ttsState), h('p', 'Kokoro is a small open voice model (Apache 2.0) that runs on this server.')),
+      h('div.section', { style: { marginTop: '24px' } }, h('h2', 'Speaking ', ttsState), h('p', `Kokoro is a small open voice model (Apache 2.0) that speaks ${host}.`)),
       h(
         'div.grid2',
         h(
@@ -554,7 +576,7 @@ class SettingsModal {
           h(
             'select.input',
             { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
-            h('option', { value: 'kokoro', selected: v.tts.engine === 'kokoro' }, 'Kokoro (natural, on this server)'),
+            h('option', { value: 'kokoro', selected: v.tts.engine === 'kokoro' }, `Kokoro (natural, ${host})`),
             h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, "Browser's built-in voice"),
             h('option', { value: 'off', selected: v.tts.engine === 'off' }, 'Off (text only)'),
           ),
@@ -579,6 +601,111 @@ class SettingsModal {
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), 'Play a sample'),
       h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, 'Kokoro voices: Apache 2.0. Kroko community models: CC BY-SA 4.0, by Banafo.'),
     ];
+  }
+
+  sttBadge(stt, cfg) {
+    if (cfg.engine !== 'kroko') return null;
+    if (cfg.krokoUrl) return h('span.badge', 'external');
+    if (stt.available === false) return h('span.badge.bad', 'unavailable');
+    if (stt.install) return h('span.badge.warn', 'downloading…');
+    if (!stt.installed) return h('span.badge.warn', 'not downloaded');
+    if (stt.loading) return h('span.badge.warn', 'loading…');
+    if (stt.running) return h('span.badge.ok', 'ready');
+    return h('span.badge', 'idle');
+  }
+
+  sttModelPanel(stt, lang, langNames) {
+    if (stt.available === false) return h('div.callout.bad', stt.error ?? 'The speech engine is not available on this machine.');
+    const mb = Math.round((stt.modelSize ?? 156e6) / 1e6);
+    const installing = stt.install;
+    const panel = h('div.model-panel');
+    if (installing) {
+      panel.append(this.progressBar(installing, langNames));
+    } else if (!stt.installed) {
+      panel.append(
+        h(
+          'div.callout.warn',
+          h('div', `The ${langNames[lang] ?? lang} speech model is not on this machine yet (${mb} MB, downloaded once from Hugging Face). Until then, Vicar uses the browser's recognizer where available.`),
+          h(
+            'button.btn.primary',
+            {
+              type: 'button',
+              style: { marginTop: '10px' },
+              onclick: async (ev) => {
+                ev.currentTarget.disabled = true;
+                try {
+                  const res = await post(`/api/voice/stt/models/${lang}`);
+                  set('voice', res.voice);
+                } catch (err) {
+                  toast(err.message, { level: 'bad' });
+                }
+              },
+            },
+            icon('download'),
+            `Download ${langNames[lang] ?? lang} model`,
+          ),
+        ),
+      );
+    }
+    const others = (stt.installedLanguages ?? []).filter((l) => l !== lang);
+    if (stt.installedLanguages?.length) {
+      panel.append(
+        h(
+          'div.model-list',
+          h('span.faint', 'Downloaded: '),
+          stt.installedLanguages.map((l) =>
+            h(
+              'span.chip',
+              langNames[l] ?? l,
+              others.includes(l)
+                ? h(
+                    'button.chip-x',
+                    {
+                      type: 'button',
+                      title: `Delete the ${langNames[l] ?? l} model`,
+                      'aria-label': `Delete the ${langNames[l] ?? l} model`,
+                      onclick: async () => {
+                        try {
+                          const res = await del(`/api/voice/stt/models/${l}`);
+                          set('voice', res.voice);
+                        } catch (err) {
+                          toast(err.message, { level: 'bad' });
+                        }
+                      },
+                    },
+                    '×',
+                  )
+                : null,
+            ),
+          ),
+        ),
+      );
+    }
+    return panel;
+  }
+
+  progressBar(p, langNames) {
+    const bar = h('div.progress', h('span'));
+    const label = h('div.progress-label');
+    const wrap = h('div.install-progress', label, bar);
+    wrap.update = (q) => {
+      const pct = q.phase === 'download' && q.total ? Math.min(100, Math.round((q.done / q.total) * 100)) : 100;
+      bar.firstChild.style.width = pct + '%';
+      bar.classList.toggle('busy', q.phase !== 'download');
+      label.textContent =
+        q.phase === 'download'
+          ? `Downloading the ${langNames[q.lang] ?? q.lang} model… ${Math.round(q.done / 1e6)} of ${Math.round(q.total / 1e6)} MB`
+          : `Unpacking the ${langNames[q.lang] ?? q.lang} model…`;
+    };
+    wrap.update(p);
+    this.installEl = wrap;
+    return wrap;
+  }
+
+  showInstallProgress(p) {
+    if (this.section !== 'voice') return;
+    if (p && this.installEl?.isConnected) this.installEl.update(p);
+    else this.renderSoon();
   }
 
   // ------------------------------------------------------------ notifications

@@ -296,6 +296,9 @@ export class OpenSshTransport extends EventEmitter {
   }
 
   async connect() {
+    if (process.platform === 'win32') {
+      throw new Error('System ssh tunnels need Linux or macOS. Use the built-in SSH connection instead.');
+    }
     if (!this.socketPath || this.def.session) {
       const out = await runCapture('ssh', [...this.baseArgs(), this.def.target, shWrap(DISCOVER_SCRIPT)], 20000);
       this.socketPath = pickSocketPath(out, this.def.session);

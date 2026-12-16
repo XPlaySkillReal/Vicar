@@ -49,6 +49,7 @@
     "ws": "^8.23.2"
   },
   "optionalDependencies": {
-    "kokoro-js": "^1.2.1"
+    "kokoro-js": "^1.2.1",
+    "sherpa-onnx-node": "^2.0.4"
   }
 }

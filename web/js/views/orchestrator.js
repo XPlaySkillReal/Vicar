@@ -212,7 +212,7 @@ export class OrchestratorView {
         ? handsfree
           ? 'Tap the microphone and talk. Vicar answers when you pause.'
           : 'Hold the microphone (or Space) while you talk.'
-        : 'Kroko is not installed, so the browser recognizes your speech.';
+        : 'The speech model is not downloaded yet (Settings → Voice), so the browser recognizes your speech.';
     }
     this.liveLine.textContent = line;
     this.liveLine.classList.toggle('hint', hint);

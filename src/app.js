@@ -64,6 +64,7 @@ export async function createApp() {
   });
   memory.on('change', () => hub.broadcast({ type: 'memory.changed' }));
   kroko.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
+  kroko.on('progress', (install) => hub.broadcast({ type: 'voice.install', install }));
 
   function notice(text, { speak = true, level = 'info' } = {}) {
     hub.broadcast({ type: 'notice', text, level });
@@ -299,7 +300,10 @@ export async function createApp() {
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
     if (clean.orchestrator?.claudeCode) delete clean.orchestrator.claudeCode.sessionId;
     const next = settings.update(clean);
-    if (clean.voice?.stt) kroko.stop();
+    if (clean.voice?.stt) {
+      kroko.stop();
+      kroko.warm();
+    }
     if (clean.voice?.tts?.dtype) tts.unload();
     if (clean.voice?.tts?.engine === 'kokoro') voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
@@ -472,6 +476,19 @@ export async function createApp() {
   });
 
   r.on('GET', '/api/voice', () => voiceStatus());
+  // Speech models are downloaded on this machine (where Vicar runs).
+  r.on('POST', '/api/voice/stt/models/:lang', (ctx) => {
+    const lang = ctx.params.lang;
+    if (!KROKO_MODELS[lang]) throw Object.assign(new Error(`No Kroko model for "${lang}"`), { status: 400 });
+    kroko.installLanguage(lang).catch(() => {}); // progress and errors go out over the socket
+    return { ok: true, voice: voiceStatus() };
+  });
+  r.on('DELETE', '/api/voice/stt/models/:lang', (ctx) => {
+    const lang = ctx.params.lang;
+    if (!KROKO_MODELS[lang]) throw Object.assign(new Error(`No Kroko model for "${lang}"`), { status: 400 });
+    kroko.removeLanguage(lang);
+    return { ok: true, voice: voiceStatus() };
+  });
   r.on('POST', '/api/voice/test', () => {
     voice.silence();
     voice.speak('Hello, I am Vicar. Tell me what your agents should do next.');
@@ -532,6 +549,7 @@ export async function createApp() {
     await orchestrator.start();
     fleet.start();
     voice.preload();
+    kroko.warm();
     await new Promise((resolve) => server.listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);

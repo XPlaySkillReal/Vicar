@@ -108,7 +108,7 @@ export class Voice {
         this.micFailed(err);
       }
     } else {
-      toast('Voice input needs Kroko (run "npm run setup:voice" on the server) or a browser with speech recognition, such as Chrome.', {
+      toast('Voice input needs the Kroko speech model (Settings → Voice → Download) or a browser with speech recognition, such as Chrome.', {
         level: 'warn',
         timeout: 10000,
       });

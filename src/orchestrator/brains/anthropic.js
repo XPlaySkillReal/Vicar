@@ -112,7 +112,9 @@ export class AnthropicBrain {
             this.contextEditing = false;
             continue;
           }
-          if (err instanceof Anthropic.APIError || networkRetries++ >= 2) throw err;
+          // Retry only a dropped stream; API errors and missing credentials won't get better.
+          const fatal = err instanceof Anthropic.APIError || /authenticat|api[_ ]?key|credential/i.test(String(err?.message));
+          if (fatal || networkRetries++ >= 2) throw err;
           log.warn('stream dropped or tool input unparseable, retrying step');
           continue;
         }
