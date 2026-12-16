@@ -6,9 +6,11 @@
 // program only shows up as "command not found" in the pane, and an agent that
 // looks idle may still drop the very first message while its UI settles.
 
+import { setTimeout as sleep } from 'node:timers/promises';
+import { agentStatus, readPane } from '../herdr/pane.js';
 import { harnessBin, harnessLabel } from './harnesses.js';
+import { tr } from '../../web/js/i18n.js';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NOT_FOUND = /command not found|not recognized as (an internal|the name)|No such file or directory|not found in PATH|: not found/i;
 
 export class NotInstalledError extends Error {}
@@ -27,7 +29,7 @@ export async function startInPane(machine, { name, kind, paneId, args = [] }) {
       if (!/not available|prompt|foreground|busy|not ready|shell/i.test(err.message)) break;
     }
   }
-  throw new Error(`Could not start ${harnessLabel(kind)} on ${machine.label}: ${lastErr?.message ?? 'unknown error'}`);
+  throw new Error(tr('Could not start {agent} on {machine}: {error}', { agent: harnessLabel(kind), machine: machine.label, error: lastErr?.message ?? tr('unknown error') }));
 }
 
 /**
@@ -40,8 +42,7 @@ export async function waitForAgent(machine, paneId, kind, { timeoutMs = 90000 } 
   const started = Date.now();
   let checked = 0;
   while (Date.now() < deadline) {
-    const a = (await machine.call('agent.get', { target: paneId }).catch(() => null))?.agent;
-    const st = a?.agent_status;
+    const st = await agentStatus(machine, paneId);
     if (st === 'idle' || st === 'done' || st === 'blocked') return st;
     // Not recognised yet: has the shell complained about the command?
     if (Date.now() - started > 1500 && Date.now() - checked > 2500) {
@@ -49,12 +50,12 @@ export async function waitForAgent(machine, paneId, kind, { timeoutMs = 90000 } 
       const text = await paneTail(machine, paneId);
       const bin = harnessBin(kind);
       if (NOT_FOUND.test(text) && text.includes(bin)) {
-        throw new NotInstalledError(`${harnessLabel(kind)} is not installed on ${machine.label} (there is no "${bin}" command).`);
+        throw new NotInstalledError(tr('{agent} is not installed on {machine} (there is no "{bin}" command).', { agent: harnessLabel(kind), machine: machine.label, bin }));
       }
     }
     await sleep(700);
   }
-  throw new Error(`${harnessLabel(kind)} did not get ready on ${machine.label}. Open its session to see why.`);
+  throw new Error(tr('{agent} did not get ready on {machine}. Open its session to see why.', { agent: harnessLabel(kind), machine: machine.label }));
 }
 
 /**
@@ -84,7 +85,7 @@ export async function promptAgent(machine, paneId, text, { wait, timeoutMs } = {
 
 /** After pressing Enter ourselves: wait for the turn to start, then to settle. */
 async function settle(machine, paneId, timeoutMs, opts) {
-  const status = async () => (await machine.call('agent.get', { target: paneId }).catch(() => null))?.agent?.agent_status;
+  const status = () => agentStatus(machine, paneId);
   let st;
   for (let i = 0; i < 12; i++) {
     st = await status();
@@ -98,11 +99,6 @@ async function settle(machine, paneId, timeoutMs, opts) {
   return { type: 'agent_prompted', agent: { agent_status: await status() } };
 }
 
-async function paneTail(machine, paneId, source = 'recent') {
-  try {
-    const res = await machine.call('pane.read', { pane_id: paneId, source, lines: 12 });
-    return res.read?.text ?? '';
-  } catch {
-    return '';
-  }
+function paneTail(machine, paneId, source = 'recent') {
+  return readPane(machine, paneId, { source, lines: 12 });
 }

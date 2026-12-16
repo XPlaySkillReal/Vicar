@@ -17,6 +17,7 @@ import { EventEmitter } from 'node:events';
 import ssh2 from 'ssh2';
 import { sha256Fingerprint } from '../crypto.js';
 import { paths, ensureDir } from '../config.js';
+import { shWrap } from '../shell.js';
 
 const { Client } = ssh2;
 
@@ -28,11 +29,6 @@ const DISCOVER_SCRIPT = [
   'done;',
   'printf \'{"home":"%s"}\\n\' "$HOME"',
 ].join(' ');
-
-/** Wrap a POSIX sh script so it runs the same under bash, zsh or fish login shells. */
-export function shWrap(script) {
-  return `sh -c '${script.replace(/'/g, `'\\''`)}'`;
-}
 
 export function pickSocketPath(discoverOutput, sessionName) {
   const want = sessionName || null;
@@ -82,6 +78,8 @@ function runCapture(cmd, args, timeoutMs) {
     let out = '';
     let err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => {
@@ -241,6 +239,8 @@ export class SshTransport extends EventEmitter {
           stream.close();
           reject(new Error('Remote command timed out'));
         }, timeoutMs);
+        stream.setEncoding('utf8');
+        stream.stderr.setEncoding('utf8');
         stream.on('data', (d) => (out += d));
         stream.stderr.on('data', (d) => (errOut += d));
         stream.on('close', (code) => {
@@ -319,6 +319,7 @@ export class OpenSshTransport extends EventEmitter {
     const child = spawn('ssh', args, { stdio: ['ignore', 'ignore', 'pipe'] });
     this.child = child;
     let stderr = '';
+    child.stderr.setEncoding('utf8');
     child.stderr.on('data', (d) => (stderr += d));
     child.on('close', () => {
       this.child = null;
@@ -356,4 +357,12 @@ export class OpenSshTransport extends EventEmitter {
       /* ignore */
     }
   }
+}
+
+/** The transport for a machine definition. `id` keeps the files of system ssh apart. */
+export function createTransport(def, { id = def.id, resolveKey } = {}) {
+  if (def.kind === 'local') return new LocalTransport(def);
+  if (def.kind === 'ssh') return new SshTransport(def, { resolveKey });
+  if (def.kind === 'openssh') return new OpenSshTransport(def, id);
+  throw new Error(`Unknown machine kind ${def.kind}`);
 }

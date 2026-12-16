@@ -19,7 +19,8 @@ const fakeHome = path.join(dir, 'home');
 fs.mkdirSync(fakeHome);
 
 const { SshTransport } = await import('../src/herdr/transports.js');
-const { RemoteHost, shQuote } = await import('../src/orchestrator/hosts.js');
+const { RemoteHost } = await import('../src/orchestrator/hosts.js');
+const { shQuote } = await import('../src/shell.js');
 const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { detectHarnesses } = await import('../src/orchestrator/harnesses.js');
 const { sha256Fingerprint } = await import('../src/crypto.js');

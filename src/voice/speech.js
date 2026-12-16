@@ -1,6 +1,8 @@
 // Turning streamed model text into speakable sentences.
 
-const ABBREVIATIONS = /\b(e\.g|i\.e|etc|vs|mr|mrs|ms|dr|st|no|z\.b|bzw|usw|ca)\.$/i;
+import { tr } from '../../web/js/i18n.js';
+
+const ABBREVIATIONS = /\b(e\.g|i\.e|etc|vs|mr|mrs|ms|dr|st|no|z\.b|z|d\.h|bzw|usw|ca|ggf|evtl|nr)\.$/i;
 
 /** Accumulates text deltas and emits complete sentences as early as possible. */
 export class SentenceStream {
@@ -43,7 +45,7 @@ export function speakable(text) {
   return String(text ?? '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
-    .replace(/https?:\/\/\S+/g, 'a link')
+    .replace(/https?:\/\/\S+/g, tr('a link'))
     .replace(/\b[a-z0-9_-]+\/w\d+:p\d+\b/gi, '') // session ids
     .replace(/\b[wtp]\d+:[tp]?\d+\b/g, '')
     .replace(/(?:~|\/)[\w.-]+(?:\/[\w.-]+){2,}/g, (p) => p.split('/').filter(Boolean).pop()) // long paths -> last part

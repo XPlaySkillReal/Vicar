@@ -1,17 +1,23 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession, tildify } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
 import { MemoryView } from './views/memory.js';
 import { openSettings } from './views/settings.js';
+import { getLanguage, setLanguage, tr } from './i18n.js';
 
 const root = document.getElementById('root');
 let socket = null;
 let voice = null;
 let currentView = null;
+
+function useLanguage(code) {
+  setLanguage(code);
+  document.documentElement.lang = getLanguage();
+}
 
 export function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -57,15 +63,15 @@ function authScreen({ title, text, fields, submit, onSubmit, footer }) {
 
 function showSetup() {
   authScreen({
-    title: 'Set your Vicar password.',
-    text: 'It signs you in and encrypts everything secret Vicar stores: SSH keys, passwords and API keys. It cannot be recovered, so keep it somewhere safe.',
+    title: tr('Set your Vicar password.'),
+    text: tr('It signs you in and encrypts everything secret Vicar stores: SSH keys and passwords. It cannot be recovered, so keep it somewhere safe.'),
     fields: [
-      h('div.field', h('label', { for: 'pw' }, 'Password'), h('input.input#pw', { name: 'password', type: 'password', autocomplete: 'new-password', minLength: 10, required: true }), h('span.hint', 'At least 10 characters. A short sentence works well.')),
-      h('div.field', h('label', { for: 'pw2' }, 'Repeat password'), h('input.input#pw2', { name: 'repeat', type: 'password', autocomplete: 'new-password', required: true })),
+      h('div.field', h('label', { for: 'pw' }, tr('Password')), h('input.input#pw', { name: 'password', type: 'password', autocomplete: 'new-password', minLength: 10, required: true }), h('span.hint', tr('At least 10 characters. A short sentence works well.'))),
+      h('div.field', h('label', { for: 'pw2' }, tr('Repeat password')), h('input.input#pw2', { name: 'repeat', type: 'password', autocomplete: 'new-password', required: true })),
     ],
-    submit: 'Create password',
+    submit: tr('Create password'),
     onSubmit: async ({ password, repeat }) => {
-      if (password !== repeat) throw new Error('The passwords do not match.');
+      if (password !== repeat) throw new Error(tr('The passwords do not match.'));
       await post('/api/setup', { password });
       await enterApp();
     },
@@ -74,32 +80,31 @@ function showSetup() {
 
 function showLogin() {
   authScreen({
-    text: 'Sign in to unlock your machines and keys.',
-    fields: [h('div.field', h('label', { for: 'pw' }, 'Password'), h('input.input#pw', { name: 'password', type: 'password', autocomplete: 'current-password', required: true }))],
-    submit: 'Sign in',
+    text: tr('Sign in to unlock your machines and keys.'),
+    fields: [h('div.field', h('label', { for: 'pw' }, tr('Password')), h('input.input#pw', { name: 'password', type: 'password', autocomplete: 'current-password', required: true }))],
+    submit: tr('Sign in'),
     onSubmit: async ({ password }) => {
       await post('/api/login', { password });
       await enterApp();
     },
-    footer: h('p.faint', { style: { marginTop: '16px', fontSize: '13px' } }, 'Forgot it? Run "vicar reset-password" on the server. Saved machines and keys are lost then.'),
+    footer: h('p.faint', { style: { marginTop: '16px', fontSize: '13px' } }, tr('Forgot it? Run "vicar reset-password" on the server. Saved machines and keys are lost then.')),
   });
 }
 
 // ---------------------------------------------------------------- app shell
 
-async function enterApp() {
-  const boot = await get('/api/bootstrap');
+/** Take over everything the server knows: at start and after a reconnect. */
+function applyBoot(boot) {
+  // The page is built in one language; another one needs it built anew.
+  if (shell && boot.settings.language !== getLanguage()) return location.reload();
+  useLanguage(boot.settings.language);
   state.boot = boot;
-  state.settings = boot.settings;
-  state.fleet = boot.fleet;
-  state.machines = boot.machines;
-  state.transcript = boot.transcript;
-  state.tasks = boot.tasks;
-  state.questions = boot.questions ?? [];
-  state.orchestrator = boot.orchestrator;
-  state.voice = boot.voice;
-  state.vicarKey = boot.vicarKey;
+  for (const key of ['settings', 'fleet', 'machines', 'transcript', 'tasks', 'questions', 'orchestrator', 'voice', 'vicarKey']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
+}
+
+async function enterApp() {
+  applyBoot(await get('/api/bootstrap'));
 
   socket = new Socket({
     onMessage: handleMessage,
@@ -127,13 +132,7 @@ async function enterApp() {
 
 async function refresh() {
   try {
-    const boot = await get('/api/bootstrap');
-    set('fleet', boot.fleet);
-    set('tasks', boot.tasks);
-    set('questions', boot.questions ?? []);
-    set('orchestrator', boot.orchestrator);
-    state.transcript = boot.transcript;
-    emit('transcript', { op: 'reset' });
+    applyBoot(await get('/api/bootstrap'));
   } catch (err) {
     if (err.status === 401) location.reload();
   }
@@ -190,6 +189,7 @@ function handleMessage(msg) {
       set('questions', msg.questions);
       break;
     case 'settings':
+      if (msg.settings.language !== getLanguage()) return location.reload();
       set('settings', msg.settings);
       applyTheme(msg.settings.ui?.theme ?? 'vestry');
       break;
@@ -205,10 +205,10 @@ function handleMessage(msg) {
       break;
     case 'agent-status':
       if (msg.to === 'blocked' && !(state.view.kind === 'session' && state.view.id === msg.session.id)) {
-        toast(`${msg.session.name || agentName(msg.session.agent)} on ${msg.session.machine} needs your input.`, {
+        toast(tr('{who} on {machine} needs your input.', { who: msg.session.name || agentName(msg.session.agent), machine: msg.session.machine }), {
           level: 'warn',
-          kicker: 'Blocked',
-          action: { label: 'Open', run: () => navigate(`#/s/${encodeURIComponent(msg.session.id)}`) },
+          kicker: tr('Blocked'),
+          action: { label: tr('Open'), run: () => navigate(`#/s/${encodeURIComponent(msg.session.id)}`) },
           timeout: 12000,
         });
       }
@@ -216,8 +216,8 @@ function handleMessage(msg) {
     case 'learned':
       if (msg.actor !== 'user') {
         toast(msg.item.text ?? '', {
-          kicker: msg.item.status === 'proposed' ? 'Vicar suggests remembering' : msg.updated ? 'Vicar updated its memory' : 'Vicar learned',
-          action: { label: 'Review', run: () => navigate('#/memory') },
+          kicker: msg.item.status === 'proposed' ? tr('Vicar suggests remembering') : msg.updated ? tr('Vicar updated its memory') : tr('Vicar learned'),
+          action: { label: tr('Review'), run: () => navigate('#/memory') },
           timeout: 8000,
         });
       }
@@ -258,31 +258,31 @@ function buildShell() {
   const main = h('main.main');
   const filter = h('input.input', {
     type: 'search',
-    placeholder: 'Filter sessions',
-    'aria-label': 'Filter sessions',
+    placeholder: tr('Filter sessions'),
+    'aria-label': tr('Filter sessions'),
     oninput: debounce(() => renderSessions(), 120),
   });
   const sessions = h('div.sessions', { role: 'list' });
   const orchItem = h('button.nav-item.primary', { onclick: () => navigate('#/') });
   const sessionCount = h('span.badge');
-  const conn = h('span.dot', { title: 'Connection' });
+  const conn = h('span.dot', { title: tr('Connection') });
   const sidebar = h(
     'aside.sidebar',
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
     h('nav.nav', orchItem),
-    h('div.side-section', h('span', 'Sessions'), sessionCount),
+    h('div.side-section', h('span', tr('Sessions')), sessionCount),
     h('div.side-filter', filter),
     sessions,
     h(
       'div.side-foot',
-      h('button.btn.ghost.small', { onclick: () => navigate('#/memory') }, icon('brain'), 'Memory'),
-      h('button.btn.ghost.small', { onclick: () => openSettings() }, icon('settings'), 'Settings'),
+      h('button.btn.ghost.small', { onclick: () => navigate('#/memory') }, icon('brain'), tr('Memory')),
+      h('button.btn.ghost.small', { onclick: () => openSettings() }, icon('settings'), tr('Settings')),
       h('span.grow'),
       h(
         'button.icon-btn',
         {
-          title: 'Sign out',
-          'aria-label': 'Sign out',
+          title: tr('Sign out'),
+          'aria-label': tr('Sign out'),
           onclick: async () => {
             await post('/api/logout');
             location.reload();
@@ -305,7 +305,7 @@ function buildShell() {
   on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
   on('socket', (s) => {
     conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
-    conn.title = s === 'open' ? 'Connected' : 'Reconnecting…';
+    conn.title = s === 'open' ? tr('Connected') : tr('Reconnecting…');
   });
   renderSessions();
   renderOrchItem();
@@ -321,17 +321,17 @@ function renderOrchItem() {
   const own = o.brainSession ? findSession(o.brainSession) : null;
   const sub =
     own?.status === 'blocked'
-      ? 'Needs you in its terminal'
+      ? tr('Needs you in its terminal')
       : o.busy
-        ? 'Thinking…'
+        ? tr('Thinking…')
         : o.confirms?.length
-          ? 'Waiting for your answer'
-          : (brainLabel() ?? 'Talk or type to delegate');
+          ? tr('Waiting for your answer')
+          : (brainLabel() ?? tr('Talk or type to delegate'));
   clear(
     shell.orchItem,
     icon('conductor'),
     h('span.grow', h('div.title', 'Orchestrator'), h('div.sub', sub)),
-    blocked ? h('span.badge.bad.count', { title: `${blocked} blocked` }, String(blocked)) : null,
+    blocked ? h('span.badge.bad.count', { title: tr('{n} blocked', { n: blocked }) }, String(blocked)) : null,
   );
   shell.orchItem.classList.toggle('active', state.view.kind === 'orchestrator');
 }
@@ -354,7 +354,7 @@ function renderSessions() {
       for (const p of panes) {
         if (p.agent) total++;
         const active = state.view.kind === 'session' && state.view.id === p.id;
-        const where = p.cwd ? p.cwd.replace(/^\/(root|home\/[^/]+)/, '~') : '';
+        const where = tildify(p.cwd) ?? '';
         rows.push(
           h(
             'button.session-row' + (active ? '.active' : ''),
@@ -365,22 +365,22 @@ function renderSessions() {
             },
             h('span.glyph', glyph(p.agent)),
             h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', where || agentName(p.agent))),
-            h('span.row', { style: { gap: '6px' } }, p.status === 'blocked' ? h('span.status-text.blocked', STATUS_LABEL.blocked) : null, h(`span.dot.${p.status}`, { title: p.status })),
+            h('span.row', { style: { gap: '6px' } }, p.status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${p.status}`, { title: tr(p.status) })),
           ),
         );
       }
     }
-    const err = m.status !== 'online' ? (m.error ?? (m.status === 'connecting' ? 'Connecting…' : m.status)) : null;
+    const err = m.status !== 'online' ? (m.error ?? (m.status === 'connecting' ? tr('Connecting…') : tr(m.status))) : null;
     if (!rows.length && !err && q) continue;
     out.push(
       h(
         'div.machine-group',
         h('div.machine-label', h(`span.dot.${m.status}`), h('span', m.label), err ? h('span.err', { title: err }, err) : null),
-        rows.length ? rows : !err ? h('div.empty-side', 'No agents running here.') : null,
+        rows.length ? rows : !err ? h('div.empty-side', tr('No agents running here.')) : null,
       ),
     );
   }
-  if (!state.fleet.tree.length) out.push(h('div.empty-side', 'No machines yet. Add one in Settings.'));
+  if (!state.fleet.tree.length) out.push(h('div.empty-side', tr('No machines yet. Add one in Settings.')));
   clear(shell.sessions, out);
   shell.sessionCount.textContent = String(total);
 }
@@ -439,12 +439,13 @@ export async function saveSettings(patch) {
 async function start() {
   try {
     const st = await get('/api/status');
+    useLanguage(st.language);
     if (!st.setup) return showSetup();
     if (!st.authenticated) return showLogin();
     await enterApp();
   } catch (err) {
     if (err.status === 401) return showLogin();
-    clear(root, h('div.auth', h('div.auth-card', h('h1.wordmark', 'Vicar'), h('p', `Cannot reach the server: ${err.message}`), h('button.btn', { onclick: () => location.reload() }, 'Try again'))));
+    clear(root, h('div.auth', h('div.auth-card', h('h1.wordmark', 'Vicar'), h('p', tr('Cannot reach the server: {error}', { error: err.message })), h('button.btn', { onclick: () => location.reload() }, tr('Try again')))));
   }
 }
 

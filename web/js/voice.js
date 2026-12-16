@@ -4,6 +4,7 @@
 import { Mic, Speaker, BrowserRecognizer } from './audio.js';
 import { state, set } from './store.js';
 import { toast } from './toast.js';
+import { tr } from './i18n.js';
 
 const LANG_TAGS = { en: 'en-US', de: 'de-DE', fr: 'fr-FR', es: 'es-ES', it: 'it-IT', nl: 'nl-NL', pt: 'pt-PT', sv: 'sv-SE', tr: 'tr-TR', he: 'he-IL' };
 
@@ -12,17 +13,13 @@ export class Voice {
     this.socket = socket;
     this.phase = 'idle'; // idle | listening | finishing
     this.live = '';
-    this.level = 0;
     this.continuous = false;
     this.readyForAudio = false;
     this.backlog = [];
     this.recognizer = null;
     this.mic = new Mic({
       onChunk: (samples) => this.onChunk(samples),
-      onLevel: (level) => {
-        this.level = level;
-        set('voiceui', this.ui());
-      },
+      onLevel: (level) => set('voicelevel', level),
     });
     this.speaker = new Speaker({ onState: () => set('voiceui', this.ui()) });
     this.speaker.enabled = localStorage.getItem('vicar-speaker') !== 'off';
@@ -33,7 +30,6 @@ export class Voice {
     return {
       phase: this.phase,
       live: this.live,
-      level: this.level,
       speaking: this.speaker.speaking,
       speakerOn: this.speaker.enabled,
       continuous: this.continuous,
@@ -98,7 +94,7 @@ export class Voice {
         },
         onError: (code) => {
           if (code === 'no-speech' || code === 'aborted') return;
-          toast(`Speech recognition stopped: ${code}`, { level: 'warn' });
+          toast(tr('Speech recognition stopped: {code}', { code }), { level: 'warn' });
           this.cancel();
         },
       });
@@ -108,7 +104,7 @@ export class Voice {
         this.micFailed(err);
       }
     } else {
-      toast('Voice input needs the Kroko speech model (Settings → Voice → Download) or a browser with speech recognition, such as Chrome.', {
+      toast(tr('Voice input needs the Kroko speech model (Settings → Voice → Download) or a browser with speech recognition, such as Chrome.'), {
         level: 'warn',
         timeout: 10000,
       });
@@ -161,10 +157,10 @@ export class Voice {
     const insecure = !window.isSecureContext;
     const msg =
       err?.name === 'NotAllowedError'
-        ? 'Microphone access was denied. Allow it in the site settings of your browser.'
+        ? tr('Microphone access was denied. Allow it in the site settings of your browser.')
         : insecure
-          ? 'The microphone only works over https or on localhost.'
-          : `Could not open the microphone: ${err?.message ?? err}`;
+          ? tr('The microphone only works over https or on localhost.')
+          : tr('Could not open the microphone: {error}', { error: err?.message ?? err });
     toast(msg, { level: 'warn', timeout: 10000 });
     this.cancel();
   }
@@ -180,7 +176,7 @@ export class Voice {
       return;
     }
     this.update({ phase: 'idle', live: '' });
-    if (!text) toast("I didn't catch that.", { timeout: 2500 });
+    if (!text) toast(tr("I didn't catch that."), { timeout: 2500 });
   }
 
   onError(message) {

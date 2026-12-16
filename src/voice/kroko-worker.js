@@ -11,6 +11,8 @@
 //   parent → { type: 'finish', id }   flush and end; always answers with a final
 //   parent → { type: 'close', id }
 
+import { recognizerConfig } from './kroko-models.js';
+
 let recognizer = null;
 const streams = new Map(); // id -> { s, last }
 
@@ -21,15 +23,7 @@ async function load({ files, threads = 2, rule2 = 0.9 }) {
   try {
     const { default: sherpa } = await import('sherpa-onnx-node');
     recognizer = new sherpa.OnlineRecognizer({
-      featConfig: { sampleRate: 16000, featureDim: 80 },
-      modelConfig: {
-        transducer: { encoder: files.encoder, decoder: files.decoder, joiner: files.joiner },
-        tokens: files.tokens,
-        numThreads: threads,
-        provider: 'cpu',
-        debug: 0,
-      },
-      decodingMethod: 'greedy_search',
+      ...recognizerConfig(files, threads),
       enableEndpoint: true,
       rule1MinTrailingSilence: 2.4,
       rule2MinTrailingSilence: rule2,

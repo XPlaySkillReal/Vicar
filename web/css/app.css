@@ -95,12 +95,6 @@ input[type='range'] {
   filter: brightness(1.06);
 }
 
-.btn.danger {
-  border-color: var(--danger);
-  color: var(--danger);
-  background: transparent;
-}
-
 .btn.ghost {
   border-color: transparent;
   background: transparent;
@@ -193,10 +187,6 @@ textarea.input {
   display: flex;
   gap: 12px;
   align-items: center;
-}
-
-.row.wrap {
-  flex-wrap: wrap;
 }
 
 .grow {
@@ -1346,11 +1336,6 @@ textarea.input {
   font-weight: 400;
 }
 
-.choice.disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
 details.more .choice-list {
   margin-bottom: 12px;
 }
@@ -1366,8 +1351,7 @@ details.more .choice-list {
   margin-bottom: 16px;
 }
 
-.callout code,
-.mem-item code {
+.callout code {
   font-size: 12px;
   padding: 1px 5px;
   border-radius: 4px;

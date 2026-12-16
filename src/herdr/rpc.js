@@ -10,6 +10,8 @@
 // a herdr socket: a local unix socket, an SSH streamlocal channel, or a local
 // end of an OpenSSH tunnel.
 
+import { StringDecoder } from 'node:string_decoder';
+
 let seq = 0;
 
 export class HerdrError extends Error {
@@ -21,8 +23,10 @@ export class HerdrError extends Error {
 
 function lineReader(stream, onLine) {
   let buf = '';
+  // A character can be split across two chunks.
+  const decoder = new StringDecoder('utf8');
   stream.on('data', (chunk) => {
-    buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    buf += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim();

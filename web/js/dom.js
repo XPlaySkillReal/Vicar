@@ -1,5 +1,7 @@
 // Minimal DOM helpers. h('div.card#x', {onclick}, ...children)
 
+import { locale, tr } from './i18n.js';
+
 export function h(tag, props, ...children) {
   if (props == null || typeof props !== 'object' || props instanceof Node || Array.isArray(props)) {
     if (props !== undefined && props !== null) children.unshift(props);
@@ -59,24 +61,22 @@ const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   focus: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
-  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
-  wave: '<path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
 };
 
-export function icon(name, cls = '') {
+export function icon(name) {
   const span = document.createElement('span');
-  span.innerHTML = `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ''}</svg>`;
+  span.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ''}</svg>`;
   return span.firstChild;
 }
 
 export function timeAgo(ts) {
   const s = Math.round((Date.now() - ts) / 1000);
-  if (s < 45) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(ts).toLocaleDateString();
+  if (s < 45) return tr('just now');
+  if (s < 3600) return tr('{n} min ago', { n: Math.round(s / 60) });
+  if (s < 86400) return tr('{n} h ago', { n: Math.round(s / 3600) });
+  return new Date(ts).toLocaleDateString(locale());
 }
 
 export function debounce(fn, ms) {

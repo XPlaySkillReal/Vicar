@@ -46,6 +46,21 @@ export function modelFiles(lang) {
   };
 }
 
+/** sherpa-onnx settings for an unpacked model; the worker adds its endpoint rules. */
+export function recognizerConfig(files, threads) {
+  return {
+    featConfig: { sampleRate: 16000, featureDim: 80 },
+    modelConfig: {
+      transducer: { encoder: files.encoder, decoder: files.decoder, joiner: files.joiner },
+      tokens: files.tokens,
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+    },
+    decodingMethod: 'greedy_search',
+  };
+}
+
 export function isInstalled(lang) {
   return fs.existsSync(modelFiles(lang).info);
 }

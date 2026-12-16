@@ -11,16 +11,16 @@ import { runCli } from './cli.js';
 import { LocalHost, RemoteHost } from './hosts.js';
 import { ToolRunner, fleetContext } from './tools.js';
 import { userTurn } from './prompt.js';
+import { confirmationAnswer } from './confirm.js';
 import { LOCAL_ID } from '../herdr/fleet.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
 const log = logger('orchestrator');
 const TRANSCRIPT_MAX = 200;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
-const YES = /^(yes|yeah|yep|yup|sure|ok(ay)?|confirm(ed)?|do it|go ahead|approve(d)?|allow( it)?|ja|jawohl|mach( das)?|bestätigen?)\b/i;
-const NO = /^(no|nope|nah|cancel|stop|don'?t|deny|abort|reject|nein|abbrechen|lass( es)?)\b/i;
 
 export class Orchestrator extends EventEmitter {
   constructor({ settings, fleet, tasks, memory = null, questions = null }) {
@@ -61,7 +61,6 @@ export class Orchestrator extends EventEmitter {
     this.transcript = [];
     this.confirms = new Map();
     this.lastContext = null;
-    this.lastMemory = null;
   }
 
   async start() {
@@ -85,7 +84,7 @@ export class Orchestrator extends EventEmitter {
   hostFor(machine) {
     if (machine.id === LOCAL_ID) return this.localHost;
     if (machine.def.kind !== 'ssh') {
-      throw new Error(`The orchestrator can run on this computer or on a machine connected with Vicar's built-in SSH. ${machine.label} uses system ssh.`);
+      throw new Error(tr("The orchestrator can run on this computer or on a machine connected with Vicar's built-in SSH. {machine} uses system ssh.", { machine: machine.label }));
     }
     let h = this.remoteHosts.get(machine.id);
     if (!h || h.machine !== machine) {
@@ -126,10 +125,6 @@ export class Orchestrator extends EventEmitter {
     return this.brain.label();
   }
 
-  isBrainSession(sessionId) {
-    return sessionId === this.brain.sessionId();
-  }
-
   // --- input ----------------------------------------------------------------
 
   /** Something the user said or typed. */
@@ -138,10 +133,14 @@ export class Orchestrator extends EventEmitter {
     if (!t) return;
     // A pending confirmation takes a spoken yes/no first.
     const pending = [...this.confirms.values()].at(-1);
-    if (pending && (YES.test(t) || NO.test(t))) {
-      this.addEntry({ role: 'user', text: t, source });
-      this.resolveConfirm(pending.id, YES.test(t));
-      return;
+    const answer = pending && confirmationAnswer(t, this.settings.get().language);
+    if (answer) {
+      this.resolveConfirm(pending.id, answer === 'yes');
+      if (answer !== 'unclear') {
+        this.addEntry({ role: 'user', text: t, source });
+        return;
+      }
+      // "ok, but …": nothing runs, and the agent gets the whole sentence.
     }
     // The user comes first: stop a background job.
     if (this.current?.item.kind === 'maintenance') this.current.abort.abort();
@@ -178,8 +177,7 @@ export class Orchestrator extends EventEmitter {
     this.cancel();
     this.brain.reset().catch(() => {});
     this.lastContext = null;
-    this.lastMemory = null;
-    this.addEntry({ role: 'system', text: 'New conversation' });
+    this.addEntry({ role: 'system', text: tr('New conversation') });
     this.emitState();
   }
 
@@ -202,16 +200,11 @@ export class Orchestrator extends EventEmitter {
   // --- a single turn --------------------------------------------------------
 
   buildContent(item) {
-    if (this.brain.turnCount() === 0) {
-      this.lastContext = null;
-      this.lastMemory = null;
-    }
+    if (this.brain.turnCount() === 0) this.lastContext = null;
     const ctx = fleetContext(this.fleet, this.questions);
     const context = ctx === this.lastContext ? null : ctx;
     this.lastContext = ctx;
-    let memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
-    if (memoryBlock && memoryBlock === this.lastMemory) memoryBlock = null;
-    else if (memoryBlock) this.lastMemory = memoryBlock;
+    const memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
     let content = userTurn({ text: item.text, context, kind: item.kind });
     if (memoryBlock) content = `${memoryBlock}\n\n${content}`;
     return content;
@@ -275,7 +268,7 @@ export class Orchestrator extends EventEmitter {
     this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text });
     this.emit('speech.end', { id: entry.id, cancelled: entry.state === 'cancelled' });
     if (error && entry.state === 'error') {
-      this.emit('speech.say', { text: 'Something went wrong. ' + shortError(error.message) });
+      this.emit('speech.say', { text: `${tr('Something went wrong.')} ${shortError(error.message)}` });
     }
     this.memory?.observeTurn?.({
       kind: item.kind,
@@ -363,7 +356,7 @@ export class Orchestrator extends EventEmitter {
       const timer = setTimeout(() => this.resolveConfirm(id, false), CONFIRM_TIMEOUT_MS);
       this.confirms.set(id, { id, title, detail, resolve, timer });
       this.emit('confirm.request', { id, title, detail });
-      this.emit('speech.say', { text: `${title}? Say yes or no.` });
+      this.emit('speech.say', { text: tr('{title}? Say yes or no.', { title }) });
     });
   }
 
@@ -395,7 +388,6 @@ export class Orchestrator extends EventEmitter {
       busy: this.busy && this.current?.item.kind !== 'maintenance',
       queued: this.queue.filter((q) => q.kind !== 'maintenance').length,
       brain: this.brainLabel(),
-      brainAuto: this.settings.get().orchestrator.agent === 'auto',
       brainError: this.brain.state ? null : this.brainError,
       brainStarting: this.brainStarting,
       brainSession: this.brain.sessionId(),

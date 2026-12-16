@@ -37,6 +37,7 @@ export class Router {
 
 export async function readJsonBody(req, limit = 1e6) {
   let body = '';
+  req.setEncoding('utf8');
   for await (const chunk of req) {
     body += chunk;
     if (body.length > limit) {

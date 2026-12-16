@@ -62,6 +62,7 @@ export class ToolBridge {
     if (!auth.startsWith('Bearer ') || !this.tokens.has(auth.slice(7).trim())) return reply(401, 'vicar: not authorized (restart the orchestrator from Vicar).');
     if (req.method !== 'POST' || req.url !== '/cli') return reply(404, 'not found');
     let body = '';
+    req.setEncoding('utf8');
     for await (const chunk of req) {
       body += chunk;
       if (body.length > MAX_BODY) return reply(413, 'vicar: input too large');

@@ -1,9 +1,10 @@
 import { h, clear, icon } from '../dom.js';
 import { post } from '../api.js';
 import { ansiToHtml } from '../ansi.js';
-import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL } from '../store.js';
-import { toast } from '../toast.js';
+import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
+import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
+import { tr } from '../i18n.js';
 
 const KEYS = [
   ['Enter', 'enter'],
@@ -32,18 +33,18 @@ export class SessionView {
     this.modeSeg = h('div.segmented');
     const topbar = h(
       'header.topbar',
-      h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': 'Menu' }, icon('menu')),
+      h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       this.glyph,
       this.head,
       this.modeSeg,
-      h('button.btn.small.ghost', { title: 'Show this pane in herdr', onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', 'Focus in herdr')),
+      h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
     );
     this.pre = h('pre');
-    this.term = h('div.terminal', { tabindex: 0, 'aria-label': 'Terminal output' }, h('div.term-empty', 'Loading…'));
+    this.term = h('div.terminal', { tabindex: 0, 'aria-label': tr('Terminal output') }, h('div.term-empty', tr('Loading…')));
     this.box = h('textarea.input', {
       rows: 2,
       style: { minHeight: '44px', height: '44px' },
-      placeholder: 'Message this agent directly…',
+      placeholder: tr('Message this agent directly…'),
       onkeydown: (ev) => {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
           ev.preventDefault();
@@ -55,14 +56,14 @@ export class SessionView {
         this.box.style.height = Math.min(200, this.box.scrollHeight + 2) + 'px';
       },
     });
-    this.sendBtn = h('button.btn.primary', { onclick: () => this.send() }, icon('send'), 'Send');
+    this.sendBtn = h('button.btn.primary', { onclick: () => this.send() }, icon('send'), tr('Send'));
     const compose = h(
       'div.session-compose',
       h('div.row', { style: { alignItems: 'flex-end' } }, h('div.grow', this.box), this.sendBtn),
       h(
         'div.keys',
-        h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, 'Keys'),
-        KEYS.map(([label, key]) => h('button.btn', { title: `Send ${label}`, onclick: () => this.key(key) }, label)),
+        h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, tr('Keys')),
+        KEYS.map(([label, key]) => h('button.btn', { title: tr('Send {key}', { key: label }), onclick: () => this.key(key) }, label)),
       ),
     );
     this.askBox = h('div.session-ask');
@@ -78,13 +79,16 @@ export class SessionView {
     this.renderMode();
     this.renderAsk();
     this.watch();
+    // Nobody looks at a hidden tab: don't keep reading the pane for it.
+    this.onVisibility = () => (document.hidden ? this.ctx.socket.send({ type: 'unwatch' }) : this.watch());
+    document.addEventListener('visibilitychange', this.onVisibility);
   }
 
   /** The question this agent waits on, with its options as buttons. */
   renderAsk() {
     const q = (state.questions ?? []).find((x) => x.sessionId === this.id);
     // Its own screen is right above: no need to repeat an unreadable one.
-    clear(this.askBox, q && (q.options.length || q.title) ? questionCard({ ...q, screen: '' }, { showLabel: false }) : null);
+    clear(this.askBox, q ? questionCard({ ...q, screen: '' }, { showLabel: false }) : null);
   }
 
   mounted() {
@@ -93,6 +97,7 @@ export class SessionView {
 
   destroy() {
     this.unsubs.forEach((u) => u());
+    document.removeEventListener('visibilitychange', this.onVisibility);
     this.ctx.socket.send({ type: 'unwatch' });
   }
 
@@ -101,6 +106,7 @@ export class SessionView {
   }
 
   watch() {
+    if (document.hidden) return;
     this.ctx.socket.send({ type: 'watch', session: this.id, mode: this.mode });
   }
 
@@ -113,20 +119,20 @@ export class SessionView {
     };
     clear(
       this.modeSeg,
-      h('button', { class: this.mode === 'screen' ? 'on' : '', onclick: () => set('screen'), title: 'What the terminal shows now' }, 'Screen'),
-      h('button', { class: this.mode === 'history' ? 'on' : '', onclick: () => set('history'), title: 'Scrollback, unwrapped' }, 'History'),
+      h('button', { class: this.mode === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Screen')),
+      h('button', { class: this.mode === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Scrollback, unwrapped') }, tr('History')),
     );
   }
 
   renderHead() {
     const s = this.session;
     if (!s) {
-      clear(this.head, h('h1', 'Session not found'), h('div.sub', 'It may have been closed. Pick another one on the left.'));
+      clear(this.head, h('h1', tr('Session not found')), h('div.sub', tr('It may have been closed. Pick another one on the left.')));
       this.glyph.textContent = '?';
       return;
     }
     this.glyph.textContent = glyph(s.agent);
-    const where = [s.machine.label, s.workspace.label, s.cwd?.replace(/^\/(root|home\/[^/]+)/, '~')].filter(Boolean).join(' · ');
+    const where = [s.machine.label, s.workspace.label, tildify(s.cwd)].filter(Boolean).join(' · ');
     clear(
       this.head,
       h(
@@ -135,11 +141,11 @@ export class SessionView {
         h('h1', sessionTitle(s)),
         s.name && s.agent ? h('span.badge', agentName(s.agent)) : null,
         h(`span.dot.${s.status}`),
-        STATUS_LABEL[s.status] ? h(`span.status-text.${s.status}`, STATUS_LABEL[s.status]) : null,
+        STATUS_LABEL[s.status] ? h(`span.status-text.${s.status}`, tr(STATUS_LABEL[s.status])) : null,
       ),
       h('div.sub', where),
     );
-    this.box.placeholder = s.agent ? `Message ${sessionTitle(s)} directly…` : 'Type a command for this shell…';
+    this.box.placeholder = s.agent ? tr('Message {name} directly…', { name: sessionTitle(s) }) : tr('Type a command for this shell…');
     this.el.classList.toggle('offline', s.machine.status !== 'online');
   }
 
@@ -168,8 +174,8 @@ export class SessionView {
       this.box.value = '';
       this.box.style.height = '44px';
     } catch (err) {
-      if (err.code === 'agent_blocked') toast('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).', { level: 'warn' });
-      else toast(err.message, { level: 'warn' });
+      if (err.code === 'agent_blocked') toast(tr('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).'), { level: 'warn' });
+      else toastError(err);
     } finally {
       this.sendBtn.disabled = false;
       this.box.focus();
@@ -180,16 +186,16 @@ export class SessionView {
     try {
       await post(`/api/sessions/${encodeURIComponent(this.id)}/keys`, { keys: [k] });
     } catch (err) {
-      toast(err.message, { level: 'warn' });
+      toastError(err);
     }
   }
 
   async focus() {
     try {
       await post(`/api/sessions/${encodeURIComponent(this.id)}/focus`);
-      toast('Focused in herdr.', { timeout: 2000 });
+      toast(tr('Focused in herdr.'), { timeout: 2000 });
     } catch (err) {
-      toast(err.message, { level: 'warn' });
+      toastError(err);
     }
   }
 }

@@ -22,3 +22,7 @@ export function toast(text, { level = 'info', kicker = null, action = null, time
   if (timeout) setTimeout(close, timeout);
   return close;
 }
+
+export function toastError(err) {
+  toast(err.message, { level: 'warn' });
+}

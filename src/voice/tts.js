@@ -92,9 +92,13 @@ export class TtsService {
     return this.loading;
   }
 
-  /** Synthesize one sentence. Calls are serialized; returns { pcm: Int16Array, sampleRate }. */
-  synth(text) {
+  /**
+   * Synthesize one sentence. Calls are serialized; returns { pcm: Int16Array,
+   * sampleRate }, or null when `stale()` says it is no longer wanted by its turn.
+   */
+  synth(text, { stale } = {}) {
     const job = this.chain.then(async () => {
+      if (stale?.()) return null;
       const tts = await this.load();
       const { voice, speed } = this.config;
       const audio = await tts.generate(text, { voice: voice || 'af_heart', speed: Number(speed) || 1 });

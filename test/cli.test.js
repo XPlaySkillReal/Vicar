@@ -16,7 +16,7 @@ const { parseCli, runCli } = await import('../src/orchestrator/cli.js');
 const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { LocalHost } = await import('../src/orchestrator/hosts.js');
 const { instructions } = await import('../src/orchestrator/prompt.js');
-const { harnessArgs, harnessFiles, splitArgs, AGENT_KINDS, allKinds } = await import('../src/orchestrator/harnesses.js');
+const { harnessArgs, harnessFiles, splitArgs, AGENT_KINDS } = await import('../src/orchestrator/harnesses.js');
 
 test('parsing: positionals, flags, free text and stdin', () => {
   assert.deepEqual(parseCli(['sessions', '--machine', 'box', '--all']).args, { machine: 'box', include_shells: true });
@@ -91,7 +91,7 @@ test('harness start options', () => {
   }
   assert.deepEqual(harnessFiles('pi', '/b/vicar'), {});
   // Gemini CLI is not offered.
-  assert.ok(!AGENT_KINDS.includes('gemini') && !allKinds().includes('gemini'));
+  assert.ok(!AGENT_KINDS.includes('gemini'));
   assert.ok(['agy', 'copilot', 'cursor', 'qwen', 'kiro', 'letta', 'qodercli', 'devin', 'hermes', 'omp'].every((k) => AGENT_KINDS.includes(k)));
 });
 

@@ -15,7 +15,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { ROOT_DIR } from '../config.js';
+import { ROOT_DIR, ensureDir, writeFileAtomic } from '../config.js';
+import { shQuote, shWrap } from '../shell.js';
 import { logger } from '../log.js';
 
 const log = logger('hosts');
@@ -26,10 +27,6 @@ export const CLI_SCRIPT = path.join(ROOT_DIR, 'bin', 'vicar-cli.js');
 // with a minimal PATH, so look there too.
 const HOME_BINS = ['.local/bin', '.opencode/bin', '.npm-global/bin', '.bun/bin', '.volta/bin', '.cargo/bin', 'bin'];
 const SYSTEM_BINS = ['/usr/local/bin', '/opt/homebrew/bin'];
-
-export function shQuote(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
-}
 
 /** Files every orchestrator folder gets, whatever the agent reads at start. */
 function instructionFiles(instructions) {
@@ -46,8 +43,6 @@ function instructionFiles(instructions) {
 export class LocalHost {
   constructor() {
     this.id = 'local';
-    this.remote = false;
-    this.label = os.hostname();
   }
 
   env() {
@@ -101,23 +96,21 @@ export class LocalHost {
    */
   async install({ bridge, token, instructions, files = () => ({}) }) {
     const dir = await this.workDir();
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    ensureDir(dir);
     const port = await bridge.httpPort();
     const conf = path.join(dir, '.vicar-cli.json');
-    fs.writeFileSync(conf, JSON.stringify({ url: `http://127.0.0.1:${port}/cli`, token }), { mode: 0o600 });
-    fs.chmodSync(conf, 0o600);
+    writeFileAtomic(conf, JSON.stringify({ url: `http://127.0.0.1:${port}/cli`, token }));
     let cli;
     if (IS_WINDOWS) {
       cli = path.join(dir, 'vicar.cmd');
       fs.writeFileSync(cli, `@"${process.execPath}" "${CLI_SCRIPT}" "${conf}" %*\r\n`);
     } else {
       cli = path.join(dir, 'vicar');
-      fs.writeFileSync(cli, `#!/bin/sh\n# Vicar's command for the orchestrator agent (written by Vicar).\nexec ${shQuote(process.execPath)} ${shQuote(CLI_SCRIPT)} ${shQuote(conf)} "$@"\n`, { mode: 0o700 });
-      fs.chmodSync(cli, 0o700);
+      writeFileAtomic(cli, `#!/bin/sh\n# Vicar's command for the orchestrator agent (written by Vicar).\nexec ${shQuote(process.execPath)} ${shQuote(CLI_SCRIPT)} ${shQuote(conf)} "$@"\n`, 0o700);
     }
     for (const [name, content] of Object.entries({ ...instructionFiles(instructions(cli)), ...files(cli) })) {
       const file = path.join(dir, name);
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      ensureDir(path.dirname(file));
       fs.writeFileSync(file, content);
     }
     return { dir, cli };
@@ -134,7 +127,6 @@ export class RemoteHost {
     this.machine = machine;
     this.bridge = bridge;
     this.id = machine.id;
-    this.remote = true;
     this.forward = null; // { client, port, listener }
     this.homeDir = null;
   }
@@ -164,7 +156,7 @@ export class RemoteHost {
       return Promise.resolve({ code: 127, stdout: '', stderr: err.message });
     }
     const extra = HOME_BINS.map((d) => `$HOME/${d}`).concat(SYSTEM_BINS).join(':');
-    const line = `sh -c ${shQuote(`export PATH="${extra}:$PATH"; ${script}`)}`;
+    const line = shWrap(`export PATH="${extra}:$PATH"; ${script}`);
     return new Promise((resolve) => {
       client.exec(line, (err, ch) => {
         if (err) return resolve({ code: 127, stdout: '', stderr: err.message });
@@ -182,6 +174,8 @@ export class RemoteHost {
           ch.close();
           end(124);
         }, timeoutMs);
+        ch.setEncoding('utf8');
+        ch.stderr.setEncoding('utf8');
         ch.on('data', (d) => (stdout += d));
         ch.stderr.on('data', (d) => (stderr += d));
         ch.on('exit', (code) => (exit = code));
@@ -330,6 +324,8 @@ function collect(child, timeoutMs) {
       child.kill();
       end(124);
     }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
     child.on('error', (err) => {

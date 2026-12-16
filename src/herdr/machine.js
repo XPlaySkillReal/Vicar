@@ -4,8 +4,9 @@
 
 import { EventEmitter } from 'node:events';
 import { herdrRequest, herdrSubscribe } from './rpc.js';
-import { LocalTransport, OpenSshTransport, SshTransport } from './transports.js';
+import { createTransport } from './transports.js';
 import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
 const STRUCTURE_EVENTS = [
   'workspace.created', 'workspace.updated', 'workspace.renamed', 'workspace.closed', 'workspace.moved',
@@ -36,16 +37,14 @@ export class Machine extends EventEmitter {
     this.transport = null;
     this.subs = [];
     this.statusPaneKey = '';
+    this.statusGen = 0;
     this.refreshTimer = null;
     this.pollTimer = null;
     this.wake = null;
   }
 
   makeTransport() {
-    if (this.kind === 'local') return new LocalTransport(this.def);
-    if (this.kind === 'ssh') return new SshTransport(this.def, { resolveKey: this.resolveKey });
-    if (this.kind === 'openssh') return new OpenSshTransport(this.def, this.id);
-    throw new Error(`Unknown machine kind ${this.kind}`);
+    return createTransport(this.def, { resolveKey: this.resolveKey });
   }
 
   setStatus(status, error = null, code = null) {
@@ -81,6 +80,7 @@ export class Machine extends EventEmitter {
     this.statusSub?.close();
     this.statusSub = null;
     this.statusPaneKey = '';
+    this.statusGen += 1;
     clearInterval(this.pollTimer);
     clearTimeout(this.refreshTimer);
     this.transport?.close();
@@ -126,7 +126,7 @@ export class Machine extends EventEmitter {
       }
       this.teardown();
       if (this.stopped) break;
-      if (this.status === 'online') this.setStatus('offline', 'Connection lost, reconnecting');
+      if (this.status === 'online') this.setStatus('offline', tr('Connection lost, reconnecting'));
       await new Promise((resolve) => {
         this.wake = resolve;
         setTimeout(resolve, backoff);
@@ -176,15 +176,18 @@ export class Machine extends EventEmitter {
     this.statusSub?.close();
     this.statusSub = null;
     this.statusPaneKey = key;
+    const gen = ++this.statusGen;
     if (!panes.length) return;
     try {
-      this.statusSub = await herdrSubscribe(
+      const sub = await herdrSubscribe(
         () => this.transport.open(),
         panes.map((pane_id) => ({ type: 'pane.agent_status_changed', pane_id })),
         (event, data) => this.onStatusEvent(data),
       );
+      if (gen === this.statusGen) this.statusSub = sub;
+      else sub.close();
     } catch (err) {
-      this.statusPaneKey = '';
+      if (gen === this.statusGen) this.statusPaneKey = '';
       this.log.debug('status subscription failed', err.message);
     }
   }

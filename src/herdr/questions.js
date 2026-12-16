@@ -4,11 +4,13 @@
 // option the way a person would: arrow keys to it, check, Enter.
 
 import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { agentStatus } from './pane.js';
 import { parseQuestion, sameChoice } from './question.js';
 import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
 const log = logger('questions');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Questions extends EventEmitter {
   constructor({ fleet }) {
@@ -31,7 +33,7 @@ export class Questions extends EventEmitter {
     const q = this.open.get(sessionId);
     if (q?.orchestrator) {
       const machine = this.fleet.machines.get(q.machineId);
-      if (!machine) throw new Error('The orchestrator is not connected');
+      if (!machine) throw new Error(tr('The orchestrator is not connected'));
       return { machine, paneId: q.paneId };
     }
     const { machine, session } = this.fleet.resolve(sessionId);
@@ -68,7 +70,7 @@ export class Questions extends EventEmitter {
       machine: where.machineLabel ?? machine.label,
       agent: where.agent ?? null,
       orchestrator: where.orchestrator || undefined,
-      title: parsed?.title || 'It is waiting for your answer.',
+      title: parsed?.title || tr('It is waiting for your answer.'),
       detail: parsed?.detail ?? '',
       options: parsed?.options ?? [],
       selected: parsed?.selected ?? null,
@@ -80,7 +82,7 @@ export class Questions extends EventEmitter {
     const changed = !prev || prev.title !== q.title || !sameChoice(prev, q) || prev.screen !== q.screen;
     this.open.set(sessionId, q);
     if (changed) this.emit('change');
-    return { question: q, changed, isNew: !prev };
+    return { question: q, changed };
   }
 
   /** Read an open question again (the screen may have changed). */
@@ -89,7 +91,7 @@ export class Questions extends EventEmitter {
     if (!q) return null;
     const machine = this.fleet.machines.get(q.machineId);
     if (!machine) return q;
-    const { question } = await this.capture({ machine, paneId: q.paneId, sessionId, label: q.label, machineLabel: q.machine, agent: q.agent, orchestrator: q.orchestrator });
+    const { question } = await this.capture(whereOf(q, machine, q.paneId));
     return question;
   }
 
@@ -98,11 +100,12 @@ export class Questions extends EventEmitter {
   }
 
   /**
-   * Choose option `index` (0-based). `expect` (option labels the user saw)
-   * guards against a dialog that changed in the meantime.
+   * Choose option `index` (0-based). `expect` (the option labels the user saw,
+   * by default those of the open question) guards against a dialog that changed
+   * in the meantime.
    */
   async answer(sessionId, index, { expect } = {}) {
-    if (this.busy.has(sessionId)) throw new Error('An answer for that session is already on its way.');
+    if (this.busy.has(sessionId)) throw new Error(tr('An answer for that session is already on its way.'));
     const run = this.doAnswer(sessionId, index, { expect }).finally(() => this.busy.delete(sessionId));
     this.busy.set(sessionId, run);
     return run;
@@ -115,14 +118,18 @@ export class Questions extends EventEmitter {
       return parseQuestion(s.text, s.ansi);
     };
     const q = await read();
-    if (!q?.options?.length) throw new Error('There is no choice to make on its screen right now. Answer it in its terminal.');
-    if (expect && !sameChoice(q, { options: expect.map((label) => ({ label })) })) {
-      throw new Error('The question has changed in the meantime. Look at it again.');
+    if (!q?.options?.length) throw new Error(tr('There is no choice to make on its screen right now. Answer it in its terminal.'));
+    const stored = this.open.get(sessionId);
+    const seen = expect ?? (stored?.options.length ? stored.options.map((o) => o.label) : null);
+    if (seen && !sameChoice(q, { options: seen.map((label) => ({ label })) })) {
+      // Show what it asks now, so the next answer is about that.
+      if (stored) await this.capture(whereOf(stored, machine, paneId));
+      throw new Error(tr('The question has changed in the meantime. Look at it again.'));
     }
     if (!Number.isInteger(index) || index < 0 || index >= q.options.length) {
-      throw new Error(`Pick an option from 1 to ${q.options.length}.`);
+      throw new Error(tr('Pick an option from 1 to {n}.', { n: q.options.length }));
     }
-    if (q.selected === null) throw new Error('Vicar cannot tell which option is highlighted. Answer it in its terminal.');
+    if (q.selected === null) throw new Error(tr('Vicar cannot tell which option is highlighted. Answer it in its terminal.'));
     const delta = index - q.selected;
     if (delta !== 0) {
       const key = delta > 0 ? q.keys.next : q.keys.prev;
@@ -134,22 +141,24 @@ export class Questions extends EventEmitter {
         const now = await read();
         ok = Boolean(now && sameChoice(now, q) && now.selected === index);
       }
-      if (!ok) throw new Error('The highlight did not move to that option, so nothing was confirmed. Answer it in its terminal.');
+      if (!ok) throw new Error(tr('The highlight did not move to that option, so nothing was confirmed. Answer it in its terminal.'));
     }
     await machine.call('agent.send_keys', { target: paneId, keys: ['enter'] });
     log.info(`answered ${sessionId}: ${q.options[index].label}`);
     await sleep(700);
-    const status = await machine
-      .call('agent.get', { target: paneId })
-      .then((r) => r.agent?.agent_status ?? 'unknown')
-      .catch(() => 'unknown');
+    const status = (await agentStatus(machine, paneId)) ?? 'unknown';
     const current = this.open.get(sessionId);
     if (status === 'blocked' && current) {
       // A follow-up dialog (or the same one, if the agent ignored the key).
-      await this.capture({ machine, paneId, sessionId, label: current.label, machineLabel: current.machine, agent: current.agent, orchestrator: current.orchestrator });
+      await this.capture(whereOf(current, machine, paneId));
     } else if (status !== 'blocked') this.clear(sessionId);
     return { answered: q.options[index].label, status, question: q };
   }
+}
+
+/** The `capture` argument for a question that is already open. */
+function whereOf(q, machine, paneId) {
+  return { machine, paneId, sessionId: q.sessionId, label: q.label, machineLabel: q.machine, agent: q.agent, orchestrator: q.orchestrator };
 }
 
 function tail(text, n) {

@@ -107,6 +107,13 @@ export class Fleet extends EventEmitter {
     return this.machines.get(ref) ?? this.list().find((m) => m.label.toLowerCase() === r) ?? null;
   }
 
+  /** Split "<machineId>/<paneId>"; `machine` is null unless it is connected. */
+  locate(sessionId) {
+    const slash = sessionId.indexOf('/');
+    const machine = this.get(sessionId.slice(0, slash));
+    return { machine: machine?.status === 'online' ? machine : null, paneId: sessionId.slice(slash + 1) };
+  }
+
   describeAgent(machine, a) {
     const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === a.workspace_id);
     const tab = machine.snapshot.tabs.find((t) => t.tab_id === a.tab_id);
@@ -175,9 +182,9 @@ export class Fleet extends EventEmitter {
    * Resolve a session reference: "<machineId>/<paneId>", "<machine label>/<name|paneId>",
    * a unique agent name, or a unique pane id.
    */
-  resolve(ref, { includeHidden = false } = {}) {
+  resolve(ref) {
     if (!ref || typeof ref !== 'string') throw new Error('A session reference is required');
-    const all = this.sessions({ includeHidden });
+    const all = this.sessions();
     const exact = all.find((s) => s.id === ref);
     if (exact) return this.bind(exact);
     const slash = ref.indexOf('/');
@@ -204,8 +211,7 @@ export class Fleet extends EventEmitter {
     return { session, machine };
   }
 
-  summary() {
-    const sessions = this.sessions();
+  summary(sessions = this.sessions()) {
     const count = (st) => sessions.filter((s) => s.status === st).length;
     return {
       machines: this.list().length,

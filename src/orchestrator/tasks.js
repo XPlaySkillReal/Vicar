@@ -68,8 +68,4 @@ export class Tasks {
   recent(limit = 30) {
     return this.items.filter((t) => t.state !== 'dismissed').slice(-limit).reverse();
   }
-
-  open() {
-    return this.items.filter((t) => ['sent', 'working', 'blocked'].includes(t.state));
-  }
 }

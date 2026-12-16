@@ -83,7 +83,7 @@ export function parseCli(argv, stdin) {
       const key = eq > 0 ? a.slice(2, eq) : a.slice(2);
       const target = flags[key];
       if (!target) {
-        if (spec.rest && !spec.rest.endsWith(':list')) {
+        if (spec.rest) {
           positional.push(a); // part of free text, e.g. "fix the --verbose flag"
           continue;
         }
@@ -110,9 +110,7 @@ export function parseCli(argv, stdin) {
     args[param] = type === 'int' ? Number(value) : value;
   }
   if (spec.rest && positional.length) {
-    const [param, type] = spec.rest.split(':');
-    if (type === 'list') args[param] = positional.flatMap((p) => (p === '-' ? (stdin ?? '').split(/\s+/).filter(Boolean) : [p]));
-    else args[param] = positional.length === 1 && positional[0] === '-' ? stdin ?? '' : positional.join(' ');
+    args[spec.rest] = positional.length === 1 && positional[0] === '-' ? stdin ?? '' : positional.join(' ');
   } else if (positional.length) {
     throw new Error(`Too many arguments for "${name}". Usage: vicar ${spec.usage}`);
   }
@@ -122,7 +120,7 @@ export function parseCli(argv, stdin) {
   if (name === 'remember' && !['preference', 'rule', 'note', 'playbook'].includes(args.kind)) {
     throw new Error(`remember needs the kind first: preference, rule, note or playbook. Usage: vicar ${spec.usage}`);
   }
-  return { command: name, tool: spec.tool, special: spec.special, args, usage: spec.usage };
+  return { command: name, tool: spec.tool, special: spec.special, args };
 }
 
 function convert(value, type, key) {

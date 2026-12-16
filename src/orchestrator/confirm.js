@@ -1,0 +1,38 @@
+// Is what the user said a yes or a no to "… Say yes or no"?
+//
+// Approving needs the whole sentence to be agreement: "ok, wait, don't" must
+// not run anything. Declining is harmless, so a no is taken from the start of
+// the sentence, in either language.
+
+const YES = {
+  en: ['yes', 'yeah', 'yep', 'yup', 'sure', 'ok', 'okay', 'confirm', 'confirmed', 'do it', 'go ahead', 'go for it', 'approve', 'approved', 'allow', 'allow it'],
+  de: ['ja', 'jawohl', 'jap', 'jo', 'ok', 'okay', 'mach', 'mach das', 'mach es', 'mach schon', 'tu es', 'tu das', 'los', 'leg los', 'bestätige', 'bestätigen', 'bestätigt', 'einverstanden', 'in ordnung', 'erlaubt', 'erlaube es'],
+};
+// Words that may come with a yes without changing what it means.
+const FILLER = {
+  en: ['please', 'thanks', 'thank you', 'now', 'then'],
+  de: ['bitte', 'danke', 'gern', 'gerne', 'klar', 'genau', 'mal', 'doch', 'dann', 'jetzt'],
+};
+const NO = [
+  'no', 'nope', 'nah', 'cancel', 'stop', 'wait', 'hold on', "don't", 'dont', 'do not', 'deny', 'abort', 'reject',
+  'nein', 'nee', 'nö', 'abbrechen', 'abbruch', 'stopp', 'halt', 'warte', 'moment', 'lass', 'lass es', 'lieber nicht', 'nicht',
+];
+
+const any = (words) => `(?:${words.join('|')})(?= |$)`;
+
+/**
+ * 'yes' | 'no' | 'unclear' (starts like a yes, but says more) | null (something else).
+ */
+export function confirmationAnswer(text, language = 'en') {
+  const said = String(text ?? '')
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/[^\p{L}\p{N}']+/gu, ' ')
+    .trim();
+  const yes = YES[language] ?? YES.en;
+  const filler = FILLER[language] ?? FILLER.en;
+  if (new RegExp(`^${any(NO)}`).test(said)) return 'no';
+  const onlyAgreement = new RegExp(`^(?:${any([...yes, ...filler])} ?)+$`).test(said);
+  if (onlyAgreement && new RegExp(`(?:^| )${any(yes)}`).test(said)) return 'yes';
+  return new RegExp(`^${any(yes)}`).test(said) ? 'unclear' : null;
+}

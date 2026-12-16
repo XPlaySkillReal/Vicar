@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import { paths, readJson, writeFileAtomic } from './config.js';
 import { KDF_DEFAULTS, deriveKeys, newSalt, randomToken, verifierFor, verifierMatches } from './crypto.js';
+import { tr } from '../web/js/i18n.js';
 
 const SESSION_IDLE_MS = 7 * 24 * 3600 * 1000;
 const SESSION_MAX_MS = 30 * 24 * 3600 * 1000;
@@ -26,7 +27,7 @@ export class Auth {
   }
 
   async setup(password) {
-    if (this.isSetUp()) throw httpError(409, 'Vicar is already set up.');
+    if (this.isSetUp()) throw httpError(409, tr('Vicar is already set up.'));
     validatePassword(password);
     const kdf = { ...this.kdf, salt: newSalt() };
     const { vaultKey, authKey } = await deriveKeys(password, kdf);
@@ -41,11 +42,11 @@ export class Auth {
   async login(password, ip) {
     this.checkRateLimit(ip);
     const stored = readJson(this.file, null);
-    if (!stored) throw httpError(409, 'Vicar is not set up yet.');
+    if (!stored) throw httpError(409, tr('Vicar is not set up yet.'));
     const { vaultKey, authKey } = await deriveKeys(String(password ?? ''), stored.kdf);
     if (!verifierMatches(authKey, stored.verifier)) {
       this.recordFailure(ip);
-      throw httpError(401, 'Wrong password.');
+      throw httpError(401, tr('Wrong password.'));
     }
     this.failures.delete(ip);
     if (!this.vault.unlocked) this.vault.unlock(vaultKey);
@@ -55,7 +56,7 @@ export class Auth {
   async changePassword(current, next) {
     const stored = readJson(this.file, null);
     const { authKey } = await deriveKeys(String(current ?? ''), stored.kdf);
-    if (!verifierMatches(authKey, stored.verifier)) throw httpError(401, 'Current password is wrong.');
+    if (!verifierMatches(authKey, stored.verifier)) throw httpError(401, tr('Current password is wrong.'));
     validatePassword(next);
     const kdf = { ...this.kdf, salt: newSalt() };
     const keys = await deriveKeys(next, kdf);
@@ -94,7 +95,7 @@ export class Auth {
     const f = this.failures.get(ip);
     if (f && f.until > Date.now()) {
       const secs = Math.ceil((f.until - Date.now()) / 1000);
-      throw httpError(429, `Too many attempts. Try again in ${secs}s.`);
+      throw httpError(429, tr('Too many attempts. Try again in {secs}s.', { secs }));
     }
   }
 
@@ -108,7 +109,7 @@ export class Auth {
 
 function validatePassword(pw) {
   if (typeof pw !== 'string' || pw.length < MIN_PASSWORD_LENGTH) {
-    throw httpError(400, `Use at least ${MIN_PASSWORD_LENGTH} characters.`);
+    throw httpError(400, tr('Use at least {n} characters.', { n: MIN_PASSWORD_LENGTH }));
   }
 }
 

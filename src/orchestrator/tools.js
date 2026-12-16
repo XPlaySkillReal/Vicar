@@ -2,222 +2,39 @@
 // herdr fleet. The orchestrator agent reaches them through its `vicar`
 // command (cli.js maps each command onto one of these tools).
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { HerdrError } from '../herdr/rpc.js';
+import { openPane, readPane } from '../herdr/pane.js';
 import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, harnessLabel } from './harnesses.js';
 import { NotInstalledError, promptAgent, startInPane, waitForAgent } from './launch.js';
-
-export { AGENT_KINDS };
+import { tr } from '../../web/js/i18n.js';
 
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
 
-/** Tool metadata. `risk: 'confirm'` tools ask the user before they run. */
-export const TOOL_DEFS = [
-  {
-    name: 'list_sessions',
-    description:
-      'List coding-agent sessions across all connected machines with their status (idle, working, blocked = waiting for approval/answer, done = finished and unseen, unknown). The current list is also included with every user message, so only call this to refresh.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        machine: { type: 'string', description: 'Only this machine (id or label).' },
-        include_shells: { type: 'boolean', description: 'Also list plain shell panes without an agent.' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'list_machines',
-    description: 'List machines (herdr servers) Vicar is connected to, with their connection status.',
-    input_schema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'read_session',
-    description:
-      'Read the recent terminal output of a session to see what the agent did, what it is asking, or its final answer. Use before summarizing results to the user.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        session: { type: 'string', description: 'Session id like "local/w1:p2", or a unique agent name.' },
-        lines: { type: 'integer', minimum: 10, maximum: 400, description: 'How many recent lines (default 80).' },
-      },
-      required: ['session'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'send_prompt',
-    description:
-      'Give an agent a task or follow-up instruction (typed into its prompt and submitted). Fails if the agent is blocked on an approval dialog; use answer_session for that. Returns immediately; the agent works in the background and Vicar reports when it finishes.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        session: { type: 'string' },
-        text: { type: 'string', description: 'The full instruction for the agent. Be specific and self-contained.' },
-      },
-      required: ['session', 'text'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'start_agent',
-    description:
-      'Start a new coding agent on a machine in a fresh herdr workspace (default), a new tab of an existing workspace, or a split next to an existing session. Optionally give it a first task right away.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        machine: { type: 'string', description: 'Machine id or label. Optional if only one machine is online.' },
-        kind: { type: 'string', enum: AGENT_KINDS, description: 'Which agent CLI to start.' },
-        cwd: { type: 'string', description: 'Working directory on that machine (absolute or starting with ~).' },
-        name: { type: 'string', description: 'Short unique name for the session, lowercase, e.g. "api" or "docs".' },
-        prompt: { type: 'string', description: 'Optional first task for the agent.' },
-        placement: { type: 'string', enum: ['new_workspace', 'new_tab', 'split'], description: 'Default new_workspace.' },
-        target: {
-          type: 'string',
-          description: 'For new_tab: workspace label or id. For split: the session to split next to.',
-        },
-        args: { type: 'array', items: { type: 'string' }, description: 'Extra command-line arguments for the agent CLI.' },
-      },
-      required: ['kind', 'cwd'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'wait_for_session',
-    description:
-      'Wait until a session stops working (idle, done or blocked), up to timeout_seconds. Only use when the user wants to wait for a result now; otherwise let the agent work in the background.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        session: { type: 'string' },
-        timeout_seconds: { type: 'integer', minimum: 5, maximum: 300 },
-      },
-      required: ['session'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'answer_session',
+// What a tool needs before it runs: `required` arguments, and `risk: 'confirm'`
+// for those that ask the user first. Tools without an entry need neither.
+const RULES = {
+  read_session: { required: ['session'] },
+  send_prompt: { required: ['session', 'text'] },
+  start_agent: { required: ['kind', 'cwd'] },
+  wait_for_session: { required: ['session'] },
+  answer_session: {
+    required: ['session'],
     risk: 'confirm',
     // Picking an option the user just named needs no second confirmation;
     // raw keys, and answers in turns the user did not start, still do.
     userTurnOk: (input) => input.option !== undefined,
-    description:
-      'Answer a blocked agent\'s question or approval dialog. Prefer `option` (the number from the question\'s option list): Vicar moves to it, checks the highlight and presses Enter. Use `keys` (for example ["esc"], ["y"]) only for dialogs Vicar cannot read as a list. Only do this when the user explicitly decided.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        session: { type: 'string' },
-        option: { type: 'integer', minimum: 1, description: 'Number of the option to choose (1 = first).' },
-        keys: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 12 },
-        summary: { type: 'string', description: 'Plain-language description of what this answer does, shown to the user.' },
-      },
-      required: ['session'],
-      additionalProperties: false,
-    },
   },
-  {
-    name: 'interrupt_session',
-    risk: 'confirm',
-    description: 'Interrupt an agent that is working (sends Escape, which stops the current turn in most agent CLIs).',
-    input_schema: {
-      type: 'object',
-      properties: { session: { type: 'string' } },
-      required: ['session'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'close_session',
-    risk: 'confirm',
-    description: 'Close a session pane and end the process running in it. Destructive.',
-    input_schema: {
-      type: 'object',
-      properties: { session: { type: 'string' } },
-      required: ['session'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'focus_session',
-    description: "Bring a session to the front in the user's herdr terminal UI.",
-    input_schema: {
-      type: 'object',
-      properties: { session: { type: 'string' } },
-      required: ['session'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'rename_session',
-    description: 'Give an agent session a short memorable name (lowercase letters, digits, - or _).',
-    input_schema: {
-      type: 'object',
-      properties: { session: { type: 'string' }, name: { type: 'string' } },
-      required: ['session', 'name'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'run_command',
-    risk: 'confirm',
-    description: 'Run a shell command in a new pane on a machine (for builds, tests, servers). Not for talking to agents.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        machine: { type: 'string' },
-        cwd: { type: 'string' },
-        command: { type: 'string' },
-      },
-      required: ['cwd', 'command'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'remember',
-    description:
-      'Save something to your long-term memory when the user states a lasting preference or rule ("from now on…", "always…", "remember…"), corrects how you do something, or teaches you a procedure. Not for one-off task details, project locations (learned automatically) or secrets.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        kind: { type: 'string', enum: ['preference', 'rule', 'note', 'playbook'] },
-        text: { type: 'string', description: 'For preference/rule/note: one short sentence phrased as an instruction to yourself.' },
-        title: { type: 'string', description: 'For playbook: short name.' },
-        when: { type: 'string', description: 'For playbook: when it applies.' },
-        steps: { type: 'string', description: 'For playbook: numbered steps using your tools.' },
-      },
-      required: ['kind'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'recall',
-    description: 'Search your memory: playbook steps (by id or topic), notes, known projects and what the user asked earlier.',
-    input_schema: {
-      type: 'object',
-      properties: { query: { type: 'string' } },
-      required: ['query'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'forget',
-    description: 'Archive a memory item the user wants gone or that turned out wrong (by id or description). Reversible.',
-    input_schema: {
-      type: 'object',
-      properties: { query: { type: 'string' } },
-      required: ['query'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'list_tasks',
-    description: 'List tasks Vicar handed to agents recently and whether they are still running, blocked or done.',
-    input_schema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-];
-
-const DEF_BY_NAME = new Map(TOOL_DEFS.map((d) => [d.name, d]));
+  interrupt_session: { required: ['session'], risk: 'confirm' },
+  close_session: { required: ['session'], risk: 'confirm' },
+  focus_session: { required: ['session'] },
+  rename_session: { required: ['session', 'name'] },
+  run_command: { required: ['cwd', 'command'], risk: 'confirm' },
+  remember: { required: ['kind'] },
+  recall: { required: ['query'] },
+  forget: { required: ['query'] },
+};
 
 // --- helpers ----------------------------------------------------------------
 
@@ -297,17 +114,8 @@ function pickMachine(fleet, ref) {
   throw new Error(`Specify a machine: ${online.map((m) => m.label).join(', ') || 'none online'}`);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function readTail(machine, paneId, lines = 40, isAgent = true) {
-  try {
-    const res = isAgent
-      ? await machine.call('agent.read', { target: paneId, source: 'recent_unwrapped', lines })
-      : await machine.call('pane.read', { pane_id: paneId, source: 'recent_unwrapped', lines });
-    return cleanTerminalText(res.read?.text ?? '', 4000);
-  } catch {
-    return '';
-  }
+async function readTail(machine, paneId, lines = 40, agent = true) {
+  return cleanTerminalText(await readPane(machine, paneId, { agent, source: 'recent_unwrapped', lines }), 4000);
 }
 
 // --- tool implementations ---------------------------------------------------
@@ -315,7 +123,8 @@ async function readTail(machine, paneId, lines = 40, isAgent = true) {
 const IMPL = {
   async list_sessions({ machine, include_shells }, { fleet }) {
     if (include_shells) {
-      const tree = fleet.tree().filter((m) => !machine || m.id === machine || m.label.toLowerCase() === String(machine).toLowerCase());
+      const only = machine ? fleet.findMachine(machine)?.id : null;
+      const tree = fleet.tree().filter((m) => !machine || m.id === only);
       const lines = [];
       for (const m of tree) {
         lines.push(`${m.label} [${m.id}] ${m.status}`);
@@ -482,15 +291,7 @@ const IMPL = {
 
   async run_command({ machine: machineRef, cwd, command }, { fleet }) {
     const machine = pickMachine(fleet, machineRef);
-    let ws = machine.snapshot.workspaces.find((w) => w.label === 'vicar-commands');
-    let paneId;
-    if (ws) {
-      const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: command.slice(0, 20), focus: false });
-      paneId = res.root_pane.pane_id;
-    } else {
-      const res = await machine.call('workspace.create', { cwd, label: 'vicar-commands', focus: false });
-      paneId = res.root_pane.pane_id;
-    }
+    const paneId = await openPane(machine, { workspaceLabel: 'vicar-commands', cwd, tabLabel: command.slice(0, 20) });
     await sleep(500);
     await machine.call('pane.send_input', { pane_id: paneId, text: command, keys: ['enter'] });
     await sleep(1500);
@@ -527,7 +328,7 @@ const IMPL = {
 };
 
 function labelOf(s) {
-  return `${s.agent ?? 'session'}${s.name ? ` "${s.name}"` : ''} on ${s.machine}`;
+  return tr('{who} on {machine}', { who: `${s.agent ?? tr('session')}${s.name ? ` "${s.name}"` : ''}`, machine: s.machine });
 }
 
 /** Plain-language confirmation text for risky tools. */
@@ -543,17 +344,17 @@ function describeRisk(name, input, ctx) {
     case 'answer_session': {
       if (input.option !== undefined) {
         const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
-        const choice = q?.options?.[Number(input.option) - 1]?.label ?? `option ${input.option}`;
-        return { title: `Answer ${label}: “${choice}”`, detail: q ? q.title : input.summary ?? '' };
+        const choice = q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });
+        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : input.summary ?? '' };
       }
-      return { title: `Answer ${label}`, detail: `${input.summary ?? ''}\nKeys: ${(input.keys ?? []).join(' ')}`.trim() };
+      return { title: tr('Answer {label}', { label }), detail: `${input.summary ?? ''}\n${tr('Keys: {keys}', { keys: (input.keys ?? []).join(' ') })}`.trim() };
     }
     case 'interrupt_session':
-      return { title: `Interrupt ${label}`, detail: 'Stops the agent’s current turn.' };
+      return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
     case 'close_session':
-      return { title: `Close ${label}`, detail: 'Ends the process in that pane.' };
+      return { title: tr('Close {label}', { label }), detail: tr('Ends the process in that pane.') };
     case 'run_command':
-      return { title: `Run a command on ${input.machine ?? 'the machine'}`, detail: `${input.cwd}$ ${input.command}` };
+      return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.cwd}$ ${input.command}` };
     default:
       return { title: name, detail: JSON.stringify(input) };
   }
@@ -567,16 +368,12 @@ export class ToolRunner {
     this.ctx = ctx;
   }
 
-  definitions() {
-    return TOOL_DEFS.map(({ risk, userTurnOk, ...def }) => def);
-  }
-
   async run(name, input, hooks = {}) {
-    const def = DEF_BY_NAME.get(name);
+    if (!Object.hasOwn(IMPL, name)) return { ok: false, text: `Unknown tool ${name}` };
     const impl = IMPL[name];
-    if (!def || !impl) return { ok: false, text: `Unknown tool ${name}` };
+    const def = RULES[name] ?? {};
     const args = input && typeof input === 'object' ? input : {};
-    const missing = (def.input_schema.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === '');
+    const missing = (def.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === '');
     if (missing.length) return { ok: false, text: `Missing required argument(s): ${missing.join(', ')}` };
     const userTurn = hooks.turnKind === 'user' && def.userTurnOk?.(args);
     if (def.risk === 'confirm' && !userTurn && this.ctx.settings.get().orchestrator.confirmDangerous) {

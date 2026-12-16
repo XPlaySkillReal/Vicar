@@ -1,5 +1,5 @@
 // Paths and non-secret settings. Anything sensitive (SSH targets, keys,
-// passwords, API keys) lives in the encrypted vault instead (see vault.js).
+// passwords) lives in the encrypted vault instead (see vault.js).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +22,8 @@ export const paths = {
 };
 
 export const DEFAULT_SETTINGS = {
+  // The language mode: en | de. UI, spoken texts, yes/no and what is listened for.
+  language: 'en',
   server: {
     host: '0.0.0.0',
     port: 3077,

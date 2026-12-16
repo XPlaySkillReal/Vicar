@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Vicar command line.
 //   vicar                 start the server
-//   vicar reset-password  forget the password AND the encrypted vault (machines, keys, API keys)
+//   vicar reset-password  forget the password AND the encrypted vault (machines, keys)
 //   vicar help
 
 import fs from 'node:fs';
@@ -34,7 +34,7 @@ Data directory: ${DATA_DIR}`);
 if (cmd === 'reset-password') {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const answer = await rl.question(
-    'This deletes your Vicar password and the encrypted vault (saved machines, SSH keys, API keys). Type "reset" to continue: ',
+    'This deletes your Vicar password and the encrypted vault (saved machines, SSH keys). Type "reset" to continue: ',
   );
   rl.close();
   if (answer.trim() !== 'reset') {

@@ -1,5 +1,7 @@
 // JSON API + WebSocket client.
 
+import { tr } from './i18n.js';
+
 export class ApiError extends Error {
   constructor(status, message, code) {
     super(message);
@@ -21,7 +23,7 @@ export async function api(method, path, body) {
   } catch {
     /* empty */
   }
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`, data?.code);
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? tr('Request failed ({status})', { status: res.status }), data?.code);
   return data;
 }
 
@@ -38,7 +40,6 @@ export class Socket {
     this.onStatus = onStatus;
     this.ws = null;
     this.retry = 0;
-    this.closed = false;
     this.pending = [];
   }
 
@@ -63,7 +64,6 @@ export class Socket {
     };
     ws.onclose = () => {
       this.onStatus?.('closed');
-      if (this.closed) return;
       const delay = Math.min(10000, 500 * 2 ** this.retry++);
       setTimeout(() => this.connect(), delay);
     };
@@ -73,14 +73,5 @@ export class Socket {
     const data = typeof msg === 'string' || msg instanceof ArrayBuffer || ArrayBuffer.isView(msg) ? msg : JSON.stringify(msg);
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
     else if (typeof data === 'string') this.pending.push(data);
-  }
-
-  get open() {
-    return this.ws?.readyState === WebSocket.OPEN;
-  }
-
-  close() {
-    this.closed = true;
-    this.ws?.close();
   }
 }

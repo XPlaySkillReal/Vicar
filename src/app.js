@@ -3,19 +3,20 @@
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import ssh2 from 'ssh2';
-import { DATA_DIR, Settings, WEB_DIR, ensureDir } from './config.js';
+import { DATA_DIR, Settings, WEB_DIR, deepMerge, ensureDir } from './config.js';
 import { Vault } from './vault.js';
 import { Auth, SESSION_COOKIE, httpError } from './auth.js';
 import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
 import { Questions } from './herdr/questions.js';
 import { describeQuestion } from './herdr/question.js';
-import { LocalTransport, OpenSshTransport, SshTransport } from './herdr/transports.js';
+import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { AGENT_KINDS, HARNESSES, allKinds, detectHarnesses, harnessLabel } from './orchestrator/harnesses.js';
+import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
@@ -26,6 +27,7 @@ import { Router, SECURITY_HEADERS, parseCookies, readJsonBody, sameOrigin, sendJ
 import { loadTls } from './tls.js';
 import { randomToken } from './crypto.js';
 import { logger } from './log.js';
+import { LANGUAGES, setLanguage, tr } from '../web/js/i18n.js';
 
 const log = logger('vicar');
 export const VERSION = '0.1.0';
@@ -35,6 +37,8 @@ const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 export async function createApp() {
   ensureDir(DATA_DIR);
   const settings = new Settings();
+  setLanguage(settings.get().language);
+  settings.onChange((value) => setLanguage(value.language));
   const vault = new Vault();
   const auth = new Auth(vault);
   const fleet = new Fleet({ vault });
@@ -50,9 +54,16 @@ export async function createApp() {
 
   // --- live updates to browsers ---------------------------------------------
 
+  const fleetState = (sessions) => ({ tree: fleet.tree(), summary: fleet.summary(sessions) });
+  let sentFleet = '';
   fleet.on('change', () => {
-    hub.broadcast({ type: 'fleet', tree: fleet.tree(), summary: fleet.summary() });
     const sessions = fleet.sessions();
+    const msg = { type: 'fleet', ...fleetState(sessions) };
+    const data = JSON.stringify(msg);
+    if (data !== sentFleet) {
+      sentFleet = data;
+      hub.broadcast(msg);
+    }
     memory.observeFleet(sessions);
     syncQuestions(sessions);
   });
@@ -75,6 +86,13 @@ export async function createApp() {
 
   // Agent status transitions -> task ledger, questions, notices, orchestrator summaries.
   const lastNotice = new Map();
+  /** True when this notice was given in the last 15 s; otherwise remembers it. */
+  function noticedRecently(key) {
+    if (Date.now() - (lastNotice.get(key) ?? 0) < 15000) return true;
+    lastNotice.set(key, Date.now());
+    return false;
+  }
+  const shouldSummarize = ({ summarize }, task) => summarize === 'all' || (summarize === 'tasks' && Boolean(task));
   questions.on('change', () => hub.broadcast({ type: 'questions', questions: questions.list() }));
   fleet.on('agent-status', ({ session, from, to }) => {
     const task = tasks.onAgentStatus(session.id, to);
@@ -84,19 +102,16 @@ export async function createApp() {
       onBlocked(session, task).catch((err) => log.warn(`reading the question of ${session.id} failed: ${err.message}`));
       return;
     }
-    const key = `${session.id}:${to}`;
-    if (Date.now() - (lastNotice.get(key) ?? 0) < 15000) return;
-    lastNotice.set(key, Date.now());
+    if (noticedRecently(`${session.id}:${to}`)) return;
     const n = settings.get().notifications;
     const label = `${session.agent ?? 'agent'}${session.name ? ` ${session.name}` : ''}`;
-    const where = `${label} on ${session.machine} (session ${session.id}, workspace ${session.workspace})`;
-    const summarize = n.summarize === 'all' || (n.summarize === 'tasks' && task);
+    const where = tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace });
     if (from === 'working' && (to === 'done' || (to === 'idle' && task)) && n.announceDone) {
-      if (summarize) {
-        const what = task ? ` the task "${task.text.slice(0, 200)}"` : ' its work';
-        orchestrator.notify(`[Vicar event] ${where} finished${what}. Read the session and report the outcome in one or two sentences.`);
+      if (shouldSummarize(n, task)) {
+        const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 200) }) : tr('its work');
+        orchestrator.notify(`[Vicar event] ${tr('{where} finished {what}. Read the session and report the outcome in one or two sentences.', { where, what })}`);
       } else {
-        notice(`${label} on ${session.machine} is done.`, { speak: Boolean(task) || n.speakUntracked === true });
+        notice(tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
   });
@@ -143,35 +158,31 @@ export async function createApp() {
     }
     // The status can flip a moment before the dialog is drawn completely.
     if (!question.options.length) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await sleep(1200);
       if (!questions.get(session.id)) return;
       ({ question } = await questions.capture(where));
     }
     setTimeout(() => questions.get(session.id) && questions.capture(where).catch(() => {}), 4000).unref?.();
 
-    const key = `${session.id}:blocked:${question.title}`;
-    if (Date.now() - (lastNotice.get(key) ?? 0) < 15000) return;
-    lastNotice.set(key, Date.now());
+    if (noticedRecently(`${session.id}:blocked:${question.title}`)) return;
     const n = settings.get().notifications;
     if (!n.announceBlocked) return;
-    const summarize = n.summarize === 'all' || (n.summarize === 'tasks' && task);
-    if (summarize) {
-      const how = question.options.length
-        ? `Answer only after they decide, with: answer ${session.id} <option number>.`
-        : 'Vicar cannot read it as a list of choices; they answer it in its terminal.';
-      orchestrator.notify(
-        `[Vicar event] ${label} on ${session.machine} (session ${session.id}) is waiting for an answer.\n${describeQuestion(question)}\nTell the user in one or two short sentences what it asks${question.options.length ? ' and the choices' : ''}. ${how}`,
-      );
+    if (shouldSummarize(n, task)) {
+      const at = { label, machine: session.machine, id: session.id };
+      const ask = question.options.length
+        ? tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with: answer {id} <option number>.', at)
+        : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
+      orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`);
     } else {
       notice(spokenQuestion(label, question), { level: 'warn' });
     }
   }
 
   function spokenQuestion(label, q) {
-    let text = `${label} asks: ${q.title}`;
+    let text = tr('{label} asks: {title}', { label, title: q.title });
     const labels = q.options.map((o) => o.label);
     if (labels.length && labels.length <= 4 && labels.every((l) => l.length <= 40)) {
-      text += ` ${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}?`;
+      text += ` ${tr('{first} or {last}?', { first: labels.slice(0, -1).join(', '), last: labels.at(-1) })}`;
     }
     return text;
   }
@@ -197,6 +208,8 @@ export async function createApp() {
 
   hub.on('open', (client) => {
     client.send({ type: 'hello', version: VERSION });
+    // Changes since the page loaded its state would not be sent again.
+    client.send({ type: 'fleet', ...fleetState(fleet.sessions()) });
     // Someone is here who may talk or listen: get the speech models ready.
     // Without a browser they are never loaded (they need several hundred MB).
     voice.preload();
@@ -237,7 +250,7 @@ export async function createApp() {
   // --- helpers ----------------------------------------------------------------
 
   function voiceStatus() {
-    return { stt: { ...kroko.status(), languages: Object.keys(KROKO_MODELS) }, tts: tts.status() };
+    return { stt: kroko.status(), tts: tts.status() };
   }
 
   function publicMachine(def) {
@@ -266,7 +279,7 @@ export async function createApp() {
   function machineFromBody(body, existing = null) {
     const kind = ['ssh', 'openssh', 'local'].includes(body.kind) ? body.kind : 'ssh';
     const label = String(body.label ?? '').trim().slice(0, 40);
-    if (!label) throw httpError(400, 'Give the machine a name.');
+    if (!label) throw httpError(400, tr('Give the machine a name.'));
     const def = {
       id: existing?.id ?? 'm_' + randomToken(5).toLowerCase().replace(/[^a-z0-9]/g, 'x'),
       label,
@@ -280,7 +293,7 @@ export async function createApp() {
       def.host = String(body.host ?? '').trim();
       def.port = Number(body.port) || 22;
       def.username = String(body.username ?? '').trim();
-      if (!def.host || !def.username) throw httpError(400, 'Host and user are required.');
+      if (!def.host || !def.username) throw httpError(400, tr('Host and user are required.'));
       const moved = existing && (existing.host !== def.host || Number(existing.port) !== def.port);
       if (moved && def.hostKey === existing.hostKey) def.hostKey = undefined;
       const type = ['agent', 'key', 'password', 'vicar-key'].includes(body.auth?.type) ? body.auth.type : 'agent';
@@ -289,35 +302,30 @@ export async function createApp() {
       if (type === 'key') {
         def.auth.privateKey = body.auth.privateKey?.trim() ? body.auth.privateKey.trim() + '\n' : prev.privateKey;
         def.auth.passphrase = body.auth.passphrase ? body.auth.passphrase : body.auth.clearPassphrase ? undefined : prev.passphrase;
-        if (!def.auth.privateKey) throw httpError(400, 'Paste the private key.');
+        if (!def.auth.privateKey) throw httpError(400, tr('Paste the private key.'));
         try {
           const parsed = ssh2.utils.parseKey(def.auth.privateKey, def.auth.passphrase);
           if (parsed instanceof Error) throw parsed;
         } catch (err) {
-          throw httpError(400, `That private key cannot be read: ${err.message}`);
+          throw httpError(400, tr('That private key cannot be read: {error}', { error: err.message }));
         }
       } else if (type === 'password') {
         def.auth.password = body.auth.password ? body.auth.password : prev.password;
-        if (!def.auth.password) throw httpError(400, 'Enter the password.');
+        if (!def.auth.password) throw httpError(400, tr('Enter the password.'));
       } else if (type === 'vicar-key') {
         def.auth.keyName = 'default';
-        if (!vault.getKey('default')) throw httpError(400, 'Generate the Vicar key first.');
+        if (!vault.getKey('default')) throw httpError(400, tr('Generate the Vicar key first.'));
       }
     } else if (kind === 'openssh') {
       def.target = String(body.target ?? '').trim();
       def.port = body.port ? Number(body.port) : undefined;
-      if (!def.target || /[\s;&|`$]/.test(def.target)) throw httpError(400, 'Enter an SSH target like user@host or a Host alias from ~/.ssh/config.');
+      if (!def.target || /[\s;&|`$]/.test(def.target)) throw httpError(400, tr('Enter an SSH target like user@host or a Host alias from ~/.ssh/config.'));
     }
     return def;
   }
 
   async function testMachine(def) {
-    const transport =
-      def.kind === 'local'
-        ? new LocalTransport(def)
-        : def.kind === 'openssh'
-          ? new OpenSshTransport(def, `test-${randomToken(4)}`)
-          : new SshTransport(def, { resolveKey: (n) => vault.getKey(n) });
+    const transport = createTransport(def, { id: `test-${randomToken(4)}`, resolveKey: (n) => vault.getKey(n) });
     try {
       await transport.connect();
       const pong = await herdrRequest(() => transport.open(), 'ping', {}, { timeoutMs: 8000 });
@@ -336,7 +344,7 @@ export async function createApp() {
       version: VERSION,
       hostname: os.hostname(),
       settings: s,
-      fleet: { tree: fleet.tree(), summary: fleet.summary() },
+      fleet: fleetState(fleet.sessions()),
       machines: vault.unlocked ? vault.listMachines().map(publicMachine) : [],
       tasks: tasks.recent(),
       questions: questions.list(),
@@ -344,19 +352,17 @@ export async function createApp() {
       orchestrator: orchestrator.publicState(),
       voice: voiceStatus(),
       vicarKey: vault.unlocked ? (vault.getKey('default')?.publicKey ?? null) : null,
-      presets: { agentKinds: AGENT_KINDS, harnesses: Object.fromEntries(allKinds().map((k) => [k, HARNESSES[k]?.label ?? k])) },
+      presets: { harnesses: harnessPresets() },
       hasSshAgent: Boolean(process.env.SSH_AUTH_SOCK),
     };
   }
 
   function findSession(id) {
-    const slash = id.indexOf('/');
-    const machine = fleet.get(id.slice(0, slash));
-    if (!machine || machine.status !== 'online') throw httpError(409, 'That machine is not connected.');
-    const paneId = id.slice(slash + 1);
+    const { machine, paneId } = fleet.locate(id);
+    if (!machine) throw httpError(409, tr('That machine is not connected.'));
     const agent = machine.snapshot.agents.find((a) => a.pane_id === paneId);
     const pane = machine.snapshot.panes.find((p) => p.pane_id === paneId);
-    if (!pane && !agent) throw httpError(404, 'Session not found.');
+    if (!pane && !agent) throw httpError(404, tr('Session not found.'));
     return { machine, paneId, agent };
   }
 
@@ -364,7 +370,7 @@ export async function createApp() {
 
   const r = new Router();
 
-  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, unlocked: vault.unlocked, version: VERSION }), { auth: false });
+  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, unlocked: vault.unlocked, version: VERSION, language: settings.get().language }), { auth: false });
 
   r.on(
     'POST',
@@ -417,15 +423,23 @@ export async function createApp() {
 
   r.on('PUT', '/api/settings', (ctx) => {
     const patch = ctx.body ?? {};
-    const allowed = ['orchestrator', 'voice', 'notifications', 'memory', 'ui', 'server'];
+    const allowed = ['language', 'orchestrator', 'voice', 'notifications', 'memory', 'ui', 'server'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
+    if (clean.language !== undefined) {
+      if (!Object.hasOwn(LANGUAGES, clean.language)) throw httpError(400, 'Unknown language.');
+      // The mode sets what is listened for and what the agent answers in; both
+      // can still be changed on their own.
+      clean.voice = deepMerge({ stt: { language: clean.language } }, clean.voice ?? {});
+      clean.orchestrator = deepMerge({ language: LANGUAGES[clean.language].agent }, clean.orchestrator ?? {});
+    }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
       kroko.warm();
     }
     if (clean.voice?.tts?.dtype || (clean.voice?.tts?.engine && clean.voice.tts.engine !== 'kokoro')) tts.unload();
-    if (clean.voice?.tts?.engine === 'kokoro') voice.preload();
+    if (clean.language && clean.language !== 'en') tts.unload();
+    if (clean.voice?.tts?.engine === 'kokoro' || clean.language === 'en') voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });
     return { settings: next };
@@ -440,7 +454,7 @@ export async function createApp() {
   });
   r.on('PUT', '/api/machines/:id', (ctx) => {
     const existing = vault.getMachine(ctx.params.id);
-    if (!existing) throw httpError(404, 'Unknown machine.');
+    if (!existing) throw httpError(404, tr('Unknown machine.'));
     const def = machineFromBody(ctx.body, existing);
     vault.saveMachine(def);
     return publicMachine(def);
@@ -451,9 +465,9 @@ export async function createApp() {
   });
   r.on('POST', '/api/machines/:id/trust', (ctx) => {
     const def = vault.getMachine(ctx.params.id);
-    if (!def) throw httpError(404, 'Unknown machine.');
+    if (!def) throw httpError(404, tr('Unknown machine.'));
     const fp = String(ctx.body.fingerprint ?? '');
-    if (!FINGERPRINT.test(fp)) throw httpError(400, 'Invalid fingerprint.');
+    if (!FINGERPRINT.test(fp)) throw httpError(400, tr('Invalid fingerprint.'));
     def.hostKey = fp;
     vault.saveMachine(def);
     return publicMachine(def);
@@ -478,6 +492,7 @@ export async function createApp() {
     const out = await new Promise((resolve) => {
       const child = spawn('herdr', ['machine', 'list', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
       let s = '';
+      child.stdout.setEncoding('utf8');
       child.stdout.on('data', (d) => (s += d));
       child.on('error', () => resolve('[]'));
       child.on('close', () => resolve(s || '[]'));
@@ -525,7 +540,7 @@ export async function createApp() {
   r.on('POST', '/api/sessions/:id/prompt', async (ctx) => {
     const { machine, paneId, agent } = findSession(ctx.params.id);
     const text = String(ctx.body.text ?? '');
-    if (!text.trim()) throw httpError(400, 'Empty message.');
+    if (!text.trim()) throw httpError(400, tr('Empty message.'));
     if (agent && ctx.body.raw !== true) {
       await machine.call('agent.prompt', { target: paneId, text });
     } else {
@@ -536,7 +551,7 @@ export async function createApp() {
   r.on('POST', '/api/sessions/:id/keys', async (ctx) => {
     const { machine, paneId } = findSession(ctx.params.id);
     const keys = (Array.isArray(ctx.body.keys) ? ctx.body.keys : []).map(String).slice(0, 12);
-    if (!keys.length) throw httpError(400, 'No keys.');
+    if (!keys.length) throw httpError(400, tr('No keys.'));
     await machine.call('pane.send_keys', { pane_id: paneId, keys });
     return { ok: true };
   });
@@ -596,7 +611,7 @@ export async function createApp() {
       usable: m.id === LOCAL_ID || m.def.kind === 'ssh',
     }));
     const machine = fleet.get(machineId);
-    if (!machine) return { machines, kinds: [], error: 'That machine is not connected to Vicar.' };
+    if (!machine) return { machines, kinds: [], error: tr('That machine is not connected to Vicar.') };
     const used = new Map();
     for (const s of fleet.sessions().filter((x) => x.machineId === machine.id)) used.set(s.agent, (used.get(s.agent) ?? 0) + 1);
     let found = null;
@@ -606,9 +621,9 @@ export async function createApp() {
     } catch (err) {
       error = err.message;
     }
-    const kinds = allKinds().map((kind) => ({
+    const kinds = AGENT_KINDS.map((kind) => ({
       kind,
-      label: HARNESSES[kind]?.label ?? kind,
+      label: harnessLabel(kind),
       installed: found ? Boolean(found.get(kind)?.installed) || used.has(kind) : null,
       signedIn: found?.get(kind)?.signedIn ?? null,
       used: used.get(kind) ?? 0,
@@ -621,19 +636,19 @@ export async function createApp() {
   // Speech models are downloaded on this machine (where Vicar runs).
   r.on('POST', '/api/voice/stt/models/:lang', (ctx) => {
     const lang = ctx.params.lang;
-    if (!KROKO_MODELS[lang]) throw Object.assign(new Error(`No Kroko model for "${lang}"`), { status: 400 });
+    if (!KROKO_MODELS[lang]) throw httpError(400, `No Kroko model for "${lang}"`);
     kroko.installLanguage(lang).catch(() => {}); // progress and errors go out over the socket
     return { ok: true, voice: voiceStatus() };
   });
   r.on('DELETE', '/api/voice/stt/models/:lang', (ctx) => {
     const lang = ctx.params.lang;
-    if (!KROKO_MODELS[lang]) throw Object.assign(new Error(`No Kroko model for "${lang}"`), { status: 400 });
+    if (!KROKO_MODELS[lang]) throw httpError(400, `No Kroko model for "${lang}"`);
     kroko.removeLanguage(lang);
     return { ok: true, voice: voiceStatus() };
   });
   r.on('POST', '/api/voice/test', () => {
     voice.silence();
-    voice.speak('Hello, I am Vicar. Tell me what your agents should do next.');
+    voice.speak(tr('Hello, I am Vicar. Tell me what your agents should do next.'));
     return { ok: true };
   });
 
@@ -661,7 +676,7 @@ export async function createApp() {
     const route = r.match(req.method, url.pathname);
     if (!route) return sendJson(res, 404, { error: 'Not found' });
     if (req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request refused' });
-    if (route.auth && !ctx.authed) return sendJson(res, 401, { error: 'Sign in first.' });
+    if (route.auth && !ctx.authed) return sendJson(res, 401, { error: tr('Sign in first.') });
     try {
       ctx.params = route.params;
       if (req.method !== 'GET') ctx.body = await readJsonBody(req);
@@ -706,5 +721,5 @@ export async function createApp() {
     vault.lock();
   }
 
-  return { listen, shutdown, settings, vault, auth, fleet, orchestrator, memory, hub, voice, LOCAL_ID };
+  return { listen, shutdown };
 }

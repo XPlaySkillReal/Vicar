@@ -3,6 +3,7 @@
 // session a browser is looking at.
 
 import { WebSocketServer } from 'ws';
+import { tr } from '../web/js/i18n.js';
 import { logger } from './log.js';
 
 const log = logger('hub');
@@ -13,13 +14,23 @@ export class Hub {
     this.fleet = fleet;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
     this.clients = new Set();
-    this.watchers = new Map(); // key -> { clients:Set, timer, last }
+    this.watchers = new Map(); // key -> { clients:Set, timer, last: { text } | { error } }
     this.speakingUntil = 0;
     this.handlers = {};
   }
 
   get speaking() {
     return Date.now() < this.speakingUntil;
+  }
+
+  /** Does any connected browser have its speaker on? */
+  get hasListeners() {
+    return [...this.clients].some((c) => c.audio);
+  }
+
+  stopSpeaking() {
+    this.speakingUntil = 0;
+    this.broadcast({ type: 'tts.stop' });
   }
 
   handleUpgrade(req, socket, head) {
@@ -93,20 +104,22 @@ export class Hub {
       w = { clients: new Set(), timer: null, last: null, sessionId, mode };
       this.watchers.set(key, w);
       const tick = async () => {
+        let next;
         try {
-          const text = await this.readScreen(sessionId, mode);
-          if (text !== w.last) {
-            w.last = text;
-            for (const c of w.clients) c.send({ type: 'screen', session: sessionId, mode, text });
-          }
+          next = { text: await this.readScreen(sessionId, mode) };
         } catch (err) {
-          for (const c of w.clients) c.send({ type: 'screen', session: sessionId, mode, error: err.message });
+          next = { error: err.message };
+        }
+        // Only news is sent, errors included.
+        if (!w.last || next.text !== w.last.text || next.error !== w.last.error) {
+          w.last = next;
+          for (const c of w.clients) c.send({ type: 'screen', session: sessionId, mode, ...next });
         }
         if (this.watchers.get(key) === w) w.timer = setTimeout(tick, 700);
       };
       w.timer = setTimeout(tick, 0);
-    } else if (w.last !== null) {
-      client.send({ type: 'screen', session: sessionId, mode, text: w.last });
+    } else if (w.last) {
+      client.send({ type: 'screen', session: sessionId, mode, ...w.last });
     }
     w.clients.add(client);
   }
@@ -125,10 +138,8 @@ export class Hub {
   }
 
   async readScreen(sessionId, mode) {
-    const slash = sessionId.indexOf('/');
-    const machine = this.fleet.get(sessionId.slice(0, slash));
-    if (!machine || machine.status !== 'online') throw new Error('Machine is not connected');
-    const paneId = sessionId.slice(slash + 1);
+    const { machine, paneId } = this.fleet.locate(sessionId);
+    if (!machine) throw new Error(tr('Machine is not connected'));
     const params =
       mode === 'history'
         ? { pane_id: paneId, source: 'recent_unwrapped', lines: 1500, format: 'ansi', strip_ansi: false }

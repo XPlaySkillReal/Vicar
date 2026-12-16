@@ -138,27 +138,18 @@ export class Reflector {
       switch (op.op) {
         case 'add_preference':
         case 'add_rule':
-          // Rules about the user must come from the user, not from agent output.
-          if (!fromUser) continue;
-          res = this.memory.add({ kind: op.op.slice(4), text: op.text, actor: 'reflection', evidence, status: propose ? 'proposed' : undefined });
-          break;
         case 'add_note':
-          res = this.memory.add({ kind: 'note', text: op.text, actor: 'reflection', evidence, status: propose ? 'proposed' : undefined });
+        case 'add_playbook': {
+          const kind = op.op.slice('add_'.length);
+          // Rules about the user must come from the user, not from agent output.
+          if ((kind === 'preference' || kind === 'rule') && !fromUser) continue;
+          const content = kind === 'playbook' ? { title: op.title, when: op.when, steps: op.steps } : { text: op.text };
+          res = this.memory.add({ kind, ...content, actor: 'reflection', evidence, status: propose ? 'proposed' : undefined });
           break;
-        case 'add_playbook':
-          res = this.memory.add({
-            kind: 'playbook',
-            title: op.title,
-            when: op.when,
-            steps: op.steps,
-            actor: 'reflection',
-            evidence,
-            status: propose ? 'proposed' : undefined,
-          });
-          break;
+        }
         case 'update_item': {
           const item = this.memory.items.find((i) => i.id === op.id);
-          if (!item || item.pinned || item.locked) continue;
+          if (!item || item.pinned) continue;
           if (item.source === 'user' && !fromUser) continue;
           const patch = item.kind === 'playbook' ? { steps: op.steps ?? undefined, when: op.when ?? undefined } : { text: op.text ?? undefined };
           if (patch.text && similarity(patch.text, item.text) > 0.95) continue;
@@ -167,7 +158,7 @@ export class Reflector {
         }
         case 'archive_item': {
           const item = this.memory.items.find((i) => i.id === op.id);
-          if (!item || item.pinned || item.locked || item.source === 'user') continue;
+          if (!item || item.pinned || item.source === 'user') continue;
           res = this.memory.archive(item.id, { actor: 'reflection', reason: op.why });
           break;
         }

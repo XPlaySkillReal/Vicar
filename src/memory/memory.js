@@ -27,9 +27,8 @@ import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { checkWrite, similarity, tokens } from './gate.js';
-import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
-const log = logger('memory');
 const DIR = path.join(DATA_DIR, 'memory');
 const FILES = {
   items: path.join(DIR, 'items.json'),
@@ -56,9 +55,8 @@ export class Memory extends EventEmitter {
     this.recentJournal = this.loadJournalTail(80);
     for (const r of this.recentJournal) if (r.ts <= this.state.reflectedUntil) r.reflected = true;
     this.pendingSalience = this.recentJournal.filter((r) => !r.reflected).reduce((s, r) => s + (r.salience ?? 0), 0);
-    this.conversation = { shown: new Set(), coreRev: -1 };
-    this.coreRev = 0;
-    this.lastTurn = null; // { id, attributed: [itemIds] }
+    this.conversation = { shown: new Set(), started: false };
+    this.lastTurn = null; // { attributed: [itemIds] }
     this.maintain();
   }
 
@@ -78,12 +76,7 @@ export class Memory extends EventEmitter {
   }
 
   loadJournalTail(n) {
-    try {
-      const lines = fs.readFileSync(FILES.journal, 'utf8').trim().split('\n');
-      return lines.slice(-n).map((l) => JSON.parse(l));
-    } catch {
-      return [];
-    }
+    return readJsonlTail(FILES.journal, n);
   }
 
   appendJournal(rec) {
@@ -105,17 +98,7 @@ export class Memory extends EventEmitter {
   }
 
   readLedger(limit = 100) {
-    try {
-      return fs
-        .readFileSync(FILES.ledger, 'utf8')
-        .trim()
-        .split('\n')
-        .slice(-limit)
-        .map((l) => JSON.parse(l))
-        .reverse();
-    } catch {
-      return [];
-    }
+    return readJsonlTail(FILES.ledger, limit).reverse();
   }
 
   // --- items ----------------------------------------------------------------
@@ -137,7 +120,7 @@ export class Memory extends EventEmitter {
    */
   add({ kind, text, title, when, steps, actor = 'live', evidence = [], status }) {
     const reason = checkWrite({ kind, text, title, when, steps });
-    if (reason) return { error: `Not saved: ${reason}.` };
+    if (reason) return { error: tr('Not saved: {reason}.', { reason: tr(reason) }) };
     const probe = kind === 'playbook' ? `${title} ${when ?? ''}` : text;
     const dup = this.items.find(
       (i) => i.status !== 'archived' && i.kind === kind && similarity(probe, i.kind === 'playbook' ? `${i.title} ${i.when ?? ''}` : i.text) >= 0.6,
@@ -167,7 +150,6 @@ export class Memory extends EventEmitter {
     };
     this.items.push(item);
     this.ledger({ actor, op: 'add', itemId: item.id, before: null, after: item });
-    if (kind === 'preference' || kind === 'rule') this.coreRev += 1;
     this.enforceCoreBudget();
     this.saveItems();
     this.emit('learned', { item, actor });
@@ -176,16 +158,15 @@ export class Memory extends EventEmitter {
 
   update(id, patch, { actor = 'user', reason = null } = {}) {
     const item = this.items.find((i) => i.id === id);
-    if (!item) return { error: 'No such memory item.' };
+    if (!item) return { error: tr('No such memory item.') };
     const next = { ...item, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) };
     if (patch.text !== undefined || patch.steps !== undefined || patch.title !== undefined || patch.when !== undefined) {
       const why = checkWrite(next);
-      if (why) return { error: `Not saved: ${why}.` };
+      if (why) return { error: tr('Not saved: {reason}.', { reason: tr(why) }) };
     }
     const before = structuredClone(item);
     Object.assign(item, next, { updatedAt: Date.now() });
     this.ledger({ actor, op: 'update', itemId: id, before, after: structuredClone(item), reason });
-    if (item.kind === 'preference' || item.kind === 'rule') this.coreRev += 1;
     this.saveItems();
     if (actor !== 'user') this.emit('learned', { item, actor, updated: true });
     return { item };
@@ -197,10 +178,9 @@ export class Memory extends EventEmitter {
 
   remove(id) {
     const idx = this.items.findIndex((i) => i.id === id);
-    if (idx < 0) return { error: 'No such memory item.' };
+    if (idx < 0) return { error: tr('No such memory item.') };
     const [before] = this.items.splice(idx, 1);
     this.ledger({ actor: 'user', op: 'delete', itemId: id, before, after: null });
-    this.coreRev += 1;
     this.saveItems();
     return { ok: true };
   }
@@ -209,7 +189,7 @@ export class Memory extends EventEmitter {
   undo(ledgerId) {
     const entries = this.readLedger(500);
     const entry = ledgerId ? entries.find((e) => e.id === ledgerId) : entries.find((e) => e.actor !== 'user' && e.op !== 'undo');
-    if (!entry) return { error: 'Nothing to undo.' };
+    if (!entry) return { error: tr('Nothing to undo.') };
     const idx = this.items.findIndex((i) => i.id === entry.itemId);
     if (entry.before === null) {
       if (idx >= 0) this.items.splice(idx, 1);
@@ -219,7 +199,6 @@ export class Memory extends EventEmitter {
       this.items.push(structuredClone(entry.before));
     }
     this.ledger({ actor: 'user', op: 'undo', itemId: entry.itemId, before: entry.after, after: entry.before, reason: `undo ${entry.id}` });
-    this.coreRev += 1;
     this.saveItems();
     return { ok: true, undone: entry };
   }
@@ -269,7 +248,7 @@ export class Memory extends EventEmitter {
     const key = `${machineId}:${cwd}`;
     let p = this.projects.find((x) => x.key === key);
     if (!p) {
-      p = { key, name, machineId, machine, cwd, agents: {}, uses: 0, seen: 0, aliases: [], createdAt: Date.now() };
+      p = { key, name, machineId, machine, cwd, agents: {}, seen: 0, createdAt: Date.now() };
       this.projects.push(p);
     }
     p.machine = machine;
@@ -315,7 +294,7 @@ export class Memory extends EventEmitter {
    */
   contextBlock(utterance, { fresh = false } = {}) {
     if (this.config.enabled === false) return null;
-    if (fresh) this.conversation = { shown: new Set(), coreRev: -1 };
+    if (fresh) this.conversation = { shown: new Set(), started: false };
     const conv = this.conversation;
     const lines = [];
     const attributed = [];
@@ -323,20 +302,18 @@ export class Memory extends EventEmitter {
     const core = this.active().filter((i) => i.kind === 'preference' || i.kind === 'rule');
     const coreNew = core.filter((i) => !conv.shown.has(i.id));
     if (coreNew.length) {
-      lines.push(conv.coreRev < 0 ? 'What you know about the user (follow these):' : 'Newly learned (follow these):');
+      lines.push(!conv.started ? 'What you know about the user (follow these):' : 'Newly learned (follow these):');
       for (const i of coreNew) {
         lines.push(`- ${i.text}${i.status === 'candidate' ? ' (tentative)' : ''}`);
         conv.shown.add(i.id);
         attributed.push(i.id);
       }
     }
-    conv.coreRev = this.coreRev;
+    conv.started = true;
 
     // Projects: the most used few at conversation start, plus any the user names.
     const words = new Set(tokens(utterance));
-    const mentioned = this.projects.filter(
-      (p) => words.has(p.name.toLowerCase()) || p.aliases.some((a) => words.has(a.toLowerCase())),
-    );
+    const mentioned = this.projects.filter((p) => words.has(p.name.toLowerCase()));
     const top = fresh ? [...this.projects].sort((a, b) => b.seen - a.seen).slice(0, 6) : [];
     const projects = [...new Map([...mentioned, ...top].map((p) => [p.key, p])).values()].filter((p) => !conv.shown.has(p.key));
     if (projects.length) {
@@ -366,7 +343,6 @@ export class Memory extends EventEmitter {
       const it = this.items.find((x) => x.id === id);
       if (it) {
         it.shown += 1;
-        it.lastShown = Date.now();
       }
     }
     this.pendingAttribution = attributed;
@@ -396,7 +372,7 @@ export class Memory extends EventEmitter {
       else out.push(`[${i.id}] ${i.kind}: ${i.text}`);
     }
     const projects = this.projects
-      .map((p) => ({ p, s: similarity(q, `${p.name} ${p.cwd} ${p.machine} ${p.aliases.join(' ')}`) }))
+      .map((p) => ({ p, s: similarity(q, `${p.name} ${p.cwd} ${p.machine}`) }))
       .filter((x) => x.s > 0.1)
       .sort((a, b) => b.s - a.s)
       .slice(0, 4);
@@ -476,7 +452,7 @@ export class Memory extends EventEmitter {
     };
     this.appendJournal(rec);
     this.pendingSalience += salience;
-    this.lastTurn = { id: rec.id, attributed: this.pendingAttribution ?? [] };
+    this.lastTurn = { attributed: this.pendingAttribution ?? [] };
     this.pendingAttribution = [];
 
     // Deterministic project learning from tool calls.
@@ -521,12 +497,17 @@ export class Memory extends EventEmitter {
   }
 }
 
+/** The last `n` records of a JSON-lines file; none when it cannot be read. */
+function readJsonlTail(file, n) {
+  try {
+    return fs.readFileSync(file, 'utf8').trim().split('\n').slice(-n).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
 function summarizeArgs(input) {
   if (!input || typeof input !== 'object') return undefined;
   const s = JSON.stringify(input);
   return s.length > 160 ? s.slice(0, 160) + '…' : s;
-}
-
-export function memoryLog() {
-  return log;
 }

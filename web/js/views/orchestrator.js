@@ -3,7 +3,7 @@ import { post } from '../api.js';
 import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
 import { questionCard } from './question-card.js';
 import { saveSettings } from '../main.js';
-import { toast } from '../toast.js';
+import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
   list_sessions: 'Looked at sessions',
@@ -25,7 +25,7 @@ const TOOL_LABELS = {
 };
 
 function toolLabel(t) {
-  const base = TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' ');
+  const base = tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
   let target = t.input?.session ?? t.input?.name ?? t.input?.machine ?? null;
   if (target) {
     const s = findSession(String(target));
@@ -42,22 +42,22 @@ export class OrchestratorView {
     this.entryEls = new Map();
 
     this.sub = h('div.sub');
-    this.stopBtn = h('button.btn.small', { onclick: () => ctx.socket.send({ type: 'cancel' }) }, icon('stop'), 'Stop');
+    this.stopBtn = h('button.btn.small', { onclick: () => ctx.socket.send({ type: 'cancel' }) }, icon('stop'), tr('Stop'));
     const topbar = h(
       'header.topbar',
-      h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': 'Menu' }, icon('menu')),
+      h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       h('div.grow', h('h1', 'Orchestrator'), this.sub),
       this.stopBtn,
       (this.termBtn = h(
         'button.btn.small.ghost.hidden',
-        { title: 'The orchestrator agent’s own terminal', onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
+        { title: tr('The orchestrator agent’s own terminal'), onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
         icon('terminal'),
-        'Terminal',
+        tr('Terminal'),
       )),
       h(
         'button.btn.small.ghost',
         {
-          title: 'Start a fresh conversation (memory stays)',
+          title: tr('Start a fresh conversation (memory stays)'),
           onclick: async () => {
             await post('/api/conversation/new');
             state.transcript = [];
@@ -65,7 +65,7 @@ export class OrchestratorView {
           },
         },
         icon('plus'),
-        h('span.hide-narrow', 'New conversation'),
+        h('span.hide-narrow', tr('New conversation')),
       ),
     );
 
@@ -74,11 +74,11 @@ export class OrchestratorView {
     this.scroller = h('div.transcript', { 'aria-live': 'polite' }, this.list, this.confirmBox);
 
     // dock
-    this.talk = h('button.talk', { 'aria-label': 'Hold to talk' }, icon('mic'));
+    this.talk = h('button.talk', { 'aria-label': tr('Hold to talk') }, icon('mic'));
     this.liveLine = h('div.live-line');
     this.input = h('input.input', {
-      placeholder: 'Or type a task for your agents…',
-      'aria-label': 'Message the orchestrator',
+      placeholder: tr('Or type a task for your agents…'),
+      'aria-label': tr('Message the orchestrator'),
       onkeydown: (ev) => {
         if (ev.key === 'Enter' && !ev.shiftKey) {
           ev.preventDefault();
@@ -88,7 +88,7 @@ export class OrchestratorView {
     });
     this.modeSeg = h('div.segmented');
     this.speakerBtn = h('button.icon-btn', { onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
-    this.hushBtn = h('button.btn.small.ghost.hidden', { onclick: () => this.voice.hush() }, icon('stop'), 'Stop speaking');
+    this.hushBtn = h('button.btn.small.ghost.hidden', { onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
     const dock = h(
       'div.dock',
       h(
@@ -97,8 +97,8 @@ export class OrchestratorView {
         h(
           'div.dock-right',
           this.liveLine,
-          h('div.composer', this.input, h('button.btn.primary', { onclick: () => this.send(), 'aria-label': 'Send' }, icon('send'))),
-          h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, h('span.grow'), h('span.kbd-hint', 'Hold Space to talk · Esc to stop')),
+          h('div.composer', this.input, h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send'))),
+          h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, h('span.grow'), h('span.kbd-hint', tr('Hold Space to talk · Esc to stop'))),
         ),
       ),
     );
@@ -116,6 +116,7 @@ export class OrchestratorView {
       on(['fleet', 'tasks', 'questions'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
+      on('voicelevel', (level) => this.talk.style.setProperty('--level', String(level))),
       on(['settings', 'voice'], () => {
         this.renderMode();
         this.renderVoice();
@@ -127,6 +128,9 @@ export class OrchestratorView {
     this.renderSide();
     this.renderMode();
     this.renderVoice();
+    // The side column shows ages ("2 min ago") that move on without any event.
+    const clock = setInterval(() => this.renderSide(), 30000);
+    this.unsubs.push(() => clearInterval(clock));
   }
 
   mounted() {
@@ -193,8 +197,8 @@ export class OrchestratorView {
     };
     clear(
       this.modeSeg,
-      h('button', { class: mode === 'ptt' ? 'on' : '', onclick: () => set('ptt') }, 'Push to talk'),
-      h('button', { class: mode === 'handsfree' ? 'on' : '', onclick: () => set('handsfree') }, 'Hands-free'),
+      h('button', { class: mode === 'ptt' ? 'on' : '', onclick: () => set('ptt') }, tr('Push to talk')),
+      h('button', { class: mode === 'handsfree' ? 'on' : '', onclick: () => set('handsfree') }, tr('Hands-free')),
     );
   }
 
@@ -203,30 +207,29 @@ export class OrchestratorView {
     const handsfree = state.settings.voice.mode === 'handsfree';
     this.talk.classList.toggle('listening', v.phase === 'listening');
     this.talk.classList.toggle('busy', v.phase === 'finishing');
-    this.talk.style.setProperty('--level', String(v.level ?? 0));
     this.talk.setAttribute(
       'aria-label',
-      v.phase === 'listening' ? 'Stop listening' : handsfree ? 'Start listening' : 'Hold to talk, or tap to start',
+      v.phase === 'listening' ? tr('Stop listening') : handsfree ? tr('Start listening') : tr('Hold to talk, or tap to start'),
     );
     clear(this.talk, icon(v.phase === 'listening' && handsfree ? 'stop' : 'mic'));
     let line;
     let hint = false;
-    if (v.phase === 'listening') line = v.live || (handsfree ? 'Listening. Just talk; tap to stop.' : 'Listening…');
-    else if (v.phase === 'finishing') line = v.live || 'Got it…';
+    if (v.phase === 'listening') line = v.live || (handsfree ? tr('Listening. Just talk; tap to stop.') : tr('Listening…'));
+    else if (v.phase === 'finishing') line = v.live || tr('Got it…');
     else {
       hint = true;
       const stt = state.voice?.stt;
       line = stt?.installed || state.settings.voice.stt.engine === 'browser'
         ? handsfree
-          ? 'Tap the microphone and talk. Vicar answers when you pause.'
-          : 'Hold the microphone (or Space) while you talk.'
-        : 'The speech model is not downloaded yet (Settings → Voice), so the browser recognizes your speech.';
+          ? tr('Tap the microphone and talk. Vicar answers when you pause.')
+          : tr('Hold the microphone (or Space) while you talk.')
+        : tr('The speech model is not downloaded yet (Settings → Voice), so the browser recognizes your speech.');
     }
     this.liveLine.textContent = line;
     this.liveLine.classList.toggle('hint', hint);
     clear(this.speakerBtn, icon(v.speakerOn ? 'speaker' : 'mute'));
     this.speakerBtn.classList.toggle('on', Boolean(v.speakerOn));
-    this.speakerBtn.title = v.speakerOn ? 'Voice replies on' : 'Voice replies off';
+    this.speakerBtn.title = v.speakerOn ? tr('Voice replies on') : tr('Voice replies off');
     this.speakerBtn.setAttribute('aria-label', this.speakerBtn.title);
     this.hushBtn.classList.toggle('hidden', !v.speaking);
   }
@@ -236,8 +239,8 @@ export class OrchestratorView {
     this.stopBtn.classList.toggle('hidden', !o.busy);
     this.termBtn.classList.toggle('hidden', !o.brainSession);
     this.termBtn.classList.toggle('primary', Boolean(o.brainWaiting));
-    const parts = [o.brainWaiting ? 'Waiting for your OK in its terminal' : (brainLabel() ?? 'No agent yet')];
-    if (o.busy) parts.push(o.queued ? `working, ${o.queued} queued` : 'working');
+    const parts = [o.brainWaiting ? tr('Waiting for your OK in its terminal') : (brainLabel() ?? tr('No agent yet'))];
+    if (o.busy) parts.push(o.queued ? tr('working, {n} queued', { n: o.queued }) : tr('working'));
     this.sub.textContent = parts.join(' · ');
   }
 
@@ -252,30 +255,35 @@ export class OrchestratorView {
 
   welcome() {
     const s = state.fleet.summary ?? {};
+    const count = (n, one, many) => tr(n === 1 ? one : many, { n });
     const status = s.agents
-      ? `${s.agents} agent${s.agents === 1 ? '' : 's'} on ${s.online} machine${s.online === 1 ? '' : 's'}${s.working ? `, ${s.working} working` : ''}${s.blocked ? `, ${s.blocked} waiting for you` : ''}.`
-      : 'No agents are running yet.';
+      ? [
+          tr('{agents} on {machines}', { agents: count(s.agents, '1 agent', '{n} agents'), machines: count(s.online, '1 machine', '{n} machines') }),
+          s.working ? tr('{n} working', { n: s.working }) : null,
+          s.blocked ? tr('{n} waiting for you', { n: s.blocked }) : null,
+        ].filter(Boolean).join(', ') + '.'
+      : tr('No agents are running yet.');
     const ask = (t) => h('li', h('button.btn.ghost.small', { onclick: () => ((this.input.value = t), this.input.focus()) }, `“${t}”`));
     return h(
       'div.welcome',
-      h('h2', 'What should your agents do?'),
-      h('p', status, ' Talk to Vicar, and it delegates to the right session, keeps track, and tells you when something is done or needs you.'),
+      h('h2', tr('What should your agents do?')),
+      h('p', status, tr(' Talk to Vicar, and it delegates to the right session, keeps track, and tells you when something is done or needs you.')),
       h(
         'ul',
         { style: { listStyle: 'none', padding: 0 } },
-        ask("What's everyone working on?"),
-        ask('Start Claude in ~/projects/shop and have it fix the failing tests.'),
-        ask('Tell the codex agent to commit its work, then summarize the diff.'),
-        ask('Who needs my input right now?'),
+        ask(tr("What's everyone working on?")),
+        ask(tr('Start Claude in ~/projects/shop and have it fix the failing tests.')),
+        ask(tr('Tell the codex agent to commit its work, then summarize the diff.')),
+        ask(tr('Who needs my input right now?')),
       ),
-      h('p.faint', { style: { fontSize: '13px' } }, 'To look at a session yourself, pick it on the left. Your messages there go straight to that agent.'),
+      h('p.faint', { style: { fontSize: '13px' } }, tr('To look at a session yourself, pick it on the left. Your messages there go straight to that agent.')),
     );
   }
 
   entryEl(e) {
     let el;
     if (e.role === 'user') {
-      el = h('div.entry.user', h('div.who', e.source === 'voice' ? 'You said' : 'You'), h('div.text', e.text));
+      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You')), h('div.text', e.text));
     } else if (e.role === 'event') {
       el = h('div.entry.event', e.text);
     } else if (e.role === 'system') {
@@ -296,7 +304,7 @@ export class OrchestratorView {
     const showText = e.text || (e.state === 'streaming' && !tools.length ? '' : null);
     clear(
       el,
-      h('div.who', 'Vicar', h('span', { style: { fontWeight: 400 } }, timeAgo(e.ts)), e.state === 'cancelled' ? h('span.badge', 'stopped') : null),
+      h('div.who', 'Vicar', h('span', { style: { fontWeight: 400 } }, timeAgo(e.ts)), e.state === 'cancelled' ? h('span.badge', tr('stopped')) : null),
       tools.length ? h('div.tools', tools) : null,
       showText !== null ? h('div.text', e.text ?? '') : null,
       e.error ? h('div.error', e.error) : null,
@@ -310,6 +318,12 @@ export class OrchestratorView {
       if (this.list.querySelector('.welcome')) clear(this.list);
       if (d.entry.role === 'system' && !d.entry.text) return;
       this.list.append(this.entryEl(d.entry));
+      // A tab left open for days should not keep every entry ever shown.
+      while (this.entryEls.size > 300) {
+        const [id, el] = this.entryEls.entries().next().value;
+        el.remove();
+        this.entryEls.delete(id);
+      }
     } else if (d.op === 'delta') {
       const el = this.entryEls.get(d.id);
       const text = el?.querySelector('.text');
@@ -318,12 +332,6 @@ export class OrchestratorView {
     } else if (d.entry) {
       const el = this.entryEls.get(d.id);
       if (el) this.fillAssistant(el, d.entry);
-      if (d.op === 'done' && d.entry.state === 'error' && d.entry.error && /api key|credential|not configured|sign in|login/i.test(d.entry.error)) {
-        toast('The orchestrator needs a model. Open Settings → Orchestrator.', {
-          level: 'warn',
-          action: { label: 'Open', run: () => this.ctx.openSettings('orchestrator') },
-        });
-      }
     }
     if (near || d.op === 'add') this.scrollToEnd();
   }
@@ -352,9 +360,9 @@ export class OrchestratorView {
           c.detail ? h('pre', c.detail) : null,
           h(
             'div.row',
-            h('button.btn.primary', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: true }) }, icon('check'), 'Yes, do it'),
-            h('button.btn', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: false }) }, 'No'),
-            h('span.faint', { style: { fontSize: '13px' } }, 'or say “yes” / “no”'),
+            h('button.btn.primary', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: true }) }, icon('check'), tr('Yes, do it')),
+            h('button.btn', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: false }) }, tr('No')),
+            h('span.faint', { style: { fontSize: '13px' } }, tr('or say “yes” / “no”')),
           ),
         ),
       ),
@@ -370,7 +378,7 @@ export class OrchestratorView {
     const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
     clear(
       this.side,
-      h('div.panel-title', 'Needs you'),
+      h('div.panel-title', tr('Needs you')),
       blocked.length
         ? h(
             'div.attention',
@@ -385,8 +393,8 @@ export class OrchestratorView {
                   ),
             ),
           )
-        : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, 'Nothing is waiting for you.'),
-      h('div.panel-title', 'Delegated tasks'),
+        : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, tr('Nothing is waiting for you.')),
+      h('div.panel-title', tr('Delegated tasks')),
       tasks.length
         ? tasks.map((t) =>
             h(
@@ -394,13 +402,13 @@ export class OrchestratorView {
               h(
                 'div.head',
                 h('button.btn.ghost.small', { style: { padding: 0, height: 'auto' }, onclick: () => open(t.sessionId) }, t.sessionLabel ?? t.sessionId),
-                h(`span.status-text.${t.state === 'blocked' ? 'blocked' : t.state === 'done' ? 'done' : t.state === 'working' || t.state === 'sent' ? 'working' : ''}`, t.state),
+                h(`span.status-text.${t.state === 'blocked' ? 'blocked' : t.state === 'done' ? 'done' : t.state === 'working' || t.state === 'sent' ? 'working' : ''}`, tr(t.state)),
               ),
               h('div.what', t.text),
               h('div.faint', { style: { fontSize: '12px' } }, timeAgo(t.updatedAt)),
             ),
           )
-        : h('p.faint', { style: { fontSize: '13px', margin: 0 } }, 'Tasks you give through Vicar show up here.'),
+        : h('p.faint', { style: { fontSize: '13px', margin: 0 } }, tr('Tasks you give through Vicar show up here.')),
     );
   }
 }

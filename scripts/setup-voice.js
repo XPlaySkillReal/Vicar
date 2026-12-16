@@ -12,7 +12,7 @@
 // Kokoro-82M (text-to-speech, Apache 2.0): downloaded from Hugging Face.
 
 import { paths, ensureDir } from '../src/config.js';
-import { KROKO_MODELS, installModel, isInstalled, modelFiles } from '../src/voice/kroko-models.js';
+import { KROKO_MODELS, installModel, isInstalled, modelFiles, recognizerConfig } from '../src/voice/kroko-models.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -47,12 +47,7 @@ async function setupKroko() {
   const started = Date.now();
   try {
     const { default: sherpa } = await import('sherpa-onnx-node');
-    const f = modelFiles(sttLang);
-    const rec = new sherpa.OnlineRecognizer({
-      featConfig: { sampleRate: 16000, featureDim: 80 },
-      modelConfig: { transducer: { encoder: f.encoder, decoder: f.decoder, joiner: f.joiner }, tokens: f.tokens, numThreads: 1, provider: 'cpu', debug: 0 },
-      decodingMethod: 'greedy_search',
-    });
+    const rec = new sherpa.OnlineRecognizer(recognizerConfig(modelFiles(sttLang), 1));
     const stream = rec.createStream();
     stream.acceptWaveform({ samples: new Float32Array(16000), sampleRate: 16000 });
     while (rec.isReady(stream)) rec.decode(stream);

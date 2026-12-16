@@ -36,7 +36,9 @@ export class VoicePipeline {
   }
 
   get engine() {
-    return this.settings.get().voice.tts.engine;
+    const { voice, language = 'en' } = this.settings.get();
+    // Kokoro speaks English only: the browser's voice takes over otherwise.
+    return voice.tts.engine === 'kokoro' && language !== 'en' ? 'browser' : voice.tts.engine;
   }
 
   /** Queue one sentence for playback on every client with its speaker on. */
@@ -47,13 +49,15 @@ export class VoicePipeline {
       this.hub.broadcast({ type: 'speak', text }, { audio: true });
       return;
     }
+    // Nobody would hear it: don't load the model or spend CPU on it.
+    if (!this.hub.hasListeners) return;
     const gen = this.gen;
-    const job = this.tts.synth(text);
+    const job = this.tts.synth(text, { stale: () => gen !== this.gen });
     this.queue = this.queue.then(async () => {
       try {
-        const { pcm, sampleRate } = await job;
+        const audio = await job;
         if (gen !== this.gen) return;
-        this.hub.sendAudio(pcm, sampleRate);
+        this.hub.sendAudio(audio.pcm, audio.sampleRate);
       } catch (err) {
         if (gen !== this.gen) return;
         log.warn(`TTS failed, falling back to browser speech: ${err.message}`);
@@ -66,7 +70,7 @@ export class VoicePipeline {
   silence() {
     this.gen += 1;
     for (const s of this.sentences.values()) s.flush();
-    this.hub.broadcast({ type: 'tts.stop' });
+    this.hub.stopSpeaking();
   }
 
   preload() {
@@ -118,7 +122,10 @@ export class VoicePipeline {
   feed(client, buffer) {
     const state = this.listening.get(client);
     if (!state?.stream) return;
-    const f32 = new Float32Array(buffer.buffer, buffer.byteOffset, Math.floor(buffer.byteLength / 4));
+    // ws hands out slices of its read buffer at any offset, but Float32Array
+    // needs a multiple of four: copy the samples out.
+    const end = buffer.byteOffset + (buffer.byteLength & ~3);
+    const f32 = new Float32Array(buffer.buffer.slice(buffer.byteOffset, end));
     state.stream.write(f32);
   }
 

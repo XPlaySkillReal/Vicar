@@ -56,7 +56,7 @@ test('vault never writes secrets in plain text', async () => {
     username: 'deploy',
     auth: { type: 'password', password: 'S3cr3t-P4ss' },
   });
-  vault.setSecret('anthropicApiKey', 'sk-ant-test-123456');
+  vault.setKey('spare', { privateKey: 'sk-ant-test-123456' });
   vault.setKey('default', { privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA', publicKey: 'ssh-ed25519 AAAA vicar' });
   const raw = fs.readFileSync(file, 'utf8');
   for (const needle of ['S3cr3t-P4ss', 'sk-ant-test', 'example.internal', 'deploy', 'PRIVATE KEY']) {
@@ -69,7 +69,7 @@ test('vault never writes secrets in plain text', async () => {
   const again = new Vault(file);
   again.unlock(vaultKey);
   assert.equal(again.getMachine('m1').auth.password, 'S3cr3t-P4ss');
-  assert.equal(again.getSecret('anthropicApiKey'), 'sk-ant-test-123456');
+  assert.equal(again.getKey('spare').privateKey, 'sk-ant-test-123456');
 });
 
 test('auth: setup, login, wrong password, rate limit, password change keeps the vault', async () => {
@@ -79,20 +79,20 @@ test('auth: setup, login, wrong password, rate limit, password change keeps the 
   await assert.rejects(auth.setup('short'), /at least 10/);
   const token = await auth.setup('correct horse battery');
   assert.ok(auth.validate(token));
-  vault.setSecret('anthropicApiKey', 'sk-ant-keepme');
+  vault.setKey('spare', { privateKey: 'sk-ant-keepme' });
 
   vault.lock();
   await assert.rejects(auth.login('nope nope nope', '1.2.3.4'), /wrong|incorrect/i);
   const t2 = await auth.login('correct horse battery', '1.2.3.4');
   assert.ok(auth.validate(t2));
-  assert.equal(vault.getSecret('anthropicApiKey'), 'sk-ant-keepme');
+  assert.equal(vault.getKey('spare').privateKey, 'sk-ant-keepme');
 
   const t3 = await auth.changePassword('correct horse battery', 'a brand new passphrase');
   assert.ok(auth.validate(t3));
   assert.ok(!auth.validate(t2), 'other sessions are signed out');
   vault.lock();
   await auth.login('a brand new passphrase', '1.2.3.4');
-  assert.equal(vault.getSecret('anthropicApiKey'), 'sk-ant-keepme');
+  assert.equal(vault.getKey('spare').privateKey, 'sk-ant-keepme');
 
   const stored = fs.readFileSync(path.join(dir, 'auth.json'), 'utf8');
   assert.ok(!stored.includes('brand new'));

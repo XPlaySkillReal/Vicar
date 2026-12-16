@@ -8,26 +8,42 @@ export class Mic {
     this.ctx = null;
     this.stream = null;
     this.node = null;
+    this.run = 0; // bumped by stop(), so a start still under way gives up
+    this.pending = false;
   }
 
   async start() {
-    if (this.ctx) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    this.ctx = new AudioContext();
-    await this.ctx.audioWorklet.addModule('/js/mic-worklet.js');
-    const src = this.ctx.createMediaStreamSource(this.stream);
-    this.node = new AudioWorkletNode(this.ctx, 'vicar-mic', { processorOptions: { targetRate: 16000 } });
-    this.node.port.onmessage = (ev) => {
-      const { samples, level } = ev.data;
-      this.onLevel?.(level);
-      this.onChunk?.(samples);
-    };
-    src.connect(this.node);
+    if (this.ctx || this.pending) return;
+    const run = ++this.run;
+    this.pending = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      // Released while the browser was still asking for the microphone.
+      if (run !== this.run) return stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      this.ctx = new AudioContext();
+      await this.ctx.audioWorklet.addModule('/js/mic-worklet.js');
+      if (run !== this.run) return;
+      const src = this.ctx.createMediaStreamSource(this.stream);
+      this.node = new AudioWorkletNode(this.ctx, 'vicar-mic', { processorOptions: { targetRate: 16000 } });
+      this.node.port.onmessage = (ev) => {
+        const { samples, level } = ev.data;
+        this.onLevel?.(level);
+        this.onChunk?.(samples);
+      };
+      src.connect(this.node);
+    } catch (err) {
+      if (run === this.run) throw err;
+    } finally {
+      if (run === this.run) this.pending = false;
+    }
   }
 
   stop() {
+    this.run += 1;
+    this.pending = false;
     this.node?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
@@ -36,7 +52,7 @@ export class Mic {
   }
 
   get active() {
-    return Boolean(this.ctx);
+    return Boolean(this.ctx) || this.pending;
   }
 }
 
@@ -47,7 +63,6 @@ export class Speaker {
     this.sources = new Set();
     this.onState = onState;
     this.enabled = true;
-    this.browserVoice = null;
   }
 
   ensure() {

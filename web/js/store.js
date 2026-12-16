@@ -1,5 +1,7 @@
 // App state with keyed change notifications.
 
+import { tr } from './i18n.js';
+
 const listeners = new Map();
 
 export const state = {
@@ -51,65 +53,22 @@ export function findSession(id) {
   return allSessions().find((s) => s.id === id) ?? null;
 }
 
-const GLYPHS = {
-  claude: 'Cl',
-  codex: 'Cx',
-  agy: 'Ag',
-  opencode: 'Oc',
-  pi: 'Pi',
-  omp: 'Op',
-  cursor: 'Cu',
-  copilot: 'Co',
-  amp: 'Am',
-  droid: 'Dr',
-  kimi: 'Ki',
-  kiro: 'Kr',
-  qwen: 'Qw',
-  grok: 'Gk',
-  hermes: 'He',
-  cline: 'Cn',
-  kilo: 'Kl',
-  letta: 'Le',
-  qodercli: 'Qo',
-  devin: 'Dv',
-  mastracode: 'Ma',
-  maki: 'Mk',
-  muse: 'Mu',
-};
+/** Names and badges come from the server's agent table (harnesses.js). */
+const preset = (agent) => state.boot?.presets?.harnesses?.[agent];
+const capitalize = (s) => s.replace(/^./, (c) => c.toUpperCase());
 
 export function glyph(agent) {
   if (!agent) return '$_';
-  return GLYPHS[agent] ?? agent.slice(0, 2).replace(/^./, (c) => c.toUpperCase());
+  return preset(agent)?.glyph ?? capitalize(agent.slice(0, 2));
 }
 
-const AGENT_NAMES = {
-  claude: 'Claude Code',
-  codex: 'Codex',
-  agy: 'Antigravity',
-  opencode: 'OpenCode',
-  pi: 'pi',
-  omp: 'oh-my-pi',
-  cursor: 'Cursor',
-  copilot: 'Copilot',
-  amp: 'Amp',
-  droid: 'Droid',
-  kimi: 'Kimi Code',
-  kiro: 'Kiro',
-  qwen: 'Qwen Code',
-  grok: 'Grok',
-  hermes: 'Hermes',
-  cline: 'Cline',
-  kilo: 'Kilo',
-  letta: 'Letta Code',
-  qodercli: 'Qoder',
-  devin: 'Devin',
-  mastracode: 'Mastra Code',
-  maki: 'Maki',
-  muse: 'Muse Code',
-};
-
 export function agentName(agent) {
-  return AGENT_NAMES[agent] ?? (agent ? agent[0].toUpperCase() + agent.slice(1) : 'Shell');
+  return preset(agent)?.short ?? (agent ? capitalize(agent) : 'Shell');
+}
+
+/** A folder for display: the home directory becomes "~". */
+export function tildify(dir) {
+  return dir?.replace(/^\/(root|home\/[^/]+)/, '~');
 }
 
 export function sessionTitle(s) {
@@ -120,11 +79,11 @@ export function sessionTitle(s) {
 export function brainLabel() {
   const srv = state.orchestrator;
   if (srv?.brain) return srv.brain;
-  if (srv?.brainStarting) return 'Starting the orchestrator agent…';
-  if (srv?.brainError) return 'Orchestrator agent not running';
+  if (srv?.brainStarting) return tr('Starting the orchestrator agent…');
+  if (srv?.brainError) return tr('Orchestrator agent not running');
   const o = state.settings?.orchestrator;
   if (!o) return null;
-  return o.agent && o.agent !== 'auto' ? `${state.boot?.presets?.harnesses?.[o.agent] ?? o.agent}` : 'Looking for an agent…';
+  return o.agent && o.agent !== 'auto' ? (preset(o.agent)?.label ?? o.agent) : tr('Looking for an agent…');
 }
 
 export const STATUS_LABEL = {

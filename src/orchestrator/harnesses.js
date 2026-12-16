@@ -3,7 +3,7 @@
 // a pane, Vicar types into it and the agent uses Vicar's `vicar` command in
 // its own shell.
 //
-// For each agent: its name, the program herdr starts (`herdr agent start
+// For each agent: its name (and two-letter badge in the web UI), the program herdr starts (`herdr agent start
 // --kind`), and how Vicar lets it run `vicar` without asking each time:
 // start options (`args`) and/or settings files in the orchestrator's own folder
 // (`files`). Both only pre-approve the `vicar` command; everything else keeps
@@ -15,12 +15,14 @@ const json = (v) => JSON.stringify(v, null, 2) + '\n';
 
 export const HARNESSES = {
   claude: {
+    glyph: 'Cl',
     label: 'Claude Code',
     bin: 'claude',
     args: (cli) => ['--allowedTools', `Bash(${cli}:*)`],
     login: 'claude auth login',
   },
   codex: {
+    glyph: 'Cx',
     label: 'Codex',
     bin: 'codex',
     // Sandboxed to its own folder, without approval prompts, but allowed to
@@ -29,36 +31,41 @@ export const HARNESSES = {
     login: 'codex login',
   },
   opencode: {
+    glyph: 'Oc',
     label: 'OpenCode',
     bin: 'opencode',
     // Other shell commands ask first.
     files: (cli) => ({ 'opencode.json': json({ $schema: 'https://opencode.ai/config.json', permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
   },
   agy: {
+    short: 'Antigravity', glyph: 'Ag',
     label: 'Antigravity CLI',
     bin: 'agy',
     // Session-only settings; never written to the user's settings.json.
     args: (cli) => ['--settings', JSON.stringify({ permissions: { allow: [`command(${cli})`] } })],
     login: 'agy login',
   },
-  pi: { label: 'pi', bin: 'pi' }, // no permission prompts
-  omp: { label: 'oh-my-pi', bin: 'omp' }, // no permission prompts
+  pi: { glyph: 'Pi', label: 'pi', bin: 'pi' }, // no permission prompts
   copilot: {
+    short: 'Copilot', glyph: 'Co',
     label: 'GitHub Copilot CLI',
     bin: 'copilot',
     args: (cli) => ['--allow-tool', `shell(${cli}:*)`],
   },
   cursor: {
+    short: 'Cursor', glyph: 'Cu',
     label: 'Cursor CLI',
     bin: 'cursor-agent',
     files: (cli) => ({ '.cursor/cli.json': json({ permissions: { allow: [`Shell(${cli})`, 'Shell(vicar)'], deny: [] } }) }),
   },
   qwen: {
+    glyph: 'Qw',
     label: 'Qwen Code',
     bin: 'qwen',
     args: (cli) => ['--allowed-tools', `Bash(${cli})`, `Bash(${cli} *)`],
   },
   amp: {
+    glyph: 'Am',
     label: 'Amp',
     bin: 'amp',
     files: (cli) => ({
@@ -68,45 +75,56 @@ export const HARNESSES = {
     }),
   },
   droid: {
+    short: 'Droid', glyph: 'Dr',
     label: 'Factory Droid',
     bin: 'droid',
     files: (cli) => ({ '.factory/settings.json': json({ commandAllowlist: [cli] }) }),
   },
   kilo: {
+    short: 'Kilo', glyph: 'Kl',
     label: 'Kilo CLI',
     bin: 'kilo',
     files: (cli) => ({ '.kilo/kilo.json': json({ permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
   },
   letta: {
+    glyph: 'Le',
     label: 'Letta Code',
     bin: 'letta',
     files: (cli) => ({ '.letta/settings.json': json({ permissions: { allow: [`Bash(${cli}:*)`] } }) }),
   },
   qodercli: {
+    short: 'Qoder', glyph: 'Qo',
     label: 'Qoder CLI',
     bin: 'qodercli',
     files: (cli) => ({ '.qoder/settings.json': json({ permissions: { allow: [`Bash(${cli})`, `Bash(${cli}:*)`] } }) }),
   },
   devin: {
+    short: 'Devin', glyph: 'Dv',
     label: 'Devin CLI',
     bin: 'devin',
     files: (cli) => ({ '.devin/config.json': json({ permissions: { allow: [`Exec(${cli})`] } }) }),
   },
-  hermes: { label: 'Hermes Agent', bin: 'hermes' }, // only asks for dangerous commands
-  kimi: { label: 'Kimi Code', bin: 'kimi' },
-  kiro: { label: 'Kiro CLI', bin: 'kiro-cli' },
-  grok: { label: 'Grok Build', bin: 'grok' },
-  cline: { label: 'Cline CLI', bin: 'cline' },
-  mastracode: { label: 'Mastra Code', bin: 'mastracode' },
-  maki: { label: 'Maki', bin: 'maki' },
-  muse: { label: 'Muse Code', bin: 'muse' },
+  hermes: { short: 'Hermes', glyph: 'He', label: 'Hermes Agent', bin: 'hermes' }, // only asks for dangerous commands
+  kimi: { glyph: 'Ki', label: 'Kimi Code', bin: 'kimi' },
+  kiro: { short: 'Kiro', glyph: 'Kr', label: 'Kiro CLI', bin: 'kiro-cli' },
+  grok: { short: 'Grok', glyph: 'Gk', label: 'Grok Build', bin: 'grok' },
+  cline: { short: 'Cline', glyph: 'Cn', label: 'Cline CLI', bin: 'cline' },
+  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp' }, // no permission prompts
+  mastracode: { glyph: 'Ma', label: 'Mastra Code', bin: 'mastracode' },
+  maki: { glyph: 'Mk', label: 'Maki', bin: 'maki' },
+  muse: { glyph: 'Mu', label: 'Muse Code', bin: 'muse' },
 };
 
-/** Every agent kind Vicar offers (herdr knows a few more; Gemini CLI is left out on purpose). */
+/**
+ * Every agent kind Vicar offers (herdr knows a few more; Gemini CLI is left out
+ * on purpose), in the order "Automatic" prefers when nothing else decides.
+ */
 export const AGENT_KINDS = Object.keys(HARNESSES);
 
-/** Preferred order for "Automatic" when nothing else decides. */
-export const PREFERRED = ['claude', 'codex', 'opencode', 'agy', 'pi', 'copilot', 'cursor', 'qwen', 'amp', 'droid', 'kilo', 'letta', 'qodercli', 'devin', 'hermes', 'kimi', 'kiro', 'grok', 'cline', 'omp', 'mastracode', 'maki', 'muse'];
+/** What the web UI needs to name the agents. */
+export function harnessPresets() {
+  return Object.fromEntries(Object.entries(HARNESSES).map(([kind, h]) => [kind, { label: h.label, short: h.short ?? h.label, glyph: h.glyph }]));
+}
 
 export function harnessLabel(kind) {
   return HARNESSES[kind]?.label ?? kind;
@@ -151,10 +169,6 @@ export function splitArgs(s) {
   return out;
 }
 
-export function allKinds() {
-  return [...new Set([...PREFERRED, ...AGENT_KINDS])];
-}
-
 export function isKnownKind(kind) {
   return Object.hasOwn(HARNESSES, kind);
 }
@@ -172,19 +186,13 @@ const cache = new Map(); // host.id -> { at, result }
 export async function detectHarnesses(host, { refresh = false } = {}) {
   const hit = cache.get(host.id);
   if (!refresh && hit && Date.now() - hit.at < TTL_MS) return hit.result;
-  const kinds = allKinds();
-  const bins = await host.findCommands(kinds.map(harnessBin));
+  const bins = await host.findCommands(AGENT_KINDS.map(harnessBin));
   const result = new Map();
-  for (const kind of kinds) result.set(kind, { installed: bins.has(harnessBin(kind)), signedIn: null });
+  for (const kind of AGENT_KINDS) result.set(kind, { installed: bins.has(harnessBin(kind)), signedIn: null });
   const logins = await host.loginStatus({ claude: bins.has('claude'), codex: bins.has('codex') }).catch(() => ({}));
   for (const [kind, signedIn] of Object.entries(logins)) {
     if (result.has(kind) && signedIn !== null && signedIn !== undefined) result.get(kind).signedIn = signedIn;
   }
   cache.set(host.id, { at: Date.now(), result });
   return result;
-}
-
-export function forgetDetection(hostId) {
-  if (hostId) cache.delete(hostId);
-  else cache.clear();
 }

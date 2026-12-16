@@ -13,12 +13,12 @@ const log = logger('tls');
 
 export async function loadTls() {
   if (process.env.VICAR_TLS_CERT && process.env.VICAR_TLS_KEY) {
-    return { cert: fs.readFileSync(process.env.VICAR_TLS_CERT), key: fs.readFileSync(process.env.VICAR_TLS_KEY), selfSigned: false };
+    return { cert: fs.readFileSync(process.env.VICAR_TLS_CERT), key: fs.readFileSync(process.env.VICAR_TLS_KEY) };
   }
   const certFile = path.join(paths.tlsDir, 'cert.pem');
   const keyFile = path.join(paths.tlsDir, 'key.pem');
   if (fs.existsSync(certFile) && fs.existsSync(keyFile)) {
-    return { cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile), selfSigned: true };
+    return { cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) };
   }
   ensureDir(paths.tlsDir);
   const host = os.hostname();
@@ -47,5 +47,5 @@ export async function loadTls() {
   writeFileAtomic(certFile, pems.cert, 0o644);
   writeFileAtomic(keyFile, pems.private, 0o600);
   log.info(`created a self-signed certificate (${pems.fingerprint})`);
-  return { cert: pems.cert, key: pems.private, selfSigned: true };
+  return { cert: pems.cert, key: pems.private };
 }

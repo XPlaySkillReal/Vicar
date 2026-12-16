@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { SentenceStream, speakable } from '../src/voice/speech.js';
+import { VoicePipeline } from '../src/voice/pipeline.js';
 
 test('sentences are emitted as soon as they are complete', () => {
   const s = new SentenceStream();
@@ -19,4 +21,16 @@ test('speakable text drops markdown, links and ids', () => {
   assert.equal(speakable('**Done.** See https://example.com/x for `npm test`'), 'Done. See a link for npm test');
   assert.equal(speakable('Session m_abc/w1:p2 is idle'), 'Session is idle');
   assert.equal(speakable('Edited /home/me/projects/shop/src/app.ts'), 'Edited app.ts');
+});
+
+test('microphone audio is taken at any byte offset', () => {
+  const voice = new VoicePipeline({ orchestrator: new EventEmitter() });
+  const got = [];
+  const client = {};
+  voice.listening.set(client, { stream: { write: (samples) => got.push([...samples]) } });
+  // WebSocket payloads are slices of a larger read buffer.
+  const bytes = Buffer.from(new Float32Array([0.5, -0.25]).buffer);
+  const packet = Buffer.concat([Buffer.alloc(3), bytes]);
+  voice.feed(client, packet.subarray(3));
+  assert.deepEqual(got, [[0.5, -0.25]]);
 });

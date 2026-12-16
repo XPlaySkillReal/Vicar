@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { Duplex } from 'node:stream';
 import path from 'node:path';
 import { tempDir, fakeHerdr } from './helpers.js';
 import { herdrRequest, herdrSubscribe, normalizeEventName, HerdrError } from '../src/herdr/rpc.js';
-import { pickSocketPath, shWrap } from '../src/herdr/transports.js';
+import { pickSocketPath } from '../src/herdr/transports.js';
+import { shWrap } from '../src/shell.js';
 
 const sock = path.join(tempDir(), 'herdr.sock');
 const open = () => net.createConnection(sock);
@@ -60,4 +62,19 @@ test('socket discovery picks the right herdr session', () => {
 
 test('shell wrapping survives single quotes', () => {
   assert.equal(shWrap("echo 'hi'"), `sh -c 'echo '\\''hi'\\'''`);
+});
+
+test('a character split between two chunks stays whole', async () => {
+  const bytes = Buffer.from(JSON.stringify({ result: { text: 'Prüfung läuft ✓' } }) + '\n');
+  const cut = bytes.indexOf(Buffer.from('ü')) + 1; // inside the two bytes of "ü"
+  const split = async () =>
+    new Duplex({
+      read() {},
+      write(chunk, enc, done) {
+        done();
+        this.push(bytes.subarray(0, cut));
+        setImmediate(() => this.push(bytes.subarray(cut)));
+      },
+    });
+  assert.deepEqual(await herdrRequest(split, 'pane.read'), { text: 'Prüfung läuft ✓' });
 });

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { logger } from '../log.js';
 import { KROKO_MODELS, KROKO_MODEL_SIZE, installModel, installedLanguages, isInstalled, modelFiles, removeModel } from './kroko-models.js';
+import { tr } from '../../web/js/i18n.js';
 
 export { KROKO_MODELS } from './kroko-models.js';
 
@@ -35,7 +36,7 @@ function engineAvailable() {
   } catch {
     return {
       ok: false,
-      reason: `The speech engine has no build for ${process.platform}-${process.arch} here. Run "npm install" again, or use an external Kroko server.`,
+      reason: tr('The speech engine has no build for {platform} here. Run "npm install" again, or use an external Kroko server.', { platform: `${process.platform}-${process.arch}` }),
     };
   }
 }
@@ -101,7 +102,7 @@ export class KrokoService extends EventEmitter {
       })
       .catch((err) => {
         log.warn(`model download for ${lang} failed: ${err.message}`);
-        this.error = `Download failed: ${err.message}`;
+        this.error = tr('Download failed: {error}', { error: err.message });
         throw err;
       })
       .finally(() => {
@@ -163,7 +164,7 @@ export class KrokoService extends EventEmitter {
     }
     if (!isInstalled(lang)) {
       this.error = null;
-      return Promise.reject(new Error(`The Kroko model for "${lang}" is not downloaded yet. Settings → Voice → Download.`));
+      return Promise.reject(new Error(tr('The Kroko model for "{lang}" is not downloaded yet. Settings → Voice → Download.', { lang })));
     }
     log.info(`loading Kroko (${lang})`);
     const child = fork(WORKER, [], {
@@ -180,7 +181,7 @@ export class KrokoService extends EventEmitter {
 
     this.loading = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error('The speech model took too long to load'));
+        reject(new Error(tr('The speech model took too long to load')));
         if (this.child === child) this.stop();
       }, LOAD_TIMEOUT);
       child.on('message', (msg) => {
@@ -191,7 +192,7 @@ export class KrokoService extends EventEmitter {
           resolve();
         } else if (msg?.type === 'fatal') {
           clearTimeout(timer);
-          this.error = `Speech model failed to load: ${msg.message}`;
+          this.error = tr('Speech model failed to load: {error}', { error: msg.message });
           reject(new Error(this.error));
         } else this.route(msg);
       });

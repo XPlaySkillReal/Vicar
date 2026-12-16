@@ -9,11 +9,14 @@
 // No adapter, SDK or API key is involved, so every agent works the same way,
 // on the machine Vicar runs on or on any server connected over Vicar's SSH.
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { LOCAL_ID } from '../herdr/fleet.js';
-import { PREFERRED, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind } from './harnesses.js';
+import { agentStatus, openPane, readPane } from '../herdr/pane.js';
+import { AGENT_KINDS, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind } from './harnesses.js';
 import { promptAgent, startInPane, waitForAgent } from './launch.js';
 import { instructions, primer } from './prompt.js';
 import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
 const log = logger('brain');
 export const BRAIN_NAME = 'vicar';
@@ -22,10 +25,8 @@ const TURN_MS = 15 * 60 * 1000;
 const READY_MS = 90 * 1000;
 const POLL_MS = 1500;
 const READ_LINES = 300;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const BLOCKED_TEXT =
-  'The orchestrator agent is waiting for an answer in its own terminal. Open it with the Terminal button and answer it.';
+const BLOCKED_TEXT = 'The orchestrator agent is waiting for an answer in its own terminal. Open it with the Terminal button and answer it.';
 const APPROVAL_TEXT = 'I need your OK before I can go on. Answer the question shown here, or in my terminal; I continue as soon as you do.';
 
 export class HerdrBrain {
@@ -41,7 +42,7 @@ export class HerdrBrain {
     this.fleet = fleet;
     this.bridge = bridge;
     this.hostFor = hostFor;
-    this.state = null; // { machineId, paneId, kind, dir, cli, auto }
+    this.state = null; // { machineId, paneId, kind, dir, cli }
     this.restartKey = null;
     this.langKey = null;
     this.token = null;
@@ -84,16 +85,16 @@ export class HerdrBrain {
   async attach() {
     const cfg = this.config();
     const machine = this.fleet.get(cfg.machine);
-    if (!machine) throw new Error('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.');
+    if (!machine) throw new Error(tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
     if (machine.status !== 'online') {
-      throw new Error(`${machine.label} is ${machine.status === 'error' ? 'not reachable' : machine.status}${machine.error ? ` (${machine.error})` : ''}.`);
+      const state = tr(machine.status === 'error' ? 'not reachable' : machine.status);
+      throw new Error(`${tr('{machine} is {state}', { machine: machine.label, state })}${machine.error ? ` (${machine.error})` : ''}.`);
     }
     const host = this.hostFor(machine);
     const dir = await host.workDir();
     const own = this.findOwn(machine, dir);
-    const auto = cfg.agent === 'auto';
-    const kind = auto ? await this.pickKind(machine, host, own) : cfg.agent;
-    if (!isKnownKind(kind)) throw new Error(`Vicar does not support "${kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.`);
+    const kind = cfg.agent === 'auto' ? await this.pickKind(machine, host, own) : cfg.agent;
+    if (!isKnownKind(kind)) throw new Error(tr('Vicar does not support "{kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.', { kind }));
     const restartKey = JSON.stringify([machine.id, kind, cfg.args]);
     const langKey = cfg.language;
 
@@ -130,7 +131,7 @@ export class HerdrBrain {
       this.primed = false;
       log.info(`started ${harnessLabel(kind)} on ${machine.label} (${paneId})`);
     }
-    this.state = { machineId: machine.id, paneId, kind, dir, cli, auto };
+    this.state = { machineId: machine.id, paneId, kind, dir, cli };
     this.restartKey = restartKey;
     this.langKey = langKey;
     return this.state;
@@ -141,7 +142,7 @@ export class HerdrBrain {
     const a = machine.snapshot.agents.find((x) => x.name === BRAIN_NAME && isKnownKind(x.agent));
     if (!a) return null;
     if (a.cwd !== dir && a.foreground_cwd !== dir) {
-      throw new Error(`Another session on ${machine.label} is already named "${BRAIN_NAME}". Rename it so Vicar can start its orchestrator there.`);
+      throw new Error(tr('Another session on {machine} is already named "{name}". Rename it so Vicar can start its orchestrator there.', { machine: machine.label, name: BRAIN_NAME }));
     }
     return a;
   }
@@ -176,22 +177,17 @@ export class HerdrBrain {
       .map(([k]) => k)
       .filter((k) => found?.get(k)?.signedIn !== false);
     if (used.length) return used[0];
-    for (const k of PREFERRED) {
+    for (const k of AGENT_KINDS) {
       const f = found?.get(k);
       if (f?.installed && f.signedIn !== false) return k;
     }
     throw new Error(
-      `No coding agent found on ${machine.label}. Install and sign in to Claude Code, Codex, OpenCode, Antigravity, pi or another agent there, ` +
-        'or pick one in Settings → Orchestrator.',
+      tr('No coding agent found on {machine}. Install and sign in to Claude Code, Codex, OpenCode, Antigravity, pi or another agent there, or pick one in Settings → Orchestrator.', { machine: machine.label }),
     );
   }
 
   async startAgent(machine, kind, dir, cli, extra) {
-    const ws = machine.snapshot.workspaces.find((w) => w.label === WORKSPACE_LABEL);
-    const res = ws
-      ? await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd: dir, label: 'orchestrator', focus: false })
-      : await machine.call('workspace.create', { cwd: dir, label: WORKSPACE_LABEL, focus: false });
-    const paneId = res.root_pane.pane_id;
+    const paneId = await openPane(machine, { workspaceLabel: WORKSPACE_LABEL, cwd: dir, tabLabel: 'orchestrator' });
     try {
       await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: harnessArgs(kind, cli, extra) });
       await this.waitReady(machine, paneId, dir, kind);
@@ -215,15 +211,13 @@ export class HerdrBrain {
         continue;
       }
       throw new Error(
-        `${harnessLabel(kind)} is waiting at a startup screen on ${machine.label} (a sign-in, perhaps). ` +
-          'Open the Vicar workspace in herdr and finish it there, then send your message again.',
+        tr('{agent} is waiting at a startup screen on {machine} (a sign-in, perhaps). Open the Vicar workspace in herdr and finish it there, then send your message again.', { agent: harnessLabel(kind), machine: machine.label }),
       );
     }
   }
 
   async answerTrust(machine, paneId, dir) {
-    const res = await machine.call('agent.read', { target: paneId, source: 'visible' }).catch(() => null);
-    const keys = trustKeys(res?.read?.text ?? '', dir);
+    const keys = trustKeys(await readPane(machine, paneId, { agent: true, source: 'visible' }), dir);
     if (!keys) return false;
     await machine.call('agent.send_keys', { target: paneId, keys });
     log.info('trusted the orchestrator folder at the agent startup question');
@@ -236,13 +230,8 @@ export class HerdrBrain {
     return m?.snapshot.agents.find((a) => a.pane_id === this.state.paneId)?.agent_status ?? null;
   }
 
-  async read(machine, paneId) {
-    try {
-      const res = await machine.call('agent.read', { target: paneId, source: 'recent_unwrapped', lines: READ_LINES });
-      return res.read?.text ?? '';
-    } catch {
-      return '';
-    }
+  read(machine, paneId) {
+    return readPane(machine, paneId, { agent: true, source: 'recent_unwrapped', lines: READ_LINES });
   }
 
   /**
@@ -255,9 +244,9 @@ export class HerdrBrain {
     let status = this.status();
     if (status === 'working') {
       await machine.call('agent.wait', { target: st.paneId, timeout_ms: 120000 }, { timeoutMs: 125000 }).catch(() => {});
-      status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status ?? status;
+      status = (await agentStatus(machine, st.paneId)) ?? status;
     }
-    if (status === 'blocked') throw new Error(BLOCKED_TEXT);
+    if (status === 'blocked') throw new Error(tr(BLOCKED_TEXT));
     const before = quiet ? '' : await this.read(machine, st.paneId);
     const text = this.primed ? content : `${primer(st.dir)}\n\n${content}`;
     this.current = { emit, said: false };
@@ -286,17 +275,17 @@ export class HerdrBrain {
           }
           if (!told) {
             told = true;
-            emit({ type: 'text', delta: APPROVAL_TEXT });
+            emit({ type: 'text', delta: tr(APPROVAL_TEXT) });
             emit({ type: 'break' });
           }
           setWaiting(true);
           if (Date.now() > deadline) throw Object.assign(new Error('timeout'), { code: 'timeout' });
           await sleep(POLL_MS);
-          status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status ?? 'blocked';
+          status = (await agentStatus(machine, st.paneId)) ?? 'blocked';
           if (status !== 'blocked') setWaiting(false);
           if (status === 'working') {
             await machine.call('agent.wait', { target: st.paneId, timeout_ms: Math.max(1000, deadline - Date.now()) }, { timeoutMs: Math.max(1000, deadline - Date.now()) + 15000 });
-            status = (await machine.call('agent.get', { target: st.paneId }).catch(() => null))?.agent?.agent_status;
+            status = await agentStatus(machine, st.paneId);
           }
         }
       } finally {
@@ -313,12 +302,12 @@ export class HerdrBrain {
         }
       }
     } catch (err) {
-      if (err.code === 'agent_blocked') throw new Error(BLOCKED_TEXT);
-      if (err.code === 'agent_prompt_stalled') throw new Error('The orchestrator agent did not react to the message. Open its session in the Vicar workspace to check it.');
-      if (err.code === 'timeout') throw new Error('The orchestrator agent is still busy after 15 minutes.');
+      if (err.code === 'agent_blocked') throw new Error(tr(BLOCKED_TEXT));
+      if (err.code === 'agent_prompt_stalled') throw new Error(tr('The orchestrator agent did not react to the message. Open its session in the Vicar workspace to check it.'));
+      if (err.code === 'timeout') throw new Error(tr('The orchestrator agent is still busy after 15 minutes.'));
       if (/not found|no (live )?agent|unknown (agent|target|pane)/i.test(err.message)) {
         this.state = null;
-        throw new Error('The orchestrator agent was closed. It starts again with your next message.');
+        throw new Error(tr('The orchestrator agent was closed. It starts again with your next message.'));
       }
       throw err;
     } finally {
