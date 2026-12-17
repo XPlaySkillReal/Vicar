@@ -1,0 +1,207 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { tempDir } from './helpers.js';
+import { Transcript, blocksAbove, entryBlocks, transcriptRef } from '../src/herdr/transcript.js';
+import { Hub } from '../src/hub.js';
+
+const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
+const CWD = '/home/user/shop';
+
+const user = (content, extra = {}) => ({ type: 'user', cwd: CWD, message: { role: 'user', content }, ...extra });
+const assistant = (...content) => ({ type: 'assistant', cwd: CWD, message: { role: 'assistant', content } });
+const text = (t) => ({ type: 'text', text: t });
+const toolUse = (id, name, input) => ({ type: 'tool_use', id, name, input });
+const toolResult = (id, content, isError = false) => user([{ type: 'tool_result', tool_use_id: id, content, is_error: isError }]);
+
+function lines(entries) {
+  const tools = new Map();
+  return entries.flatMap((e) => entryBlocks(e, tools)).flatMap((b) => b.lines);
+}
+
+test('a transcript reads the way Claude Code shows it', () => {
+  assert.deepEqual(
+    lines([
+      user('Add a dark theme\nand keep the colors'),
+      assistant({ type: 'thinking', thinking: 'secret' }, text('I will add it.')),
+      assistant(toolUse('t1', 'Read', { file_path: `${CWD}/src/theme.css` })),
+      toolResult('t1', 'a\nb\nc\nd'),
+      assistant(toolUse('t2', 'Bash', { command: 'npm test\necho done' })),
+      toolResult('t2', 'ok 1\nok 2\nok 3\nok 4\nok 5'),
+      assistant(toolUse('t3', 'Edit', { file_path: `${CWD}/src/theme.css` })),
+      toolResult('t3', 'String not found', true),
+    ]),
+    [
+      '❯ Add a dark theme',
+      '  and keep the colors',
+      '● I will add it.',
+      '● Read(src/theme.css)',
+      '  ⎿  Read 4 lines',
+      '● Bash(npm test)',
+      '  ⎿  ok 1',
+      '     ok 2',
+      '     ok 3',
+      '     … +2 lines',
+      '● Update(src/theme.css)',
+      '  ⎿  Error: String not found',
+    ],
+  );
+});
+
+test('commands show, what Claude hides stays hidden', () => {
+  assert.deepEqual(
+    lines([
+      user('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
+      user('<local-command-stdout>Set model to Opus</local-command-stdout>'),
+      user('<system-reminder>internal</system-reminder>'),
+      user('Continue where you left off.', { isMeta: true }),
+      { ...assistant(text('from a subagent')), isSidechain: true },
+      { type: 'api-request-blob', message: { role: 'assistant', content: [text('copy')] } },
+      assistant(toolUse('m1', 'mcp__files__search', { query: 'logo' })),
+    ]),
+    ['❯ /model opus', '  ⎿  Set model to Opus', '● files - search (MCP)(logo)'],
+  );
+});
+
+test('the screen is placed in the conversation by its first known line', () => {
+  const tools = new Map();
+  const blocks = [
+    user('First question'),
+    assistant(text('**First** answer, long enough')),
+    user('Second question'),
+    assistant(text('Second answer that wraps on the screen because it is long')),
+  ].flatMap((e) => entryBlocks(e, tools));
+  const screen = [
+    '  answer, long enough', // the end of a block that started above
+    '',
+    '❯ Second question',
+    '',
+    '● Second answer that wraps on the',
+    '  screen because it is long',
+    '──────────────',
+    '❯ First question', // the input box: not conversation
+    '──────────────',
+  ].join('\n');
+  assert.equal(blocksAbove(blocks, screen), 2);
+  // Markdown is drawn, not shown: matched by letters and digits.
+  assert.equal(blocksAbove(blocks, '● First answer, long enough'), 1);
+  // Nothing known on the screen: everything stays above it.
+  assert.equal(blocksAbove(blocks, 'just some output'), 4);
+});
+
+test('a transcript is read from the end, then only what was added', async (t) => {
+  const home = tempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home;
+  t.after(() => (prev === undefined ? delete process.env.CLAUDE_CONFIG_DIR : (process.env.CLAUDE_CONFIG_DIR = prev)));
+  const dir = path.join(home, 'projects', '-home-user-shop');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${ID}.jsonl`);
+  const row = (e) => JSON.stringify(e) + '\n';
+  fs.writeFileSync(file, row(user('Hello')) + row(assistant(text('Hi there'))));
+
+  const machine = { def: { kind: 'local' } };
+  const agent = { agent: 'claude', agent_session: { kind: 'id', value: ID } };
+  assert.equal(transcriptRef(machine, { ...agent, agent: 'codex' }), null);
+  assert.equal(transcriptRef(machine, { ...agent, agent_session: { kind: 'id', value: '../../etc/passwd' } }), null);
+  assert.equal(transcriptRef({ def: { kind: 'openssh' } }, agent), null);
+
+  const tx = new Transcript(transcriptRef(machine, agent));
+  assert.equal(await tx.refresh(), true);
+  assert.equal(tx.render().text, '❯ Hello\n\n● Hi there');
+  assert.equal(tx.render().more, false);
+
+  // A line still being written waits for its end.
+  const next = row(user('Ümlaut ✓'));
+  fs.appendFileSync(file, next.slice(0, 12));
+  await tx.refresh();
+  assert.equal(tx.blocks.length, 2);
+  fs.appendFileSync(file, next.slice(12));
+  await tx.refresh();
+  assert.equal(tx.render().text, '❯ Hello\n\n● Hi there\n\n❯ Ümlaut ✓');
+  assert.equal(tx.render(tx.blocks.length, 2).text, '❯ Ümlaut ✓');
+  assert.equal(tx.render(tx.blocks.length, 2).more, true);
+
+  // A window that starts inside the file drops its first, partial line, and grows on request.
+  const small = new Transcript(transcriptRef(machine, agent));
+  small.window = Buffer.byteLength(next) + 5;
+  await small.refresh();
+  assert.equal(small.render().text, '❯ Ümlaut ✓');
+  assert.equal(small.truncated, true);
+  assert.equal(small.grow(), true);
+  await small.refresh();
+  assert.equal(small.render().text, '❯ Hello\n\n● Hi there\n\n❯ Ümlaut ✓');
+  assert.equal(small.truncated, false);
+  assert.equal(small.grow(), false);
+});
+
+test('screens of Claude Code take the conversation from the transcript, others more scrollback on request', async (t) => {
+  const home = tempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home;
+  t.after(() => (prev === undefined ? delete process.env.CLAUDE_CONFIG_DIR : (process.env.CLAUDE_CONFIG_DIR = prev)));
+  const dir = path.join(home, 'projects', 'p');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${ID}.jsonl`), [user('Old question'), assistant(text('Old answer')), user('New question')].map((e) => JSON.stringify(e)).join('\n') + '\n');
+
+  const scrollback = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
+  const reads = [];
+  const machine = {
+    def: { kind: 'local' },
+    snapshot: { agents: [{ pane_id: 'p1', agent: 'claude', agent_session: { kind: 'id', value: ID } }, { pane_id: 'p2', agent: 'codex' }] },
+    async call(method, params) {
+      reads.push(params);
+      if (params.pane_id === 'p1') return { read: { text: '❯ New question\n\n✻ Thinking…' } };
+      if (params.source === 'visible') return { read: { text: 'screen 1\nscreen 2' } };
+      return { read: { text: [...scrollback.slice(-(params.lines - 2)), 'screen 1', 'screen 2'].join('\n') } };
+    },
+  };
+  const hub = new Hub({ fleet: { locate: (id) => ({ machine, paneId: id.split('/')[1] }) } });
+
+  const claude = await hub.readScreen('m/p1', 'screen');
+  assert.equal(claude.source, 'transcript');
+  assert.equal(claude.history, '❯ Old question\n\n● Old answer\n');
+  assert.equal(claude.more, false);
+  assert.ok(!reads.some((r) => r.pane_id === 'p1' && r.source === 'recent'), 'no terminal scrollback read for Claude');
+
+  const codex = await hub.readScreen('m/p2', 'screen');
+  assert.equal(codex.history.split('\n').length, 500);
+  assert.equal(codex.more, true);
+  const deeper = await hub.readScreen('m/p2', 'screen', null, 2000);
+  assert.equal(deeper.history.split('\n').length, 2000);
+  assert.equal(deeper.history.split('\n').at(-1), 'line 2999');
+});
+
+test('over SSH the transcript is found and read with one sh command', async (t) => {
+  const home = tempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.claude', 'projects', '-srv-shop');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${ID}.jsonl`);
+  const row = (e) => JSON.stringify(e) + '\n';
+  fs.writeFileSync(file, row(user('Über SSH ✓')) + row(assistant(text('Answer'))));
+  // The SSH channel, played by a local shell in that home.
+  const commands = [];
+  const exec = (cmd) =>
+    new Promise((resolve, reject) => {
+      commands.push(cmd);
+      execFile('sh', ['-c', cmd], { env: { HOME: home, PATH: process.env.PATH } }, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+  const ssh = { def: { kind: 'ssh' }, transport: { exec } };
+  const tx = new Transcript(transcriptRef(ssh, { agent: 'claude', agent_session: { kind: 'id', value: ID } }));
+  assert.equal(await tx.refresh(), true);
+  assert.equal(tx.file, file);
+  assert.equal(tx.render().text, '❯ Über SSH ✓\n\n● Answer');
+  fs.appendFileSync(file, row(user('Next')));
+  await tx.refresh();
+  assert.equal(tx.render().text, '❯ Über SSH ✓\n\n● Answer\n\n❯ Next');
+  assert.equal(commands.length, 2);
+
+  const gone = new Transcript(transcriptRef(ssh, { agent: 'claude', agent_session: { kind: 'id', value: '11111111-2222-3333-4444-555555555555' } }));
+  assert.equal(await gone.refresh(), false);
+  assert.equal(gone.available, false); // tried again only after a while
+});

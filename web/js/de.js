@@ -168,7 +168,7 @@ export default {
   "Send": "Senden",
   "What the terminal shows now": "Was das Terminal gerade zeigt",
   "Screen": "Bildschirm",
-  "Scrollback, unwrapped": "Verlauf, ohne Umbrüche",
+  "Everything so far, as plain text": "Alles bisher, als reiner Text",
   "History": "Verlauf",
   "Session not found": "Sitzung nicht gefunden",
   "It may have been closed. Pick another one on the left.": "Vielleicht wurde sie geschlossen. Wähle links eine andere.",

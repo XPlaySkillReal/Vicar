@@ -1324,7 +1324,8 @@ button.q-opt.q-decline:hover:not(:disabled) {
   overscroll-behavior: contain;
 }
 
-.terminal pre {
+.terminal pre,
+.terminal .term-history {
   margin: 0;
   padding: 14px 16px;
   font: 13px/1.45 ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
@@ -1336,6 +1337,15 @@ button.q-opt.q-decline:hover:not(:disabled) {
 .terminal .term-history {
   padding-bottom: 0;
   color: color-mix(in srgb, var(--term-text) 72%, transparent);
+}
+
+/* Claude Code's conversation, from its transcript: as readable as the screen */
+.terminal .term-history.transcript {
+  color: var(--term-text);
+}
+
+.terminal .term-history:has(+ pre[hidden]) {
+  padding-bottom: 14px;
 }
 
 .terminal .term-history:not([hidden]) + pre {

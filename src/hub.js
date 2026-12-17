@@ -4,6 +4,7 @@
 
 import { WebSocketServer } from 'ws';
 import { tr } from '../web/js/i18n.js';
+import { Transcript, transcriptRef } from './herdr/transcript.js';
 import { logger } from './log.js';
 
 const log = logger('hub');
@@ -14,7 +15,8 @@ export class Hub {
     this.fleet = fleet;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
     this.clients = new Set();
-    this.watchers = new Map(); // key -> { clients:Set, timer, last: { text } | { error } }
+    this.watchers = new Map(); // key -> { clients:Set, timer, depth, last: { text } | { error } }
+    this.transcripts = new Map(); // sessionId -> Transcript (Claude Code sessions)
     this.speakingUntil = 0;
     this.handlers = {};
   }
@@ -58,6 +60,7 @@ export class Hub {
       if (msg.type === 'audio') client.audio = Boolean(msg.enabled);
       else if (msg.type === 'watch') this.watch(client, msg.session, msg.mode);
       else if (msg.type === 'unwatch') this.unwatch(client);
+      else if (msg.type === 'more' || msg.type === 'less') this.setDepth(client, msg.type === 'more');
       else this.handlers.message?.(client, msg);
     });
     ws.on('close', () => {
@@ -101,29 +104,51 @@ export class Hub {
     client.watch = key;
     let w = this.watchers.get(key);
     if (!w) {
-      w = { clients: new Set(), timer: null, last: null, sessionId, mode };
+      w = { key, clients: new Set(), timer: null, running: false, last: null, sessionId, mode, depth: baseDepth(mode), force: false };
       this.watchers.set(key, w);
-      const tick = async () => {
+      w.tick = async () => {
+        w.running = true;
         let next;
         try {
-          next = await this.readScreen(sessionId, mode, w.last);
+          next = await this.readScreen(sessionId, mode, w.force ? null : w.last, w.depth);
         } catch (err) {
           next = { error: err.message };
         }
+        w.force = false;
+        w.running = false;
         // Only news is sent, errors included; the scrollback only when it changed.
-        if (!w.last || next.text !== w.last.text || next.error !== w.last.error || next.history !== w.last.history) {
-          const msg = { type: 'screen', session: sessionId, mode, text: next.text, error: next.error };
-          if (next.history !== undefined && next.history !== w.last?.history) msg.history = next.history;
+        const last = w.last;
+        if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more) {
           w.last = next;
+          const msg = screenMessage(w, !last || next.history !== last.history);
           for (const c of w.clients) c.send(msg);
         }
-        if (this.watchers.get(key) === w) w.timer = setTimeout(tick, 700);
+        if (this.watchers.get(key) === w) w.timer = setTimeout(w.tick, w.force ? 0 : 700);
       };
-      w.timer = setTimeout(tick, 0);
+      w.timer = setTimeout(w.tick, 0);
     } else if (w.last) {
-      client.send({ type: 'screen', session: sessionId, mode, text: w.last.text, error: w.last.error, history: w.last.history });
+      client.send(screenMessage(w, true));
     }
     w.clients.add(client);
+  }
+
+  /**
+   * Scrolled to the top of what Vicar shows (`more`): four times as much,
+   * up to MAX_DEPTH lines; back at the bottom: the usual amount again.
+   */
+  setDepth(client, more) {
+    const w = this.watchers.get(client.watch);
+    if (!w) return;
+    const depth = more ? Math.min(w.depth * 4, MAX_DEPTH) : baseDepth(w.mode);
+    // A transcript holds a window of the file: past it, read further back.
+    const tx = this.transcripts.get(w.sessionId);
+    const grew = more && tx?.loaded && tx.lineCount() <= depth && tx.grow();
+    if (depth === w.depth && !grew) return;
+    w.depth = depth;
+    w.force = true;
+    if (w.running) return; // the read under way is followed by one at once
+    clearTimeout(w.timer);
+    w.timer = setTimeout(w.tick, 0);
   }
 
   unwatch(client) {
@@ -136,6 +161,7 @@ export class Hub {
     if (!w.clients.size) {
       clearTimeout(w.timer);
       this.watchers.delete(key);
+      if (![...this.watchers.values()].some((o) => o.sessionId === w.sessionId)) this.transcripts.delete(w.sessionId);
     }
   }
 
@@ -145,20 +171,49 @@ export class Hub {
    * plain lines that scrolled off above it (read again only when the screen
    * changed), and 'history' the whole scrollback, unwrapped.
    */
-  async readScreen(sessionId, mode, last = null) {
+  async readScreen(sessionId, mode, last = null, depth = baseDepth(mode)) {
     const { machine, paneId } = this.fleet.locate(sessionId);
     if (!machine) throw new Error(tr('Machine is not connected'));
     const read = (params) => machine.call('pane.read', { pane_id: paneId, ...params }, { timeoutMs: 8000 }).then((r) => r.read?.text ?? '');
-    if (mode === 'history') return { text: await read({ source: 'recent_unwrapped', lines: 1500, format: 'text' }) };
+    const tx = this.transcriptFor(sessionId, machine, paneId);
+    if (mode === 'history') {
+      if (tx && (await tx.refresh())) return { ...tx.render(tx.blocks.length, depth), source: 'transcript' };
+      const text = await read({ source: 'recent_unwrapped', lines: depth, format: 'text' });
+      return { text, more: lineCount(text) >= depth };
+    }
     const text = await read({ source: 'visible', format: 'ansi', strip_ansi: false });
     if (last && !last.error && last.text === text) return last;
-    const recent = await read({ source: 'recent', lines: SCROLLBACK_LINES, format: 'text' }).catch(() => '');
-    const history = scrollbackAbove(recent, stripAnsi(text));
-    // Agents that redraw everything (Claude Code) clear the scrollback for a
-    // moment first; keep the old one through that instead of letting the
-    // view collapse and jump.
-    if (!history && last?.history && (last.emptyReads ?? 0) < 3) return { text, history: last.history, emptyReads: (last.emptyReads ?? 0) + 1 };
-    return { text, history };
+    const plain = stripAnsi(text);
+    if (tx && (await tx.refresh({ minGapMs: 1500 }))) {
+      const { text: history, more } = tx.render(tx.above(plain), depth);
+      // A blank line between the conversation and the screen, as between messages.
+      return { text, history: history && history + '\n', more, source: 'transcript' };
+    }
+    // Lots of scrollback is read only when asked for, and then not on every change.
+    if (last?.history !== undefined && depth > BASE_DEPTH.screen && Date.now() - (last.readAt ?? 0) < 3000) return { ...last, text };
+    const recent = await read({ source: 'recent', lines: depth + lineCount(plain), format: 'text' }).catch(() => '');
+    const history = scrollbackAbove(recent, plain);
+    const more = lineCount(recent) >= depth + lineCount(plain);
+    // Agents that redraw everything clear the scrollback for a moment first;
+    // keep the old one through that instead of letting the view collapse and jump.
+    if (!history && last?.history && (last.emptyReads ?? 0) < 3) return { text, history: last.history, more: last.more, emptyReads: (last.emptyReads ?? 0) + 1, readAt: last.readAt };
+    return { text, history, more, readAt: Date.now() };
+  }
+
+  /** Claude Code sessions: their transcript, while it can be read. */
+  transcriptFor(sessionId, machine, paneId) {
+    const agent = machine.snapshot?.agents?.find((a) => a.pane_id === paneId);
+    const ref = transcriptRef(machine, agent);
+    let tx = this.transcripts.get(sessionId);
+    if (!ref) {
+      this.transcripts.delete(sessionId);
+      return null;
+    }
+    if (!tx || tx.id !== ref.id) {
+      tx = new Transcript(ref);
+      this.transcripts.set(sessionId, tx);
+    }
+    return tx.available ? tx : null;
   }
 
   closeAll() {
@@ -169,7 +224,25 @@ export class Hub {
   }
 }
 
-const SCROLLBACK_LINES = 500;
+// Lines of scrollback shown at first, and at most after asking for more.
+const BASE_DEPTH = { screen: 500, history: 2000 };
+const MAX_DEPTH = 32000;
+
+function baseDepth(mode) {
+  return BASE_DEPTH[mode] ?? BASE_DEPTH.screen;
+}
+
+function lineCount(text) {
+  return text ? String(text).replace(/\n+$/, '').split('\n').length : 0;
+}
+
+/** What a browser gets: the scrollback only when it changed (or it is new). */
+function screenMessage(w, withHistory) {
+  const { text, error, history, more, source } = w.last;
+  const msg = { type: 'screen', session: w.sessionId, mode: w.mode, text, error, more: Boolean(more), source: source ?? 'terminal' };
+  if (withHistory && history !== undefined) msg.history = history;
+  return msg;
+}
 
 function stripAnsi(text) {
   return String(text).replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, '');

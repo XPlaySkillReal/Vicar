@@ -42,8 +42,12 @@ export class SessionView {
       h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
     );
     this.pre = h('pre');
-    this.hist = h('pre.term-history', { hidden: true });
+    // Scrollback above the live screen, one element per line so that loading
+    // more above (or dropping old lines) keeps what you are reading in place.
+    this.hist = h('div.term-history', { hidden: true });
     this.history = '';
+    this.histLines = [];
+    this.more = false;
     this.term = h('div.terminal', { tabindex: 0, 'aria-label': tr('Terminal output') }, h('div.term-empty', tr('Loading…')));
     // Follow the newest output unless you scrolled up to read; keep doing so
     // while the box below grows, a question card comes and goes, or the
@@ -54,6 +58,11 @@ export class SessionView {
       // may have grown again: still at the bottom as far as you are concerned.
       if (this.term.scrollTop === this.autoTop) this.stuck = true;
       else this.stuck = this.term.scrollHeight - this.term.scrollTop - this.term.clientHeight < 40;
+      this.maybeMore();
+      this.maybeLess();
+      // Far up: a way back down.
+      const far = this.term.scrollHeight - this.term.scrollTop - this.term.clientHeight > this.term.clientHeight;
+      this.latestBtn.hidden = !(this.agentPages || far);
     });
     this.resizeObs = new ResizeObserver(() => this.stuck && this.toBottom());
     this.resizeObs.observe(this.term);
@@ -152,6 +161,8 @@ export class SessionView {
   }
 
   destroy() {
+    clearTimeout(this.moreTimer);
+    clearTimeout(this.lessTimer);
     this.resizeObs.disconnect();
     document.removeEventListener('keydown', this.keyHandler);
     this.unsubs.forEach((u) => u());
@@ -173,8 +184,11 @@ export class SessionView {
       this.mode = m;
       this.lastText = null;
       this.history = '';
+      this.histLines = [];
       this.hist.textContent = '';
       this.hist.hidden = true;
+      this.more = false;
+      this.grown = false;
       this.stuck = true;
       clear(this.term, h('div.term-empty', tr('Loading…')));
       this.renderMode();
@@ -183,7 +197,7 @@ export class SessionView {
     clear(
       this.modeSeg,
       h('button', { class: this.mode === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Screen')),
-      h('button', { class: this.mode === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Scrollback, unwrapped') }, tr('History')),
+      h('button', { class: this.mode === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Everything so far, as plain text') }, tr('History')),
     );
   }
 
@@ -218,26 +232,130 @@ export class SessionView {
     if (msg.error) {
       clear(this.term, h('div.term-empty', msg.error));
       this.lastText = null;
+      this.history = '';
+      this.histLines = [];
+      this.hist.textContent = '';
       return;
     }
-    const history = msg.history ?? this.history;
-    if (msg.text === this.lastText && history === this.history) return;
+    this.more = Boolean(msg.more);
+    this.source = msg.source;
+    this.hist.classList.toggle('transcript', msg.source === 'transcript');
+    // History mode is all scrollback; Screen mode the live screen below it.
+    const history = this.mode === 'history' ? msg.text : (msg.history ?? this.history);
+    const text = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
+    if (!this.term.contains(this.hist)) clear(this.term, this.hist, this.pre);
     if (history !== this.history) {
       this.history = history;
-      // What scrolled off the screen: plain text, above the live screen.
-      this.hist.textContent = history;
-      this.hist.hidden = !history;
+      this.moreAsked = false;
+      this.setHistory(history);
     }
-    this.lastText = msg.text;
-    const text = this.mode === 'screen' ? msg.text.replace(/\s+$/, '') : msg.text;
-    this.pre.innerHTML = ansiToHtml(text) || ' ';
-    if (!this.term.contains(this.pre)) clear(this.term, this.mode === 'screen' ? this.hist : null, this.pre);
+    if (text !== this.lastText) {
+      this.lastText = text;
+      this.pre.innerHTML = ansiToHtml(text) || ' ';
+      this.pre.hidden = this.mode === 'history';
+    }
     if (this.stuck) this.toBottom();
+    else this.maybeMore();
+  }
+
+  /**
+   * Swap the scrollback with as few changes as possible (lines added above,
+   * added below, or dropped above) and keep the line you are reading where
+   * it is on the screen.
+   */
+  setHistory(text) {
+    const next = text ? text.split('\n') : [];
+    const prev = this.histLines;
+    const box = this.hist;
+    const anchor = this.stuck ? null : this.firstVisibleLine();
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    const line = (t) => {
+      if (!t) return h('div', ' ');
+      // Indentation and a leading marker (● ❯ ⎿) become a hanging indent, so
+      // wrapped lines stay under their text instead of starting at the edge.
+      const m = /^( *)([●❯⎿!] +)?/.exec(t);
+      const pad = m[1].length;
+      const hang = m[2]?.length ?? 0;
+      if (!pad && !hang) return h('div', t);
+      const el = h('div', t.slice(pad));
+      el.style.paddingLeft = `${pad + hang}ch`;
+      if (hang) el.style.textIndent = `-${hang}ch`;
+      return el;
+    };
+    let pre = 0;
+    while (pre < prev.length && pre < next.length && prev[pre] === next[pre]) pre++;
+    let suf = 0;
+    while (suf < prev.length - pre && suf < next.length - pre && prev[prev.length - 1 - suf] === next[next.length - 1 - suf]) suf++;
+    // Old lines dropped above and new ones added below: find where the rest starts.
+    let drop = -1;
+    if (pre === 0 && suf === 0 && prev.length && next.length) {
+      for (let k = 1; k < prev.length; k++) {
+        if (prev[k] !== next[0] || prev.length - k > next.length) continue;
+        let same = true;
+        for (let i = k; i < prev.length && same; i++) same = prev[i] === next[i - k];
+        if (same) {
+          drop = k;
+          break;
+        }
+      }
+    }
+    if (drop > 0) {
+      for (let i = 0; i < drop; i++) box.firstChild.remove();
+      box.append(...next.slice(prev.length - drop).map(line));
+    } else {
+      const kids = [...box.children];
+      for (let i = pre; i < prev.length - suf; i++) kids[i].remove();
+      const added = next.slice(pre, next.length - suf).map(line);
+      const before = kids[prev.length - suf] ?? null;
+      for (const el of added) box.insertBefore(el, before);
+    }
+    this.histLines = next;
+    box.hidden = !next.length;
+    if (anchor?.isConnected) this.term.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+  }
+
+  /** The first scrollback line at the top of the view (binary search: lines are in order). */
+  firstVisibleLine() {
+    const kids = this.hist.children;
+    if (this.hist.hidden || !kids.length) return null;
+    const top = this.term.getBoundingClientRect().top;
+    let lo = 0;
+    let hi = kids.length - 1;
+    if (kids[hi].getBoundingClientRect().bottom <= top) return null;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (kids[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    return kids[lo];
+  }
+
+  /** Near the top of what is loaded: ask for more. */
+  maybeMore() {
+    if (!this.more || this.moreAsked || this.term.scrollTop > 800) return;
+    this.moreAsked = true;
+    this.grown = true;
+    this.ctx.socket.send({ type: 'more' });
+    clearTimeout(this.moreTimer);
+    this.moreTimer = setTimeout(() => (this.moreAsked = false), 5000);
+  }
+
+  /** Back at the newest output for a while: the usual amount of scrollback again. */
+  maybeLess() {
+    if (!this.grown || !this.stuck || this.lessTimer) return;
+    this.lessTimer = setTimeout(() => {
+      this.lessTimer = null;
+      if (!this.stuck || !this.grown) return;
+      this.grown = false;
+      this.ctx.socket.send({ type: 'less' });
+    }, 15000);
   }
 
   /** Scrolled up past everything Vicar has: page the agent's own view back. */
   pastTop() {
     if (this.term.scrollTop > 0 || this.mode !== 'screen' || !this.session?.agent) return;
+    // Only once Vicar has nothing more of its own; a transcript is all of it.
+    if (this.more || this.source === 'transcript') return;
     const now = Date.now();
     if (now - (this.pagedAt ?? 0) < 350) return;
     this.pagedAt = now;
@@ -253,8 +371,9 @@ export class SessionView {
     this.stuck = true;
     this.toBottom();
     // Claude Code jumps with Ctrl+End; elsewhere page down as often as up.
+    if (!n) return;
     if (this.session?.agent === 'claude') this.key('ctrl+end');
-    else if (n) this.key(...Array(Math.min(n + 1, 12)).fill('pagedown'));
+    else this.key(...Array(Math.min(n + 1, 12)).fill('pagedown'));
   }
 
   toBottom() {
