@@ -13,7 +13,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { LOCAL_ID } from '../herdr/fleet.js';
 import { agentStatus, openPane, readPane } from '../herdr/pane.js';
 import { AGENT_KINDS, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind } from './harnesses.js';
-import { promptAgent, startInPane, waitForAgent } from './launch.js';
+import { promptAgent, readyAfterTrust, startInPane } from './launch.js';
+
+export { trustKeys } from './launch.js';
 import { instructions, primer } from './prompt.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -42,7 +44,7 @@ export class HerdrBrain {
     this.fleet = fleet;
     this.bridge = bridge;
     this.hostFor = hostFor;
-    this.state = null; // { machineId, paneId, kind, dir, cli }
+    this.state = null; // { machineId, paneId, kind, dir, cli, model }
     this.restartKey = null;
     this.langKey = null;
     this.token = null;
@@ -54,7 +56,7 @@ export class HerdrBrain {
 
   config() {
     const o = this.settings.get().orchestrator;
-    return { machine: o.machine || LOCAL_ID, agent: o.agent || 'auto', args: o.args || '', language: o.language || 'English' };
+    return { machine: o.machine || LOCAL_ID, agent: o.agent || 'auto', args: o.args || '', models: o.models ?? {}, language: o.language || 'English' };
   }
 
   /** "Claude Code on development" */
@@ -95,7 +97,8 @@ export class HerdrBrain {
     const own = this.findOwn(machine, dir);
     const kind = cfg.agent === 'auto' ? await this.pickKind(machine, host, own) : cfg.agent;
     if (!isKnownKind(kind)) throw new Error(tr('Vicar does not support "{kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.', { kind }));
-    const restartKey = JSON.stringify([machine.id, kind, cfg.args]);
+    const model = String(cfg.models[kind] ?? '').trim();
+    const restartKey = JSON.stringify([machine.id, kind, cfg.args, model]);
     const langKey = cfg.language;
 
     if (this.state && own?.pane_id === this.state.paneId && own.agent === kind && this.restartKey === restartKey && this.langKey === langKey) {
@@ -126,12 +129,12 @@ export class HerdrBrain {
       this.stopOld(machine);
       // The old agent is gone; if the new one fails to start, nothing runs.
       this.state = null;
-      paneId = await this.startAgent(machine, kind, dir, cli, cfg.args);
+      paneId = await this.startAgent(machine, kind, dir, cli, cfg.args, model);
       this.turns = 0;
       this.primed = false;
       log.info(`started ${harnessLabel(kind)} on ${machine.label} (${paneId})`);
     }
-    this.state = { machineId: machine.id, paneId, kind, dir, cli };
+    this.state = { machineId: machine.id, paneId, kind, dir, cli, model };
     this.restartKey = restartKey;
     this.langKey = langKey;
     return this.state;
@@ -186,10 +189,10 @@ export class HerdrBrain {
     );
   }
 
-  async startAgent(machine, kind, dir, cli, extra) {
+  async startAgent(machine, kind, dir, cli, extra, model) {
     const paneId = await openPane(machine, { workspaceLabel: WORKSPACE_LABEL, cwd: dir, tabLabel: 'orchestrator' });
     try {
-      await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: harnessArgs(kind, cli, extra) });
+      await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: harnessArgs(kind, cli, extra, model) });
       await this.waitReady(machine, paneId, dir, kind);
     } catch (err) {
       await this.closePane(machine, paneId);
@@ -201,27 +204,14 @@ export class HerdrBrain {
     return paneId;
   }
 
-  /** Wait until the agent takes input; accept the "trust this folder?" question for our own folder. */
+  /** Wait until the agent takes input; its "trust this folder?" question about our own folder is answered. */
   async waitReady(machine, paneId, dir, kind) {
-    for (let trustAnswers = 0; ; trustAnswers++) {
-      const st = await waitForAgent(machine, paneId, kind, { timeoutMs: READY_MS });
-      if (st !== 'blocked') return;
-      if (trustAnswers < 2 && (await this.answerTrust(machine, paneId, dir))) {
-        await sleep(1500);
-        continue;
-      }
+    const st = await readyAfterTrust(machine, paneId, kind, dir, { timeoutMs: READY_MS });
+    if (st === 'blocked') {
       throw new Error(
         tr('{agent} is waiting at a startup screen on {machine} (a sign-in, perhaps). Open the Vicar workspace in herdr and finish it there, then send your message again.', { agent: harnessLabel(kind), machine: machine.label }),
       );
     }
-  }
-
-  async answerTrust(machine, paneId, dir) {
-    const keys = trustKeys(await readPane(machine, paneId, { agent: true, source: 'visible' }), dir);
-    if (!keys) return false;
-    await machine.call('agent.send_keys', { target: paneId, keys });
-    log.info('trusted the orchestrator folder at the agent startup question');
-    return true;
   }
 
   status() {
@@ -341,43 +331,6 @@ export class HerdrBrain {
 }
 
 // --- screen helpers ------------------------------------------------------------------
-
-/**
- * Keys that pick the "yes, trust" option of a folder-trust question, if the
- * screen shows one about the orchestrator's own folder. Otherwise null.
- */
-export function trustKeys(screen, dir) {
-  if (!/trust/i.test(screen)) return null;
-  const base = String(dir).split(/[\\/]/).filter(Boolean).pop();
-  if (!screen.includes(dir) && !(base && screen.includes(base)) && !/this (folder|directory|workspace|project)/i.test(screen)) return null;
-  const lines = screen.split('\n');
-  const MARK = /^(\s*)([❯›>▶➤●◉])\s+(\S.*?)\s*$/;
-  // Try each highlighted line: the one inside the option list is the cursor.
-  for (let h = 0; h < lines.length; h++) {
-    const marked = lines[h].match(MARK);
-    if (!marked) continue;
-    const col = lines[h].indexOf(marked[3]);
-    const optionAt = (i) => {
-      const l = lines[i];
-      if (l === undefined || !l.trim()) return null;
-      const m = l.match(MARK);
-      if (m) return m[3];
-      return l.length - l.trimStart().length === col ? l.trim() : null;
-    };
-    let start = h;
-    while (start > 0 && optionAt(start - 1) !== null) start--;
-    let end = h;
-    while (end < lines.length - 1 && optionAt(end + 1) !== null) end++;
-    const options = [];
-    for (let i = start; i <= end; i++) options.push(optionAt(i));
-    if (options.length < 2) continue;
-    const yes = options.findIndex((o) => /\b(yes|trust)\b/i.test(o) && !/\b(no|not|don'?t|exit|quit|parent|cancel)\b/i.test(o));
-    if (yes < 0) continue;
-    const delta = yes - (h - start);
-    return [...Array(Math.abs(delta)).fill(delta > 0 ? 'down' : 'up'), 'enter'];
-  }
-  return null;
-}
 
 const CHROME = [
   /^[\s─━═│┃╹╻▀▄█▌▐┌┐└┘├┤┬┴┼╭╮╯╰╔╗╚╝║_-]*$/,

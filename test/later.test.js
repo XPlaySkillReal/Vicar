@@ -1,0 +1,82 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Later } from '../src/herdr/later.js';
+
+function fakeFleet(status = 'working') {
+  const fleet = new EventEmitter();
+  fleet.session = { id: 'local/w1:p1', status };
+  fleet.resolve = (ref) => {
+    if (ref !== fleet.session.id) throw new Error('no such session');
+    return { session: fleet.session };
+  };
+  fleet.finish = (to = 'done') => {
+    const from = fleet.session.status;
+    fleet.session.status = to;
+    fleet.emit('agent-status', { session: fleet.session, from, to });
+  };
+  return fleet;
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('send when done: waits for the turn to end, then one prompt per turn', async () => {
+  const fleet = fakeFleet('working');
+  const sent = [];
+  const later = new Later({ fleet, send: async (_s, text) => sent.push(text) });
+  later.add('local/w1:p1', 'first');
+  later.add('local/w1:p1', 'second');
+  await tick();
+  assert.deepEqual(sent, [], 'nothing while it works');
+  assert.equal(later.list().length, 2);
+
+  fleet.finish('blocked');
+  await tick();
+  assert.deepEqual(sent, [], 'a question holds the queue');
+
+  fleet.finish('done');
+  await tick();
+  assert.deepEqual(sent, ['first']);
+  assert.equal(later.list().length, 1);
+
+  // Still "done" from before: the next one waits for the turn it started.
+  fleet.emit('change');
+  await tick();
+  assert.deepEqual(sent, ['first']);
+  fleet.finish('working');
+  fleet.finish('idle');
+  await tick();
+  assert.deepEqual(sent, ['first', 'second']);
+  later.close();
+});
+
+test('send when done: sent at once when the agent is free, cancel works, errors keep it', async () => {
+  const fleet = fakeFleet('idle');
+  const sent = [];
+  let fail = true;
+  const later = new Later({
+    fleet,
+    send: async (_s, text) => {
+      if (fail) throw new Error('pane gone');
+      sent.push(text);
+    },
+  });
+  later.add('local/w1:p1', 'now');
+  await tick();
+  assert.equal(later.list()[0].error, 'pane gone', 'kept with the reason');
+
+  const item = later.add('local/w1:p1', 'never');
+  assert.equal(later.cancel(item.id), true);
+  assert.equal(later.cancel(item.id), false);
+  fleet.emit('change');
+  await tick();
+  assert.equal(later.list().length, 1, 'no new try right after a failure');
+
+  fail = false;
+  fleet.finish('done');
+  await tick();
+  assert.deepEqual(sent, ['now']);
+  assert.deepEqual(later.list(), []);
+  assert.throws(() => later.add('local/w1:p1', '   '), /Empty/);
+  later.close();
+});

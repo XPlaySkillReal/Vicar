@@ -1,0 +1,29 @@
+user@dev:~/projects/shop# agy
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       user@example.com (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (High)
+   ▄▀▀    ▀▀▄     ~/projects/shop
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use your tool for asking the user a multiple-choice question (question tool / ask user tool) exactly once: ask which
+  colour the logo should have, with options red, green and blue. Do nothing else.
+
+▸ Thought for 3s, 334 tokens
+  Request restricts action strictly to querying logo color preferences via a single prompt. Initial impulse leans t...
+
+? Which colour should the logo have?
+
+Question
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which colour should the logo have?
+
+> 1. red
+  2. green
+  3. blue
+  4. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                           auto · Gemini 4 Hydrogen · high

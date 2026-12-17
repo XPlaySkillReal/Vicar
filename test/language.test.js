@@ -46,12 +46,14 @@ test('every translated text has a German entry with the same placeholders', () =
   assert.deepEqual(Object.entries(DE).filter(([en, de]) => holes(en) !== holes(de)), []);
 });
 
-test('German mode translates and speaks with the browser voice', () => {
+test('German mode translates; the browser speaks until a German voice is downloaded', () => {
   try {
     setLanguage('de');
     assert.equal(tr('{title}? Say yes or no.', { title: 'X' }), 'X? Sag ja oder nein.');
-    const settings = { get: () => ({ language: 'de', voice: { tts: { engine: 'kokoro' } } }) };
-    assert.equal(new VoicePipeline({ settings, orchestrator: new EventEmitter() }).engine, 'browser');
+    const settings = { get: () => ({ language: 'de', voice: { tts: { engine: 'server' } } }) };
+    const pipeline = (canSpeak) => new VoicePipeline({ settings, orchestrator: new EventEmitter(), tts: { canSpeak: () => canSpeak } });
+    assert.equal(pipeline(false).engine, 'browser');
+    assert.equal(pipeline(true).engine, 'server');
   } finally {
     setLanguage('en');
   }

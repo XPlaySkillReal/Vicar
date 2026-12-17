@@ -14,6 +14,7 @@ export const paths = {
   auth: path.join(DATA_DIR, 'auth.json'),
   vault: path.join(DATA_DIR, 'vault.json'),
   tasks: path.join(DATA_DIR, 'tasks.json'),
+  devices: path.join(DATA_DIR, 'devices.json'),
   tlsDir: path.join(DATA_DIR, 'tls'),
   runDir: path.join(DATA_DIR, 'run'),
   voiceDir: path.join(DATA_DIR, 'voice'),
@@ -40,6 +41,9 @@ export const DEFAULT_SETTINGS = {
     machine: 'local',
     agent: 'auto',
     args: '', // extra command-line arguments for that agent
+    // The model per agent kind, e.g. { claude: 'opus', opencode: 'provider/model' };
+    // missing or empty = the agent's own default. Changing it restarts the agent.
+    models: {},
     language: 'English',
     confirmDangerous: true,
   },
@@ -55,8 +59,11 @@ export const DEFAULT_SETTINGS = {
       krokoUrl: '', // empty = managed local sidecar
     },
     tts: {
-      engine: 'kokoro', // kokoro | browser | off
-      voice: 'af_heart',
+      // server = Vicar's own voice where Vicar runs (English: Kokoro, German: Piper);
+      // browser = the browser's built-in voice; off = text only
+      engine: 'server',
+      voice: 'af_heart', // English (Kokoro)
+      voiceDe: 'thorsten-medium', // German (Piper), downloaded on request
       speed: 1.05,
       dtype: 'fp32', // fp32 is ~2.5x faster than q8 on x86 CPUs, q8 uses less RAM
     },
@@ -111,8 +118,11 @@ export function readJson(file, fallback) {
   }
 }
 
-/** Settings from older versions: the orchestrator used to talk to agents through adapters and APIs. */
+/** Settings from older versions. */
 function migrate(saved) {
+  // The voice engine was named after its English model.
+  if (saved?.voice?.tts?.engine === 'kokoro') saved = { ...saved, voice: { ...saved.voice, tts: { ...saved.voice.tts, engine: 'server' } } };
+  // The orchestrator used to talk to agents through adapters and APIs.
   const o = saved?.orchestrator;
   if (!isObject(o) || !('brain' in o || 'host' in o)) return saved;
   const keep = Object.keys(DEFAULT_SETTINGS.orchestrator);

@@ -1,0 +1,39 @@
+
+  ┃
+  ┃  Use your tool for asking the user a multiple-choice question (question tool / ask user tool) exactly once: ask
+  ┃  which colour the logo should have, with options red, green and blue. Do nothing else.
+  ┃
+
+     + Thought: 652ms
+
+     → Asked 1 question
+
+     ▣  Build · MiMo-V2.6-Flash Free
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  Welche Farbe soll das Logo haben?
+  ┃
+  ┃  1. Rot
+  ┃     Logo in Rot
+  ┃  2. Grün
+  ┃     Logo in Grün
+  ┃  3. Blau
+  ┃     Logo in Blau
+  ┃  4. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃

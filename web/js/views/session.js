@@ -1,5 +1,5 @@
 import { h, clear, icon } from '../dom.js';
-import { post } from '../api.js';
+import { post, del } from '../api.js';
 import { ansiToHtml } from '../ansi.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
@@ -12,6 +12,8 @@ const KEYS = [
   ['Ctrl+C', 'ctrl+c'],
   ['↑', 'up'],
   ['↓', 'down'],
+  ['PgUp', 'pageup'],
+  ['PgDn', 'pagedown'],
   ['Tab', 'tab'],
   ['1', '1'],
   ['2', '2'],
@@ -40,7 +42,34 @@ export class SessionView {
       h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
     );
     this.pre = h('pre');
+    this.hist = h('pre.term-history', { hidden: true });
+    this.history = '';
     this.term = h('div.terminal', { tabindex: 0, 'aria-label': tr('Terminal output') }, h('div.term-empty', tr('Loading…')));
+    // Follow the newest output unless you scrolled up to read; keep doing so
+    // while the box below grows, a question card comes and goes, or the
+    // window changes size.
+    this.stuck = true;
+    this.term.addEventListener('scroll', () => {
+      // Our own jump to the bottom reports a frame late, when the box below
+      // may have grown again: still at the bottom as far as you are concerned.
+      if (this.term.scrollTop === this.autoTop) this.stuck = true;
+      else this.stuck = this.term.scrollHeight - this.term.scrollTop - this.term.clientHeight < 40;
+    });
+    this.resizeObs = new ResizeObserver(() => this.stuck && this.toBottom());
+    this.resizeObs.observe(this.term);
+    // Agents with a view of their own (Claude Code, OpenCode) keep older
+    // output there, not in the terminal: scrolling up past the top pages
+    // their view back, and "Back to the latest" returns it.
+    this.agentPages = 0;
+    this.latestBtn = h('button.btn.small.term-latest', { type: 'button', hidden: true, onclick: () => this.agentLatest() }, tr('Back to the latest'));
+    this.termWrap = h('div.term-wrap', this.term, this.latestBtn);
+    this.term.addEventListener('wheel', (ev) => ev.deltaY < 0 && this.pastTop(), { passive: true });
+    let touchY = null;
+    this.term.addEventListener('touchstart', (ev) => (touchY = this.term.scrollTop <= 0 ? ev.touches[0].clientY : null), { passive: true });
+    this.term.addEventListener('touchend', (ev) => {
+      if (touchY !== null && this.term.scrollTop <= 0 && ev.changedTouches[0].clientY - touchY > 60) this.pastTop();
+      touchY = null;
+    });
     this.box = h('textarea.input', {
       rows: 2,
       style: { minHeight: '44px', height: '44px' },
@@ -52,14 +81,26 @@ export class SessionView {
         }
       },
       oninput: () => {
+        // Measuring shrinks the box for a moment, the terminal above grows and
+        // the browser cuts its scroll position: put it back at the bottom.
         this.box.style.height = 'auto';
         this.box.style.height = Math.min(200, this.box.scrollHeight + 2) + 'px';
+        if (this.stuck) this.toBottom();
       },
     });
     this.sendBtn = h('button.btn.primary', { onclick: () => this.send() }, icon('send'), tr('Send'));
+    // While the agent works: hold the message until its turn is over.
+    this.laterBtn = h(
+      'button.btn',
+      { type: 'button', hidden: true, title: tr('Send this when the agent is done with its current task'), onclick: () => this.sendLater() },
+      icon('clock'),
+      h('span.hide-narrow', tr('When done')),
+    );
+    this.laterBox = h('div.later-list');
     const compose = h(
       'div.session-compose',
-      h('div.row', { style: { alignItems: 'flex-end' } }, h('div.grow', this.box), this.sendBtn),
+      this.laterBox,
+      h('div.row', { style: { alignItems: 'flex-end' } }, h('div.grow', this.box), this.laterBtn, this.sendBtn),
       h(
         'div.keys',
         h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, tr('Keys')),
@@ -67,35 +108,52 @@ export class SessionView {
       ),
     );
     this.askBox = h('div.session-ask');
-    this.el = h('section.session-view', topbar, this.term, this.askBox, compose);
+    this.el = h('section.session-view', topbar, this.termWrap, this.askBox, compose);
 
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
       on('questions', () => this.renderAsk()),
+      on('later', () => this.renderLater()),
       on('screen', (_v, msg) => this.onScreen(msg)),
       on('rewatch', () => this.watch()),
     );
     this.renderHead();
     this.renderMode();
     this.renderAsk();
+    this.renderLater();
+    this.keyHandler = (ev) => this.onKey(ev);
+    document.addEventListener('keydown', this.keyHandler);
     this.watch();
     // Nobody looks at a hidden tab: don't keep reading the pane for it.
     this.onVisibility = () => (document.hidden ? this.ctx.socket.send({ type: 'unwatch' }) : this.watch());
     document.addEventListener('visibilitychange', this.onVisibility);
   }
 
-  /** The question this agent waits on, with its options as buttons. */
+  /** The question this agent waits on, with its options to pick. */
   renderAsk() {
     const q = (state.questions ?? []).find((x) => x.sessionId === this.id);
     // Its own screen is right above: no need to repeat an unreadable one.
-    clear(this.askBox, q ? questionCard({ ...q, screen: '' }, { showLabel: false }) : null);
+    this.card = q ? questionCard({ ...q, screen: '' }, { showLabel: false, keys: matchMedia('(pointer: fine)').matches }) : null;
+    clear(this.askBox, this.card);
+  }
+
+  /** 1–9 pick an option of the open question, unless you are typing somewhere. */
+  onKey(ev) {
+    if (!this.card?.isConnected || !/^[1-9]$/.test(ev.key) || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+    const el = document.activeElement;
+    if ((el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) || document.querySelector('.modal-backdrop')) return;
+    ev.preventDefault();
+    this.card.choose(Number(ev.key) - 1);
   }
 
   mounted() {
-    if (matchMedia('(pointer: fine)').matches) this.box.focus();
+    // With a question open, the keys answer it; otherwise you can type right away.
+    if (matchMedia('(pointer: fine)').matches && !this.card) this.box.focus();
   }
 
   destroy() {
+    this.resizeObs.disconnect();
+    document.removeEventListener('keydown', this.keyHandler);
     this.unsubs.forEach((u) => u());
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.ctx.socket.send({ type: 'unwatch' });
@@ -114,6 +172,11 @@ export class SessionView {
     const set = (m) => {
       this.mode = m;
       this.lastText = null;
+      this.history = '';
+      this.hist.textContent = '';
+      this.hist.hidden = true;
+      this.stuck = true;
+      clear(this.term, h('div.term-empty', tr('Loading…')));
       this.renderMode();
       this.watch();
     };
@@ -146,6 +209,7 @@ export class SessionView {
       h('div.sub', where),
     );
     this.box.placeholder = s.agent ? tr('Message {name} directly…', { name: sessionTitle(s) }) : tr('Type a command for this shell…');
+    this.laterBtn.hidden = !(s.agent && (s.status === 'working' || s.status === 'blocked'));
     this.el.classList.toggle('offline', s.machine.status !== 'online');
   }
 
@@ -156,13 +220,46 @@ export class SessionView {
       this.lastText = null;
       return;
     }
-    if (msg.text === this.lastText) return;
-    const stick = this.lastText === null || this.term.scrollHeight - this.term.scrollTop - this.term.clientHeight < 60;
+    const history = msg.history ?? this.history;
+    if (msg.text === this.lastText && history === this.history) return;
+    if (history !== this.history) {
+      this.history = history;
+      // What scrolled off the screen: plain text, above the live screen.
+      this.hist.textContent = history;
+      this.hist.hidden = !history;
+    }
     this.lastText = msg.text;
     const text = this.mode === 'screen' ? msg.text.replace(/\s+$/, '') : msg.text;
     this.pre.innerHTML = ansiToHtml(text) || ' ';
-    if (!this.term.contains(this.pre)) clear(this.term, this.pre);
-    if (stick) this.term.scrollTop = this.term.scrollHeight;
+    if (!this.term.contains(this.pre)) clear(this.term, this.mode === 'screen' ? this.hist : null, this.pre);
+    if (this.stuck) this.toBottom();
+  }
+
+  /** Scrolled up past everything Vicar has: page the agent's own view back. */
+  pastTop() {
+    if (this.term.scrollTop > 0 || this.mode !== 'screen' || !this.session?.agent) return;
+    const now = Date.now();
+    if (now - (this.pagedAt ?? 0) < 350) return;
+    this.pagedAt = now;
+    this.agentPages++;
+    this.latestBtn.hidden = false;
+    this.key('pageup');
+  }
+
+  agentLatest() {
+    const n = this.agentPages;
+    this.agentPages = 0;
+    this.latestBtn.hidden = true;
+    this.stuck = true;
+    this.toBottom();
+    // Claude Code jumps with Ctrl+End; elsewhere page down as often as up.
+    if (this.session?.agent === 'claude') this.key('ctrl+end');
+    else if (n) this.key(...Array(Math.min(n + 1, 12)).fill('pagedown'));
+  }
+
+  toBottom() {
+    this.term.scrollTop = this.term.scrollHeight;
+    this.autoTop = this.term.scrollTop;
   }
 
   async send() {
@@ -171,6 +268,9 @@ export class SessionView {
     this.sendBtn.disabled = true;
     try {
       await post(`/api/sessions/${encodeURIComponent(this.id)}/prompt`, { text });
+      this.agentPages = 0;
+      this.latestBtn.hidden = true;
+      this.stuck = true;
       this.box.value = '';
       this.box.style.height = '44px';
     } catch (err) {
@@ -182,9 +282,50 @@ export class SessionView {
     }
   }
 
-  async key(k) {
+  /** Messages waiting for this agent to finish, oldest first. */
+  renderLater() {
+    const items = (state.later ?? []).filter((i) => i.sessionId === this.id);
+    clear(
+      this.laterBox,
+      items.length ? h('div.later-head', icon('clock'), tr('Sent when {name} is done:', { name: this.session ? sessionTitle(this.session) : tr('the agent') })) : null,
+      items.map((i) =>
+        h(
+          'div.later-item',
+          h('span.later-text', { title: i.text }, i.text),
+          i.error ? h('span.badge.warn', { title: i.error }, tr('not sent yet')) : null,
+          h('button.icon-btn', { type: 'button', title: tr('Don’t send'), 'aria-label': tr('Don’t send'), onclick: () => this.cancelLater(i.id) }, icon('close')),
+        ),
+      ),
+    );
+  }
+
+  async sendLater() {
+    const text = this.box.value;
+    if (!text.trim()) return this.box.focus();
+    this.laterBtn.disabled = true;
     try {
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/keys`, { keys: [k] });
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/later`, { text });
+      this.box.value = '';
+      this.box.style.height = '44px';
+    } catch (err) {
+      toastError(err);
+    } finally {
+      this.laterBtn.disabled = false;
+      this.box.focus();
+    }
+  }
+
+  async cancelLater(id) {
+    try {
+      await del(`/api/later/${encodeURIComponent(id)}`);
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  async key(...keys) {
+    try {
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/keys`, { keys });
     } catch (err) {
       toastError(err);
     }

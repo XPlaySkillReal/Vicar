@@ -81,6 +81,14 @@ export class LocalHost {
     return new Set(names.filter((n) => this.which(n)));
   }
 
+  /** Run one program (no shell) and return what it printed; throws when it fails. */
+  async runCommand(bin, args, { timeoutMs = 20000 } = {}) {
+    const file = this.which(bin);
+    if (!file) throw new Error(`There is no "${bin}" command on this computer.`);
+    const r = await collect(spawn(file, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), timeoutMs);
+    return commandResult(bin, r);
+  }
+
   async loginStatus({ claude, codex }) {
     const run = (cmd, args) => collect(spawn(this.which(cmd) ?? cmd, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), 15000);
     const [c, x] = await Promise.all([
@@ -202,6 +210,11 @@ export class RemoteHost {
     const r = await this.runScript(`for c in ${names.map(shQuote).join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done`, { timeoutMs: 20000 });
     if (r.code === 124) throw new Error(`${this.label} did not answer in time`);
     return new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
+  }
+
+  async runCommand(bin, args, { timeoutMs = 20000 } = {}) {
+    const r = await this.runScript([bin, ...args].map(shQuote).join(' '), { timeoutMs });
+    return commandResult(bin, r, this.label);
   }
 
   async loginStatus({ claude, codex }) {
@@ -334,6 +347,14 @@ function collect(child, timeoutMs) {
     });
     child.on('close', (code) => end(code ?? 0));
   });
+}
+
+function commandResult(bin, r, where = 'this computer') {
+  if (r.code === 0) return r.stdout;
+  if (r.code === 124) throw new Error(`"${bin}" did not answer in time on ${where}.`);
+  if (r.code === 127 && !r.stdout) throw new Error(r.stderr.trim() || `There is no "${bin}" command on ${where}.`);
+  const why = (r.stderr || r.stdout).trim().split('\n').pop();
+  throw new Error(`"${bin}" failed on ${where}${why ? `: ${why.slice(0, 200)}` : ''}.`);
 }
 
 function parseClaudeStatus(r) {

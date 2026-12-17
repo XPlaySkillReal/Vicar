@@ -56,7 +56,8 @@ input[type='range'] {
   color: var(--text-faint);
 }
 
-.hidden {
+.hidden,
+[hidden] {
   display: none !important;
 }
 
@@ -617,10 +618,11 @@ textarea.input {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 300px;
+  grid-template-columns: minmax(0, 1fr) 300px;
 }
 
 .conv-col {
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -762,6 +764,15 @@ textarea.input {
   padding-left: 18px;
 }
 
+/* example prompts: long ones wrap on narrow screens */
+.welcome li .btn {
+  height: auto;
+  min-height: 34px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
 .welcome li {
   margin: 6px 0;
 }
@@ -791,10 +802,11 @@ textarea.input {
 
 .question-card {
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 
 .question-card.compact {
+  gap: 8px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--st-blocked) 45%, var(--line));
   border-radius: 6px;
@@ -810,13 +822,22 @@ textarea.input {
 
 .question-card .q-title {
   font-weight: 600;
+  font-size: 15px;
+  line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.question-card.compact .q-title {
+  font-size: 14px;
 }
 
 .question-card .q-detail {
   margin: 0;
   max-height: 160px;
   overflow: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-sunken);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12.5px;
@@ -825,27 +846,169 @@ textarea.input {
 
 .question-card.compact .q-detail {
   max-height: 72px;
+  padding: 6px 8px;
 }
 
 .question-card .q-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 6px;
 }
 
-.question-card .q-options .btn {
-  height: auto;
-  min-height: 30px;
-  padding-top: 4px;
-  padding-bottom: 4px;
-  white-space: normal;
+/* one option: its key, its label, what it means */
+.q-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: inherit;
+  font: inherit;
   text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s,
+    opacity 0.12s;
 }
 
-.question-card .opt-n {
-  margin-right: 6px;
+.question-card.compact .q-opt {
+  min-height: 34px;
+  padding: 5px 10px 5px 6px;
+  font-size: 13.5px;
+}
+
+button.q-opt:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+button.q-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button.q-opt:disabled {
+  cursor: default;
+}
+
+.q-key {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.7;
+  color: var(--text-soft);
+}
+
+.question-card.compact .q-key {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+}
+
+.q-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.q-label {
+  overflow-wrap: anywhere;
+}
+
+.q-note {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+/* turning something down reads differently from going ahead */
+.q-opt.q-decline .q-label {
+  color: var(--danger);
+}
+
+button.q-opt.q-decline:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+/* an option that takes your own words */
+.q-opt.q-free {
+  cursor: default;
+  padding-right: 6px;
+}
+
+.q-opt.q-free .input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+}
+
+/* while an answer is on its way, and once it got there */
+.question-card.sending .q-opt:not(.chosen),
+.question-card.answered .q-opt:not(.chosen) {
+  opacity: 0.45;
+}
+
+.q-opt.chosen {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.q-state {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.question-card.sending .q-opt.chosen .q-state {
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: q-spin 0.8s linear infinite;
+}
+
+.question-card.answered .q-opt.chosen .q-state::after {
+  content: '✓';
+  display: block;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+@keyframes q-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .question-card.sending .q-opt.chosen .q-state {
+    animation: none;
+  }
+}
+
+.question-card .q-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.question-card .q-keys-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 .question-card .q-hint {
@@ -859,6 +1022,107 @@ textarea.input {
   border: 1px solid color-mix(in srgb, var(--st-blocked) 55%, var(--line));
   border-radius: 8px;
   background: var(--bg-raised);
+}
+
+/* phone app: the download */
+.app-get {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.app-get h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.app-get p {
+  margin: 0 0 12px;
+}
+
+.app-get .btn {
+  text-decoration: none;
+  margin-bottom: 12px;
+}
+
+.app-get .pair-qr {
+  flex: none;
+  width: 148px;
+  height: 148px;
+}
+
+@media (max-width: 560px) {
+  .app-get {
+    flex-direction: column;
+  }
+}
+
+/* phone app pairing */
+.pair-panel {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.pair-qr {
+  width: 220px;
+  height: 220px;
+  padding: 8px;
+  background: #fff;
+  border-radius: 6px;
+  image-rendering: pixelated;
+}
+
+.pair-panel .grow {
+  min-width: 240px;
+}
+
+.pair-steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.device-list {
+  display: grid;
+  gap: 10px;
+}
+
+.device-row {
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.device-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.device-head .t {
+  font-weight: 600;
+}
+
+.device-head .d {
+  font-size: 13px;
+  color: var(--text-faint);
+}
+
+.device-notify {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 2px 16px;
+  margin-top: 10px;
 }
 
 /* voice dock */
@@ -1032,15 +1296,32 @@ textarea.input {
   flex-direction: column;
 }
 
+.term-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 16px 24px 0;
+}
+
+.term-latest {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  box-shadow: var(--shadow);
+}
+
 .terminal {
   flex: 1;
   min-height: 0;
-  margin: 16px 24px 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--term-bg);
   color: var(--term-text);
   overflow: auto;
+  overflow-anchor: none; /* the view decides where to stay, see session.js */
+  overscroll-behavior: contain;
 }
 
 .terminal pre {
@@ -1051,6 +1332,16 @@ textarea.input {
   word-break: break-word;
 }
 
+/* what scrolled off the screen: plain text above the live screen */
+.terminal .term-history {
+  padding-bottom: 0;
+  color: color-mix(in srgb, var(--term-text) 72%, transparent);
+}
+
+.terminal .term-history:not([hidden]) + pre {
+  padding-top: 0;
+}
+
 .term-empty {
   padding: 24px;
   color: var(--text-faint);
@@ -1059,6 +1350,48 @@ textarea.input {
 
 .session-compose {
   padding: 12px 24px 20px;
+}
+
+.session-compose .row > .btn {
+  height: 44px;
+}
+
+/* messages that wait for the agent to finish */
+.later-list:not(:empty) {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.later-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.later-head .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.later-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  font-size: 13.5px;
+}
+
+.later-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .keys {
@@ -1430,13 +1763,52 @@ details.more .choice-list {
 
 /* ---------- responsive ---------- */
 
+/* who waits, on screens without the side column */
+.attn-strip {
+  display: none;
+}
+
+.attn-strip-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.attn-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 70vw;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-blocked) 45%, var(--line));
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
 @media (max-width: 1100px) {
   .orch {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .side-col {
     display: none;
+  }
+
+  .attn-strip:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
   }
 }
 
@@ -1468,6 +1840,20 @@ details.more .choice-list {
     display: none;
   }
 
+  /* a session's header on a phone: name, status dot, where it runs; one line each */
+  .session-view .topbar > .glyph,
+  .session-view .topbar .badge,
+  .session-view .topbar .status-text {
+    display: none;
+  }
+
+  .session-view .topbar h1,
+  .session-view .topbar .sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .talk {
     width: 60px;
     height: 60px;
@@ -1486,7 +1872,7 @@ details.more .choice-list {
     padding-right: 16px;
   }
 
-  .terminal {
+  .term-wrap {
     margin: 12px 12px 0;
   }
 
@@ -1617,4 +2003,27 @@ details.more summary:hover {
   .progress.busy > span {
     animation: none;
   }
+}
+
+/* pair.html: the page a pairing QR code opens in a phone's browser */
+.pair-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.pair-card {
+  max-width: 420px;
+  display: grid;
+  gap: 14px;
+}
+
+.pair-card h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.pair-card .btn {
+  justify-content: center;
 }

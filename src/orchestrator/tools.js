@@ -7,7 +7,7 @@ import { HerdrError } from '../herdr/rpc.js';
 import { openPane, readPane } from '../herdr/pane.js';
 import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, harnessLabel } from './harnesses.js';
-import { NotInstalledError, promptAgent, startInPane, waitForAgent } from './launch.js';
+import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
 
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
@@ -200,7 +200,8 @@ const IMPL = {
     let ready;
     try {
       await startInPane(machine, { name: agentName, kind, paneId, args });
-      ready = await waitForAgent(machine, paneId, kind, { timeoutMs: 90000 });
+      // Started where the user asked: its "trust this folder?" question gets a yes.
+      ready = await readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 });
     } catch (err) {
       if (err instanceof NotInstalledError) await machine.call('pane.close', { pane_id: paneId }).catch(() => {});
       throw err;
@@ -242,11 +243,11 @@ const IMPL = {
     return `Status: ${status}\n--- recent output ---\n${tail}`;
   },
 
-  async answer_session({ session, option, keys }, { fleet, questions }) {
+  async answer_session({ session, option, keys, text }, { fleet, questions }) {
     if (option !== undefined) {
       if (!questions) throw new Error('Answering by option is not available here.');
       const id = questionId(session, { fleet, questions });
-      const { answered, status } = await questions.answer(id, Number(option) - 1);
+      const { answered, status } = await questions.answer(id, Number(option) - 1, { text: text ?? undefined });
       const next = questions.get(id);
       if (status === 'blocked' && next) return `Chose "${answered}". It asks something else now:\n${describeQuestion(next)}`;
       return `Chose "${answered}" in ${id}. Its status is now ${status}.`;
@@ -344,7 +345,7 @@ function describeRisk(name, input, ctx) {
     case 'answer_session': {
       if (input.option !== undefined) {
         const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
-        const choice = q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });
+        const choice = input.text ?? q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });
         return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : input.summary ?? '' };
       }
       return { title: tr('Answer {label}', { label }), detail: `${input.summary ?? ''}\n${tr('Keys: {keys}', { keys: (input.keys ?? []).join(' ') })}`.trim() };

@@ -6,7 +6,7 @@
  Sidebar, views  ◄── JSON API ───────►  app.js  (routes, auth, wiring)
  Voice dock      ◄── WebSocket /ws ──►  hub.js  (events, audio, screens)
    mic 16 kHz ──────────────────────►   voice/pipeline.js ─► voice/kroko.js ─► kroko-worker (sherpa-onnx)
-   speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro, ONNX)
+   speaker 24 kHz ◄─────────────────    voice/tts.js (Kokoro for English, voice/piper.js for German; ONNX)
                                         orchestrator/ ── brain.js ─► herdr: agent "vicar" in workspace "Vicar"
                                           tools.js ◄ cli.js ◄ bridge.js ◄── `vicar` command (bin/vicar-cli.js,
                                                                               or sh + curl over an SSH forward)
@@ -14,6 +14,9 @@
                                                                          local │ ssh2 │ ssh -L
                                         memory/ (memory, gate, reflect)
                                         vault.js, auth.js, crypto.js
+ Phone app (app/)                       phone.js (pairing, routes) ─ devices.js ─ notify.js
+   web view ─► proxy on 127.0.0.1 ──►   the same JSON API and /ws, with the phone's token
+   NotifyService ◄── /api/notify/stream (server-sent events, notifications only)
 ```
 
 ## herdr
@@ -26,6 +29,10 @@ herdr exposes a JSON API on a unix socket: newline-delimited JSON, one request p
 4. On failure, reconnect with backoff. Host key problems wait longer and are shown to the user.
 
 `Fleet` merges all machines, gives every agent a global id `<machineId>/<paneId>`, resolves loose references ("api", "build/claude") and emits throttled change events.
+
+**Session view.** `hub.js` reads a watched pane every 700 ms and sends only changes. herdr returns colors only for the visible screen; scrollback comes as plain text. So *Screen* is the colored screen plus, above it, the plain lines that scrolled off (read again only when the screen changed, placed by matching the screen's first lines, and kept through the moment an agent clears its scrollback to redraw). *History* is the whole scrollback, unwrapped. Agents with a view of their own (Claude Code's full-screen mode, OpenCode) keep older output there instead of in the terminal: scrolling up past the top sends Page Up to the agent, *Back to the latest* returns it. herdr names no page keys, so `POST /api/sessions/:id/keys` sends `pageup`, `pagedown` and `ctrl+end` as escape sequences.
+
+**Send when done.** `herdr/later.js` holds prompts for an agent until its turn ends (`idle` or `done`; a question in between holds them), one per finished turn. They are kept in memory only: a restart drops them.
 
 ## Orchestrator
 
@@ -46,7 +53,7 @@ The orchestrator's brain is an ordinary coding agent in a herdr pane, and Vicar 
 
 - per-harness settings files that pre-approve the `vicar` command (`harnesses.js`, for example `opencode.json` or `.cursor/cli.json`).
 
-Then `brain.js` opens a tab in the herdr workspace *Vicar* (or creates it) and runs `agent.start` with name `vicar`, the chosen kind (`orchestrator.agent`; *auto* = the kind already running most on that machine, else the first installed from `harnesses.js`), and per-harness start options (`harnesses.js`, plus `orchestrator.args`). `launch.js` waits for the agent: herdr reports a start as soon as it typed the command, so "command not found" in the pane is turned into a clear "not installed" error, and a first message that a still-settling agent swallowed (`agent_prompt_stalled`) is sent again, or submitted with Enter if it is still in the input box. A folder-trust question about its own folder is answered; any other startup screen is left to you. If an agent named `vicar` already runs in that folder (for example after Vicar restarted), it is adopted with its conversation.
+Then `brain.js` opens a tab in the herdr workspace *Vicar* (or creates it) and runs `agent.start` with name `vicar`, the chosen kind (`orchestrator.agent`; *auto* = the kind already running most on that machine, else the first installed from `harnesses.js`), and per-harness start options (`harnesses.js`, plus `orchestrator.args`). `launch.js` waits for the agent: herdr reports a start as soon as it typed the command, so "command not found" in the pane is turned into a clear "not installed" error, and a first message that a still-settling agent swallowed (`agent_prompt_stalled`) is sent again, or submitted with Enter if it is still in the input box. A folder-trust question about its own folder is answered (`readyAfterTrust`, also used by `vicar start` for the folder you named); any other startup screen is left to you. If an agent named `vicar` already runs in that folder (for example after Vicar restarted), it is adopted with its conversation.
 
 When the agent stops at a permission question during a turn, the turn stays open: Vicar tells the user once, polls until the question is answered in the terminal, and then waits for the turn to finish. Maintenance turns dismiss such a question instead.
 
@@ -64,7 +71,9 @@ herdr reports *that* an agent needs attention (status `blocked`, from its screen
 
 Open questions go to the UI (`questions` messages, part of `/api/bootstrap`), into the orchestrator's snapshot ("Waiting for an answer: …, Options: 1) … 2) …") and, for tracked tasks, into a `[Vicar event]`, so the orchestrator does not need to read the screen. Agents that were already waiting when Vicar started are picked up from the fleet snapshot without an announcement.
 
-An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) re-reads the screen, checks that the options are still the ones the user saw, presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. Afterwards the status is checked again; a follow-up dialog becomes the new question.
+An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) re-reads the screen, checks that the options are still the ones the user saw, presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. An option that is a text field while highlighted (Claude Code's "Type something else", marked `free`) takes your own words (`text`, `vicar answer <session> <n> --text "…"`): they are typed once the highlight is there, and Enter follows only when they show up in place of the option. Afterwards the status is checked again; a follow-up dialog becomes the new question.
+
+In the web UI the options are a list with their descriptions; options that turn something down (No, Reject, Cancel, …) are set apart in color, the chosen one shows that it is on its way, and in a session view the keys 1–9 pick an option while no text field has the focus.
 
 The orchestrator's own pane is not one of your sessions, but its questions work the same way: `brain.js` reports while it waits, and the card appears in the orchestrator view.
 
@@ -76,9 +85,24 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 
 - **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server passes them to a child process (`voice/kroko-worker.js`) that runs the Kroko model with sherpa-onnx and answers with partial and final transcripts. The child keeps native inference off the web server's event loop and apart from the ONNX Runtime that Kokoro uses. Push-to-talk ends the stream with 1.6 s of padding so the streaming model emits the last word; hands-free submits on Kroko's own endpointing (0.9 s of trailing silence).
 - **Models:** a Kroko `.data` file is a JSON header plus four length-prefixed blocks (encoder, decoder, joiner, tokens). Community models are not encrypted, so `voice/kroko-models.js` downloads one from Hugging Face and unpacks it into `data/voice/kroko/models/<lang>/`. Settings → Voice starts the download; progress goes out over the WebSocket. An external Kroko WebSocket server can be used instead (`voice.stt.krokoUrl`).
-- **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized by Kokoro on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides.
+- **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides. English uses Kokoro. German uses a Piper voice (Thorsten or Kerstin, CC0; Thorsten is chosen, and fetched by itself, as soon as the language is German): `voice/piper.js` turns text into phoneme ids with piper-phonemize and eSpeak NG compiled to WebAssembly (`@diffusionstudio/piper-wasm`) and runs the VITS model with `onnxruntime-node`. Voices download once from Hugging Face, pinned to a revision and checked against their SHA-256.
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
 - **Memory:** neither model loads at startup. They load when a browser connects (the WebSocket `open`), and each frees itself after `voice.unloadAfterMinutes` (default 15) without use: Kokoro disposes its ONNX sessions, the Kroko child process exits.
+
+## Orchestrator model
+
+Settings → Orchestrator → Model passes the agent's own model option (`--model` for most) when Vicar starts the orchestrator agent. OpenCode, Kilo and Antigravity CLI can list their models (`opencode models`, `agy models`), which Vicar runs on the orchestrator's machine and caches for ten minutes; for the others there are suggestions or free text. A change restarts the orchestrator agent; its memory stays.
+
+## Phone app
+
+`app/` is a Flutter app (Android and iOS). It pairs once and then shows the normal web UI; on Android it also shows notifications while it is closed.
+
+- **Getting it:** `scripts/build-android.sh` builds the Android app (arm64) into `dist/vicar-android.apk`, which a deploy carries along. Settings → Phone app offers it for download, with a QR code of the download link for the phone; the login page links to it on Android. `VICAR_SERVER=host:port` at build time is the address the app suggests when you pair by hand. In the app's settings the address can be changed later (another network, a VPN); the new one is checked with the phone's token and pinned certificate before it is kept.
+- **Pairing:** Settings → Phone app shows a QR code with Vicar's address, a one-time code (10 minutes) and, for the self-signed certificate, its SHA-256 fingerprint. The app trades the code (or the Vicar password) for a device token at `POST /api/devices/pair`. Vicar stores only the token's SHA-256 (`data/devices.json`); unpairing deletes it.
+- **Web view:** the app runs a small proxy on `127.0.0.1` (`app/lib/proxy.dart`). The web view loads the UI from it; the proxy forwards every request and the WebSocket to Vicar with the token as a bearer header and checks the pinned certificate. So the self-signed certificate works on both platforms, the page is a secure context (microphone) even when Vicar runs without TLS, and the token never reaches the page. Each request must carry a random key that only the web view has.
+- **Notifications:** `GET /api/notify/stream` is a server-sent event stream with nothing but notifications, filtered by the phone's switches (attention, tasks, agents, replies). Attention items (questions, confirmations) are kept open under a key and cleared when answered elsewhere; after a reconnect the phone sends the last id it saw and gets what it missed (one hour, 200 events). A comment line every 2–15 minutes (the phone picks) lets it notice a dead connection.
+- **Android:** `NotifyService` is a foreground service (type `specialUse`) holding that stream with `HttpsURLConnection`. No wake locks and no polling: between events nothing travels. After a drop it backs off up to five minutes, and retries at once when a network comes back. Questions with up to three choices and confirmations get buttons that answer through the API without opening the app (an answer in your own words is given in the app). It restarts after a reboot or an update.
+- **iOS:** apps cannot keep a connection in the background there, and Vicar uses no push service, so the iOS app has no notifications while it is closed.
 
 ## Files in `data/`
 
@@ -91,6 +115,7 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 | `memory/` | items, projects, journal, ledger |
 | `tls/` | self-signed certificate |
 | `run/` | SSH tunnel sockets |
-| `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache |
+| `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache, Piper voices (`piper/`) |
+| `devices.json` | paired phones: name, notification switches, SHA-256 of each token |
 
 The orchestrator agent's folder is `~/.cache/vicar/brain` on the machine it runs on (`VICAR_BRAIN_DIR` overrides it locally).

@@ -104,14 +104,19 @@ export class Questions extends EventEmitter {
    * by default those of the open question) guards against a dialog that changed
    * in the meantime.
    */
-  async answer(sessionId, index, { expect } = {}) {
+  async answer(sessionId, index, { expect, text } = {}) {
     if (this.busy.has(sessionId)) throw new Error(tr('An answer for that session is already on its way.'));
-    const run = this.doAnswer(sessionId, index, { expect }).finally(() => this.busy.delete(sessionId));
+    const run = this.doAnswer(sessionId, index, { expect, text }).finally(() => this.busy.delete(sessionId));
     this.busy.set(sessionId, run);
     return run;
   }
 
-  async doAnswer(sessionId, index, { expect }) {
+  /**
+   * `text`: your own answer, for an option that is a text field (`free`). It
+   * is typed once the highlight is there and sent only if it shows up in place
+   * of the option.
+   */
+  async doAnswer(sessionId, index, { expect, text }) {
     const { machine, paneId } = this.locate(sessionId);
     const read = async () => {
       const s = await this.readScreen(machine, paneId);
@@ -129,22 +134,52 @@ export class Questions extends EventEmitter {
     if (!Number.isInteger(index) || index < 0 || index >= q.options.length) {
       throw new Error(tr('Pick an option from 1 to {n}.', { n: q.options.length }));
     }
+    const own = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, 2000) : '';
+    if (text !== undefined && !own) throw new Error(tr('Type your answer first.'));
+    if (own && !q.options[index].free) throw new Error(tr('That option takes no text of your own.'));
+    if (!own && q.options[index].free) throw new Error(tr('Type your answer first.'));
     if (q.selected === null) throw new Error(tr('Vicar cannot tell which option is highlighted. Answer it in its terminal.'));
-    const delta = index - q.selected;
-    if (delta !== 0) {
-      const key = delta > 0 ? q.keys.next : q.keys.prev;
-      await machine.call('agent.send_keys', { target: paneId, keys: Array(Math.abs(delta)).fill(key) });
-      // Only press Enter once the highlight is visibly on the chosen option.
-      let ok = false;
-      for (let attempt = 0; attempt < 6 && !ok; attempt++) {
-        await sleep(150 + attempt * 100);
+    // One key at a time, each checked on screen: some agents drop keys that
+    // arrive together, and Enter must only follow on the chosen option.
+    let at = q.selected;
+    for (let step = 0; at !== index && step < q.options.length * 2; step++) {
+      await machine.call('agent.send_keys', { target: paneId, keys: [index > at ? q.keys.next : q.keys.prev] });
+      let moved = false;
+      for (let attempt = 0; attempt < 5 && !moved; attempt++) {
+        await sleep(120 + attempt * 80);
         const now = await read();
-        ok = Boolean(now && sameChoice(now, q) && now.selected === index);
+        if (now && sameChoice(now, q) && now.selected !== null && now.selected !== at) {
+          at = now.selected;
+          moved = true;
+        }
       }
-      if (!ok) throw new Error(tr('The highlight did not move to that option, so nothing was confirmed. Answer it in its terminal.'));
+      if (!moved) break;
+    }
+    if (at !== index) throw new Error(tr('The highlight did not move to that option, so nothing was confirmed. Answer it in its terminal.'));
+    if (own) {
+      const mode = q.options[index].free;
+      if (mode === 'enter') {
+        // Opens the field under the option.
+        await machine.call('agent.send_keys', { target: paneId, keys: ['enter'] });
+        await sleep(300);
+      }
+      await machine.call('pane.send_input', { pane_id: paneId, text: own, keys: [] });
+      // In place of the option (Claude Code), under it (OpenCode) or in a
+      // field of its own near the bottom (Antigravity CLI).
+      const start = own.slice(0, 20);
+      let shown = false;
+      for (let attempt = 0; attempt < 6 && !shown; attempt++) {
+        await sleep(150 + attempt * 100);
+        const s = await this.readScreen(machine, paneId);
+        const o = parseQuestion(s.text, s.ansi)?.options?.[index];
+        shown = o
+          ? o.label.startsWith(start) || Boolean(o.description?.startsWith(start))
+          : mode === 'enter' && s.text.split('\n').slice(-12).some((l) => l.replace(/^[\s┃│║>›❯]+/, '').startsWith(start));
+      }
+      if (!shown) throw new Error(tr('Your text did not show up in the agent’s answer field, so nothing was sent. Answer it in its terminal.'));
     }
     await machine.call('agent.send_keys', { target: paneId, keys: ['enter'] });
-    log.info(`answered ${sessionId}: ${q.options[index].label}`);
+    log.info(`answered ${sessionId}: ${own ? 'own text' : q.options[index].label}`);
     await sleep(700);
     const status = (await agentStatus(machine, paneId)) ?? 'unknown';
     const current = this.open.get(sessionId);
@@ -152,7 +187,7 @@ export class Questions extends EventEmitter {
       // A follow-up dialog (or the same one, if the agent ignored the key).
       await this.capture(whereOf(current, machine, paneId));
     } else if (status !== 'blocked') this.clear(sessionId);
-    return { answered: q.options[index].label, status, question: q };
+    return { answered: own || q.options[index].label, status, question: q };
   }
 }
 

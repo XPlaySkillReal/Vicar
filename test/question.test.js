@@ -30,6 +30,9 @@ test('Claude Code: permission, folder trust and its own multiple-choice question
   assert.equal(ask.title, 'Welche Farbe soll das Logo haben?');
   assert.deepEqual(labels(ask), ['Rot', 'Grün', 'Blau', 'Type something else']);
   assert.equal(ask.options[0].description, 'Logo in Rot');
+  assert.equal(ask.options[3].free, 'type', '"Type something else" takes your own text');
+  assert.ok(!ask.options.slice(0, 3).some((o) => o.free));
+  assert.ok(!perm.options.some((o) => o.free));
 });
 
 test('Antigravity CLI: folder trust and command approval', () => {
@@ -59,6 +62,25 @@ test('OpenCode: a row of buttons, the highlighted one found by its color', () =>
   assert.equal(busy.selected, 0);
   // Without colors the highlight is unknown, so no choice is offered.
   assert.equal(parseQuestion(read('opencode-permission')), null);
+});
+
+test('Antigravity CLI: its own question with a write-in option', () => {
+  const q = parseQuestion(read('agy-ask'));
+  assert.equal(q.title, 'Question 1/1: Which colour should the logo have?');
+  assert.deepEqual(labels(q), ['red', 'green', 'blue', 'Write-in...']);
+  assert.equal(q.selected, 0);
+  assert.equal(q.options[3].free, 'enter');
+});
+
+test('OpenCode: its own question, a numbered list highlighted by color', () => {
+  const q = parseQuestion(read('opencode-ask'), read('opencode-ask', 'ansi'));
+  assert.equal(q.title, 'Welche Farbe soll das Logo haben?');
+  assert.deepEqual(labels(q), ['Rot', 'Grün', 'Blau', 'Type your own answer']);
+  assert.equal(q.options[1].description, 'Logo in Grün');
+  assert.equal(q.selected, 0);
+  assert.equal(q.options[3].free, 'enter', 'Enter opens a field for your own words');
+  // Without colors the highlight is unknown: no question rather than a guess.
+  assert.equal(parseQuestion(read('opencode-ask')), null);
 });
 
 test('screens without a dialog give no question', () => {
@@ -129,6 +151,82 @@ test('answering moves to the option, checks the highlight, then presses Enter', 
   assert.deepEqual(ui.keys, ['down', 'down', 'enter']);
   assert.equal(res.status, 'working');
   assert.equal(questions.list().length, 0, 'answered questions are gone');
+});
+
+// Claude Code's own question: the last option becomes a text field while highlighted.
+function fakeAsk({ deaf = false, opencode = false } = {}) {
+  const ui = { selected: 0, status: 'blocked', keys: [], typed: [], own: '', open: false };
+  const options = ['Serif', 'Sans', opencode ? 'Type your own answer' : 'Type something else'];
+  const row = (o, k) =>
+    opencode
+      ? [`  ${k + 1}. ${o}`, ...(k === 2 && ui.open ? [`     ${ui.own || 'Type your own answer'}`] : [])]
+      : [`${k === ui.selected ? '❯' : ' '} ${k + 1}. ${k === 2 && ui.own ? ui.own : o}`];
+  const screen = () => ['Ask · Schrift', '', 'Welche Schrift?', ...options.flatMap(row), '', 'enter to select · esc to cancel'].join('\n');
+  // OpenCode shows the highlight only in color.
+  const ansi = () =>
+    screen()
+      .split('\n')
+      .map((line) => {
+        const k = options.findIndex((o, n) => line.startsWith(`  ${n + 1}. `));
+        return k < 0 ? line : `\x1b[48;2;${k === ui.selected ? '30;30;30' : '20;20;20'}m${line}\x1b[0m`;
+      })
+      .join('\n');
+  const machine = {
+    id: 'local',
+    label: 'dev',
+    status: 'online',
+    call: async (method, params) => {
+      if (method === 'pane.read') return { read: { text: ui.status !== 'blocked' ? '> ' : opencode && params.format === 'ansi' ? ansi() : screen() } };
+      if (method === 'agent.get') return { agent: { agent_status: ui.status } };
+      if (method === 'pane.send_input') {
+        ui.typed.push(params.text);
+        if (!deaf && ui.selected === 2 && (ui.open || !opencode)) ui.own += params.text;
+        return {};
+      }
+      if (method === 'agent.send_keys') {
+        ui.keys.push(...params.keys);
+        // Like OpenCode: keys that arrive together, only the first counts.
+        const k = params.keys[0];
+        if (k === 'down') ui.selected = Math.min(options.length - 1, ui.selected + 1);
+        if (k === 'enter' && opencode && ui.selected === 2 && !ui.open) ui.open = true;
+        else if (k === 'enter') ui.status = 'working';
+        return {};
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  return { machine, ui };
+}
+
+test('your own answer: typed into the text option, sent only once it shows there', async () => {
+  const { machine, ui } = fakeAsk();
+  const questions = new Questions({ fleet: fakeFleet(machine) });
+  await questions.capture({ machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+  await assert.rejects(questions.answer('local/w1:p1', 0, { text: 'Grotesk' }), /no text/);
+  await assert.rejects(questions.answer('local/w1:p1', 2), /Type your answer/);
+  assert.deepEqual(ui.keys, [], 'nothing pressed for a wrong request');
+  const res = await questions.answer('local/w1:p1', 2, { text: '  Eine schmale\nGrotesk ' });
+  assert.equal(res.answered, 'Eine schmale Grotesk', 'one line: a newline would send it early');
+  assert.deepEqual(ui.typed, ['Eine schmale Grotesk']);
+  assert.deepEqual(ui.keys, ['down', 'down', 'enter']);
+
+  const deaf = fakeAsk({ deaf: true });
+  const q2 = new Questions({ fleet: fakeFleet(deaf.machine) });
+  await q2.capture({ machine: deaf.machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+  await assert.rejects(q2.answer('local/w1:p1', 2, { text: 'Grotesk' }), /did not show up/);
+  assert.ok(!deaf.ui.keys.includes('enter'), 'no Enter when the text did not arrive');
+});
+
+test('your own answer in OpenCode: Enter opens the field, then the text, then Enter', async () => {
+  const { machine, ui } = fakeAsk({ opencode: true });
+  const questions = new Questions({ fleet: fakeFleet(machine) });
+  const { question } = await questions.capture({ machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+  assert.equal(question.options[2].free, 'enter');
+  const res = await questions.answer('local/w1:p1', 2, { text: 'Grotesk' });
+  assert.equal(res.answered, 'Grotesk');
+  assert.deepEqual(ui.keys, ['down', 'down', 'enter', 'enter'], 'one arrow key at a time');
+  assert.deepEqual(ui.typed, ['Grotesk']);
+  assert.equal(ui.status, 'working');
 });
 
 test('no Enter when the highlight does not move', async () => {

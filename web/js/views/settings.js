@@ -1,6 +1,6 @@
-import { h, clear, icon } from '../dom.js';
+import { h, clear, icon, timeAgo } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { state, set, on } from '../store.js';
+import { state, set, on, inApp } from '../store.js';
 import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
@@ -10,6 +10,7 @@ const SECTIONS = [
   ['orchestrator', 'Orchestrator'],
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
+  ['phone', 'Phone app'],
   ['appearance', 'Appearance'],
   ['security', 'Security'],
 ];
@@ -30,6 +31,7 @@ const USES = {
   orchestrator: ['settings', 'orchestrator'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
+  phone: ['devices'],
   appearance: ['settings'],
   security: [],
 };
@@ -64,8 +66,10 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showInstallProgress(p)),
+      on('ttsInstall', (p) => this.showTtsInstallProgress(p)),
     ];
     document.body.append(this.backdrop);
     this.show(section);
@@ -498,6 +502,7 @@ class SettingsModal {
         shown.map((k) => choice(agent === k.kind, () => save({ agent: k.kind }), k.label, k.signedIn === false && k.login ? tr('Sign in on {machine} first: {command}', { machine: machineLabel, command: k.login }) : null, badge(k))),
       ),
       info && !shown.length ? h('p.hint', tr('No coding agent found on {machine}. Install one there (Claude Code, Codex, OpenCode, pi, …) and sign in.', { machine: machineLabel })) : null,
+      this.modelField(machineId, agent === 'auto' ? srv.brainKind : agent, kinds, o, save),
       h(
         'details.more',
         h('summary', tr('Another agent')),
@@ -516,7 +521,7 @@ class SettingsModal {
       h('div.section', { style: { marginTop: '24px' } }),
       h(
         'div.grid2',
-        h('div.field', h('label', tr('Extra start options')), input(o.args, (v) => save({ args: v.trim() }), { placeholder: tr('e.g. --model haiku') }), h('span.hint', tr('Added to the agent’s command line. Changing them restarts it.'))),
+        h('div.field', h('label', tr('Extra start options')), input(o.args, (v) => save({ args: v.trim() }), { placeholder: tr('e.g. --verbose') }), h('span.hint', tr('Added to the agent’s command line. Changing them restarts it.'))),
         h('div.field', h('label', tr('Reply language')), input(o.language, (v) => save({ language: v }), { placeholder: 'English' }), h('span.hint', tr('Pick a voice that speaks it, too.'))),
       ),
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (closing sessions, answering prompts, running commands)')),
@@ -540,6 +545,72 @@ class SettingsModal {
     ];
   }
 
+  /** Which model the orchestrator agent uses: its default, one it lists, or any name. */
+  modelField(machineId, kind, kinds, o, save) {
+    if (!kind) return h('p.hint', tr('Pick an agent above to choose its model.'));
+    const label = kinds.find((k) => k.kind === kind)?.label ?? kind;
+    if (kinds.length && kinds.find((k) => k.kind === kind)?.model === false) {
+      return h('p.hint', tr('{agent} picks its model itself: set it in its own settings, or with the extra start options below.', { agent: label }));
+    }
+    const key = `${machineId}:${kind}`;
+    const info = this.modelInfo?.key === key ? this.modelInfo : null;
+    if (!info && this.modelLoading !== key) this.loadModels(machineId, kind);
+    const current = String(o.models?.[kind] ?? '');
+    const models = info?.models ?? [];
+    const listed = models.some((m) => m.id === current);
+    const typing = this.modelTyping === key || (current && info && !listed);
+    const pick = (v) => {
+      if (v === '\u0000other') {
+        this.modelTyping = key;
+        this.renderSoon();
+        return;
+      }
+      this.modelTyping = null;
+      save({ models: { [kind]: v } });
+    };
+    const options = [
+      ['', tr('The agent’s default')],
+      ...models.map((m) => [m.id, m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id]),
+      ...(current && !listed ? [[current, current]] : []),
+      ['\u0000other', tr('Another model…')],
+    ];
+    return h(
+      'div.grid2',
+      h(
+        'div.field',
+        h('label', tr('Model for {agent}', { agent: label })),
+        h('select.input', { onchange: (ev) => pick(ev.target.value) }, options.map(([v, text]) => h('option', { value: v, selected: v === current && !(typing && v === '') }, text))),
+        typing
+          ? h('input.input', {
+              value: current,
+              placeholder: info?.hint ?? tr('model name'),
+              style: { marginTop: '8px' },
+              onchange: (ev) => save({ models: { [kind]: ev.target.value.trim() } }),
+            })
+          : null,
+        h('span.hint', info?.error ? tr('Could not list the models: {error}', { error: info.error }) : tr('Changing it restarts the orchestrator agent (memory is kept).')),
+      ),
+      info?.canList
+        ? h('div.field', h('label', ' '), h('button.btn', { type: 'button', onclick: () => this.loadModels(machineId, kind, true) }, icon('refresh'), this.modelLoading === key ? tr('Checking…') : tr('List models again')))
+        : null,
+    );
+  }
+
+  async loadModels(machineId, kind, refresh = false) {
+    const key = `${machineId}:${kind}`;
+    this.modelLoading = key;
+    if (refresh) this.renderSoon();
+    try {
+      const res = await get(`/api/orchestrator/models?machine=${encodeURIComponent(machineId)}&kind=${encodeURIComponent(kind)}${refresh ? '&refresh=1' : ''}`);
+      this.modelInfo = { key, ...res };
+    } catch (err) {
+      this.modelInfo = { key, models: [], error: err.message };
+    } finally {
+      if (this.modelLoading === key) this.modelLoading = null;
+      if (this.section === 'orchestrator') this.renderSoon();
+    }
+  }
+
   async loadAgents(machineId, refresh = false) {
     this.agentLoading = true;
     if (refresh) this.renderSoon();
@@ -561,6 +632,8 @@ class SettingsModal {
     const save = (patch) => saveSettings({ voice: patch });
     const langNames = { en: tr('English'), de: tr('German'), fr: tr('French'), es: tr('Spanish'), it: tr('Italian'), nl: tr('Dutch'), pt: tr('Portuguese'), sv: tr('Swedish'), tr: tr('Turkish'), he: tr('Hebrew') };
     const sttInstalled = st.stt.installedLanguages ?? [];
+    const german = getLanguage() === 'de';
+    const g = st.tts.german ?? { voices: [] };
     const ttsState = st.tts.error ? h('span.badge.bad', tr('unavailable')) : st.tts.ready ? h('span.badge.ok', tr('ready')) : st.tts.loading ? h('span.badge.warn', tr('loading…')) : null;
     const host = st.stt.host ? tr('on {machine}', { machine: st.stt.host }) : tr('on this machine');
     return [
@@ -607,8 +680,12 @@ class SettingsModal {
         ),
       ),
 
-      h('div.section', { style: { marginTop: '24px' } }, h('h2', tr('Speaking '), ttsState), h('p', tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host }))),
-      v.tts.engine === 'kokoro' && getLanguage() !== 'en' ? h('div.callout', tr("Kokoro speaks English only. In German mode the browser's voice is used.")) : null,
+      h(
+        'div.section',
+        { style: { marginTop: '24px' } },
+        h('h2', tr('Speaking '), ttsState),
+        h('p', german ? tr('A Piper voice speaks German {host}. Thorsten and Kerstin are free voices (CC0), downloaded once.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
+      ),
       h(
         'div.grid2',
         h(
@@ -617,26 +694,39 @@ class SettingsModal {
           h(
             'select.input',
             { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
-            h('option', { value: 'kokoro', selected: v.tts.engine === 'kokoro' }, tr('Kokoro (natural, {host})', { host })),
+            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('Piper (natural, {host})', { host }) : tr('Kokoro (natural, {host})', { host })),
             h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, tr("Browser's built-in voice")),
             h('option', { value: 'off', selected: v.tts.engine === 'off' }, tr('Off (text only)')),
           ),
         ),
-        h('div.field', h('label', tr('Voice')), h('select.input', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, (st.tts.voices ?? []).map((x) => h('option', { value: x.id, selected: v.tts.voice === x.id }, x.label)))),
+        german
+          ? h(
+              'div.field',
+              h('label', tr('Voice')),
+              h(
+                'select.input',
+                { onchange: (ev) => save({ tts: { voiceDe: ev.target.value } }) },
+                (g.voices ?? []).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, x.installed ? tr(x.label) : `${tr(x.label)} (${tr('{mb} MB download', { mb: Math.round(x.size / 1e6) })})`)),
+              ),
+            )
+          : h('div.field', h('label', tr('Voice')), h('select.input', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, (st.tts.voices ?? []).map((x) => h('option', { value: x.id, selected: v.tts.voice === x.id }, x.label)))),
       ),
+      german && v.tts.engine === 'server' ? this.germanVoicePanel(g) : null,
       h(
         'div.grid2',
         h('div.field', h('label', tr('Speed {n}×', { n: Number(v.tts.speed).toFixed(2) })), h('input', { type: 'range', min: 0.8, max: 1.4, step: 0.05, value: v.tts.speed, onchange: (ev) => save({ tts: { speed: Number(ev.target.value) } }) })),
-        h(
-          'div.field',
-          h('label', tr('Model precision')),
-          h(
-            'select.input',
-            { onchange: (ev) => save({ tts: { dtype: ev.target.value } }) },
-            h('option', { value: 'fp32', selected: v.tts.dtype === 'fp32' }, tr('Full (fastest on most CPUs, ~900 MB RAM)')),
-            h('option', { value: 'q8', selected: v.tts.dtype === 'q8' }, tr('Compact (~500 MB RAM, slower)')),
-          ),
-        ),
+        german
+          ? null
+          : h(
+              'div.field',
+              h('label', tr('Model precision')),
+              h(
+                'select.input',
+                { onchange: (ev) => save({ tts: { dtype: ev.target.value } }) },
+                h('option', { value: 'fp32', selected: v.tts.dtype === 'fp32' }, tr('Full (fastest on most CPUs, ~900 MB RAM)')),
+                h('option', { value: 'q8', selected: v.tts.dtype === 'q8' }, tr('Compact (~500 MB RAM, slower)')),
+              ),
+            ),
       ),
       h(
         'div.field',
@@ -655,7 +745,7 @@ class SettingsModal {
       ),
       st.tts.error ? h('div.callout.bad', st.tts.error) : null,
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), tr('Play a sample')),
-      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Kroko community models: CC BY-SA 4.0, by Banafo.')),
+      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Piper voices Thorsten and Kerstin: CC0. Kroko community models: CC BY-SA 4.0, by Banafo.')),
     ];
   }
 
@@ -758,6 +848,92 @@ class SettingsModal {
     return wrap;
   }
 
+  /** German voices: download the chosen one, show progress, delete others. */
+  germanVoicePanel(g) {
+    if (g.available === false) return h('div.callout.bad', tr('The German voice needs the optional packages; run "npm install" again.'));
+    const chosen = g.voices.find((x) => x.id === g.voice);
+    const panel = h('div.model-panel');
+    if (g.install) {
+      panel.append(this.ttsProgressBar(g.install, g.voices));
+    } else if (chosen && !chosen.installed) {
+      panel.append(
+        h(
+          'div.callout.warn',
+          h('div', tr("The voice {voice} is not on this machine yet ({mb} MB, downloaded once from Hugging Face). Until then, the browser's voice speaks.", { voice: tr(chosen.label), mb: Math.round(chosen.size / 1e6) })),
+          h(
+            'button.btn.primary',
+            {
+              type: 'button',
+              style: { marginTop: '10px' },
+              onclick: async (ev) => {
+                ev.currentTarget.disabled = true;
+                try {
+                  const res = await post(`/api/voice/tts/voices/${chosen.id}`);
+                  set('voice', res.voice);
+                } catch (err) {
+                  toastError(err);
+                }
+              },
+            },
+            icon('download'),
+            tr('Download the voice'),
+          ),
+        ),
+      );
+    }
+    const others = g.voices.filter((x) => x.installed && x.id !== g.voice);
+    if (others.length) {
+      panel.append(
+        h(
+          'div.row',
+          { style: { gap: '8px', marginTop: '8px', flexWrap: 'wrap' } },
+          h('span.hint', tr('Also on this machine:')),
+          others.map((x) =>
+            h(
+              'button.btn.small',
+              {
+                type: 'button',
+                title: tr('Delete the voice {voice}', { voice: tr(x.label) }),
+                onclick: async () => {
+                  try {
+                    const res = await del(`/api/voice/tts/voices/${x.id}`);
+                    set('voice', res.voice);
+                  } catch (err) {
+                    toastError(err);
+                  }
+                },
+              },
+              tr(x.label),
+              ' ',
+              icon('trash'),
+            ),
+          ),
+        ),
+      );
+    }
+    return panel.childNodes.length ? panel : null;
+  }
+
+  ttsProgressBar(p, voices) {
+    const bar = h('div.progress', h('span'));
+    const label = h('div.progress-label');
+    const wrap = h('div.install-progress', label, bar);
+    wrap.update = (q) => {
+      bar.firstChild.style.width = (q.total ? Math.min(100, Math.round((q.done / q.total) * 100)) : 0) + '%';
+      const name = voices.find((x) => x.id === q.voice)?.label ?? q.voice;
+      label.textContent = tr('Downloading the voice {voice}… {done} of {total} MB', { voice: tr(name), done: Math.round(q.done / 1e6), total: Math.round(q.total / 1e6) });
+    };
+    wrap.update(p);
+    this.ttsInstallEl = wrap;
+    return wrap;
+  }
+
+  showTtsInstallProgress(p) {
+    if (this.section !== 'voice') return;
+    if (p && this.ttsInstallEl?.isConnected) this.ttsInstallEl.update(p);
+    else this.renderSoon();
+  }
+
   showInstallProgress(p) {
     if (this.section !== 'voice') return;
     if (p && this.installEl?.isConnected) this.installEl.update(p);
@@ -784,6 +960,195 @@ class SettingsModal {
         ),
       ),
     ];
+  }
+
+  // ------------------------------------------------------------ phone app
+  render_phone() {
+    const list = state.devices ?? [];
+    if (this.appInfo === undefined) {
+      this.appInfo = null;
+      get('/api/app')
+        .then((info) => {
+          this.appInfo = info;
+          if (this.section === 'phone') this.renderSoon();
+        })
+        .catch(() => {});
+    }
+    return [
+      h(
+        'div.section',
+        h('h2', tr('Vicar on your phone')),
+        h(
+          'p',
+          tr('The Vicar app shows Vicar on your phone and tells you when an agent needs you or a task is done, also while the app is closed. It keeps its own quiet connection to Vicar, so the phone has to reach this machine: at home, or over your VPN.'),
+        ),
+      ),
+      inApp
+        ? h(
+            'div.pair-panel',
+            h('p', tr('You are in the Vicar app. What this phone is told about, the background connection and unpairing are in the app’s own settings.')),
+            h('a.btn.primary', { href: 'vicar-app://settings' }, icon('phone'), tr('App settings')),
+          )
+        : null,
+      inApp ? null : this.getAppPanel(),
+      inApp ? null : h('div.section', { style: { marginTop: '24px' } }, h('h2', tr('Pair a phone'))),
+      this.pairing ? this.pairingPanel(this.pairing) : inApp ? null : h('button.btn.primary', { type: 'button', onclick: () => this.startPairing() }, icon('plus'), tr('Pair a phone')),
+      h('div.section', { style: { marginTop: '24px' } }, h('h2', tr('Paired phones'))),
+      list.length ? h('div.device-list', list.map((d) => this.deviceRow(d))) : h('p.hint', tr('No phone is paired yet.')),
+    ];
+  }
+
+  /** Step 1: the app itself, as a download here and as a QR code for the phone. */
+  getAppPanel() {
+    const info = this.appInfo;
+    const all = h('a', { href: 'https://github.com/XPlaySkillReal/Vicar/releases', target: '_blank', rel: 'noopener' }, tr('All downloads'));
+    if (!info) return h('div.app-get', h('p.hint', tr('Loading…')));
+    if (!info.android) {
+      return h('div.app-get', h('div', h('h3', tr('Get the app')), h('p.hint', tr('This Vicar has no Android app to hand out yet (see app/README.md).'), ' ', all)));
+    }
+    // Phones reach Vicar under its network address, not "localhost".
+    const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+    const address = local ? (info.addresses?.[0] ?? location.origin) : location.origin;
+    if (this.appQr?.address !== address) {
+      this.appQr = { address };
+      get(`/api/app/qr?address=${encodeURIComponent(address)}`)
+        .then((qr) => {
+          this.appQr = { address, ...qr };
+          if (this.section === 'phone') this.renderSoon();
+        })
+        .catch(() => {});
+    }
+    const phone = matchMedia('(pointer: coarse)').matches;
+    return h(
+      'div.app-get',
+      !phone && this.appQr?.svg ? h('img.pair-qr', { src: `data:image/svg+xml;base64,${btoa(this.appQr.svg)}`, alt: tr('Download link for the Android app') }) : null,
+      h(
+        'div',
+        h('h3', tr('Get the Android app')),
+        h('p', phone ? tr('Download it, open the file and install it.') : tr('Scan the code with your Android phone, or download the app here.')),
+        h('a.btn.primary', { href: '/api/app/android.apk', download: 'vicar.apk' }, icon('download'), tr('Download the Android app ({mb} MB)', { mb: Math.round((info.size ?? 0) / 1e6) })),
+        h(
+          'p.hint',
+          tr('Android asks once to allow installs from your browser. With Vicar’s own certificate the phone’s browser warns before the download; the app checks that certificate itself when you pair it.'),
+          ' ',
+          all,
+        ),
+      ),
+    );
+  }
+
+  async startPairing(address) {
+    try {
+      const p = this.pairing?.code && !address ? this.pairing : await post('/api/devices/pairing', {});
+      p.address = address ?? p.address ?? p.addresses[0] ?? location.origin;
+      const qr = await get(`/api/devices/qr?address=${encodeURIComponent(p.address)}&code=${encodeURIComponent(p.code)}`);
+      this.pairing = { ...p, ...qr, error: null, devicesBefore: (state.devices ?? []).map((d) => d.id) };
+    } catch (err) {
+      if (this.pairing) this.pairing = { ...this.pairing, error: err.message };
+      else toastError(err);
+    }
+    this.renderSoon();
+  }
+
+  pairingPanel(p) {
+    const fp = p.fingerprint ? p.fingerprint.match(/.{4}/g).join(' ') : null;
+    return h(
+      'div.pair-panel',
+      p.svg ? h('img.pair-qr', { src: `data:image/svg+xml;base64,${btoa(p.svg)}`, alt: tr('Pairing code for the Vicar app') }) : null,
+      h(
+        'div.grow',
+        h('ol.pair-steps', h('li', tr('Install the Vicar app and open it.')), h('li', tr('Tap “Scan code” and point the camera here.'))),
+        h(
+          'div.field',
+          h('label', tr('Address the phone uses')),
+          h(
+            'select.input',
+            { onchange: (ev) => (ev.target.value === '\u0000' ? this.askAddress() : this.startPairing(ev.target.value)) },
+            [...new Set([...p.addresses, p.address])].map((a) => h('option', { value: a, selected: a === p.address }, a)),
+            h('option', { value: '\u0000' }, tr('Another address…')),
+          ),
+          h('span.hint', tr('Pick the one your phone can reach, e.g. your VPN address.')),
+        ),
+        p.error ? h('div.callout.bad', p.error) : null,
+        h('p.hint', tr('Or enter it in the app by hand: address {address}, code {code}.', { address: p.address, code: p.code })),
+        fp
+          ? h('p.hint', tr('Certificate fingerprint (the app checks it): {fp}', { fp }))
+          : h('div.callout.warn', tr('Vicar runs without TLS: the phone would connect unencrypted. Only do this at home or over a VPN.')),
+        h('p.hint', tr('The code works once and expires after 10 minutes.')),
+        h('button.btn', { type: 'button', onclick: () => ((this.pairing = null), this.renderSoon()) }, tr('Done')),
+      ),
+    );
+  }
+
+  askAddress() {
+    const value = prompt(tr('Address of Vicar as the phone sees it, like https://192.168.0.10:3077'), this.pairing?.address ?? location.origin);
+    if (value) this.startPairing(value.trim().replace(/\/+$/, ''));
+    else this.renderSoon();
+  }
+
+  /** A phone that was just paired closes the code. */
+  onDevices(list) {
+    if (!this.pairing) return;
+    const fresh = (list ?? []).find((d) => !this.pairing.devicesBefore.includes(d.id));
+    if (!fresh) return;
+    this.pairing = null;
+    toast(tr('{name} is paired.', { name: fresh.name }));
+    this.renderSoon();
+  }
+
+  deviceRow(d) {
+    const notify = (key, label) =>
+      h(
+        'label.switch',
+        h('input', {
+          type: 'checkbox',
+          checked: d.notify[key],
+          onchange: (ev) => put(`/api/devices/${d.id}`, { notify: { [key]: ev.target.checked } }).catch(toastError),
+        }),
+        label,
+      );
+    return h(
+      'div.device-row',
+      h(
+        'div.device-head',
+        h(
+          'div.grow',
+          h('div.t', d.name, ' ', d.connected ? h('span.badge.ok', tr('connected')) : h('span.badge', tr('not connected'))),
+          h('div.d', tr('{platform}, paired {when}', { platform: d.platform === 'ios' ? 'iOS' : d.platform === 'android' ? 'Android' : tr('phone'), when: timeAgo(d.created) })),
+        ),
+        h(
+          'button.btn.small',
+          {
+            type: 'button',
+            disabled: !d.connected,
+            title: d.connected ? '' : tr('Open the Vicar app on it once.'),
+            onclick: () => post('/api/notify/test', { device: d.id }).then(() => toast(tr('Sent.'), { timeout: 1500 })).catch(toastError),
+          },
+          tr('Send a test'),
+        ),
+        h(
+          'button.icon-btn',
+          {
+            type: 'button',
+            title: tr('Unpair {name}', { name: d.name }),
+            'aria-label': tr('Unpair {name}', { name: d.name }),
+            onclick: async () => {
+              if (!confirm(tr('Unpair {name}? It stops getting notifications and has to be paired again.', { name: d.name }))) return;
+              await del(`/api/devices/${d.id}`).catch(toastError);
+            },
+          },
+          icon('trash'),
+        ),
+      ),
+      h(
+        'div.device-notify',
+        notify('attention', tr('An agent or Vicar needs my answer')),
+        notify('tasks', tr('A task I gave is finished')),
+        notify('agents', tr('Any agent finished its turn')),
+        notify('replies', tr('Vicar answered')),
+        notify('whileOpen', tr('Also while the app is open')),
+      ),
+    );
   }
 
   // ------------------------------------------------------------ appearance

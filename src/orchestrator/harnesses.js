@@ -13,6 +13,19 @@
 
 const json = (v) => JSON.stringify(v, null, 2) + '\n';
 
+// Choosing the model: `model.flag` is the agent's start option for it. Where
+// the agent can list its models, `model.list` is the command (arguments to its
+// program) and how to read its output; `model.suggest` are names it always
+// takes. Agents without `model` pick their model themselves (their own
+// settings, or the extra start options).
+const lines = (out) => out.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.:/@-]+$/.test(l)).map((id) => ({ id }));
+const tabbed = (out) =>
+  out
+    .split('\n')
+    .map((l) => l.split('\t'))
+    .filter(([id, label]) => label && /^[\w.:/@-]+$/.test(id.trim()))
+    .map(([id, label]) => ({ id: id.trim(), label: label.trim() }));
+
 export const HARNESSES = {
   claude: {
     glyph: 'Cl',
@@ -20,6 +33,7 @@ export const HARNESSES = {
     bin: 'claude',
     args: (cli) => ['--allowedTools', `Bash(${cli}:*)`],
     login: 'claude auth login',
+    model: { flag: '--model', suggest: ['fable', 'opus', 'sonnet', 'haiku'] },
   },
   codex: {
     glyph: 'Cx',
@@ -29,6 +43,7 @@ export const HARNESSES = {
     // reach Vicar on 127.0.0.1.
     args: () => ['--sandbox', 'workspace-write', '--ask-for-approval', 'never', '-c', 'sandbox_workspace_write.network_access=true'],
     login: 'codex login',
+    model: { flag: '--model' },
   },
   opencode: {
     glyph: 'Oc',
@@ -36,6 +51,7 @@ export const HARNESSES = {
     bin: 'opencode',
     // Other shell commands ask first.
     files: (cli) => ({ 'opencode.json': json({ $schema: 'https://opencode.ai/config.json', permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
+    model: { flag: '--model', list: { args: ['models'], parse: lines }, hint: 'provider/model' },
   },
   agy: {
     short: 'Antigravity', glyph: 'Ag',
@@ -44,25 +60,29 @@ export const HARNESSES = {
     // Session-only settings; never written to the user's settings.json.
     args: (cli) => ['--settings', JSON.stringify({ permissions: { allow: [`command(${cli})`] } })],
     login: 'agy login',
+    model: { flag: '--model', list: { args: ['models'], parse: tabbed } },
   },
-  pi: { glyph: 'Pi', label: 'pi', bin: 'pi' }, // no permission prompts
+  pi: { glyph: 'Pi', label: 'pi', bin: 'pi', model: { flag: '--model' } }, // no permission prompts
   copilot: {
     short: 'Copilot', glyph: 'Co',
     label: 'GitHub Copilot CLI',
     bin: 'copilot',
     args: (cli) => ['--allow-tool', `shell(${cli}:*)`],
+    model: { flag: '--model' },
   },
   cursor: {
     short: 'Cursor', glyph: 'Cu',
     label: 'Cursor CLI',
     bin: 'cursor-agent',
     files: (cli) => ({ '.cursor/cli.json': json({ permissions: { allow: [`Shell(${cli})`, 'Shell(vicar)'], deny: [] } }) }),
+    model: { flag: '--model' },
   },
   qwen: {
     glyph: 'Qw',
     label: 'Qwen Code',
     bin: 'qwen',
     args: (cli) => ['--allowed-tools', `Bash(${cli})`, `Bash(${cli} *)`],
+    model: { flag: '--model' },
   },
   amp: {
     glyph: 'Am',
@@ -85,6 +105,7 @@ export const HARNESSES = {
     label: 'Kilo CLI',
     bin: 'kilo',
     files: (cli) => ({ '.kilo/kilo.json': json({ permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
+    model: { flag: '--model', list: { args: ['models'], parse: lines }, hint: 'provider/model' },
   },
   letta: {
     glyph: 'Le',
@@ -109,7 +130,7 @@ export const HARNESSES = {
   kiro: { short: 'Kiro', glyph: 'Kr', label: 'Kiro CLI', bin: 'kiro-cli' },
   grok: { short: 'Grok', glyph: 'Gk', label: 'Grok Build', bin: 'grok' },
   cline: { short: 'Cline', glyph: 'Cn', label: 'Cline CLI', bin: 'cline' },
-  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp' }, // no permission prompts
+  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp', model: { flag: '--model' } }, // no permission prompts
   mastracode: { glyph: 'Ma', label: 'Mastra Code', bin: 'mastracode' },
   maki: { glyph: 'Mk', label: 'Maki', bin: 'maki' },
   muse: { glyph: 'Mu', label: 'Muse Code', bin: 'muse' },
@@ -134,9 +155,47 @@ export function harnessBin(kind) {
   return HARNESSES[kind]?.bin ?? kind;
 }
 
-/** Start options for the orchestrator agent: Vicar's defaults plus the user's extra arguments. */
-export function harnessArgs(kind, cli, extra = '') {
-  return [...(HARNESSES[kind]?.args?.(cli) ?? []), ...splitArgs(extra)];
+/**
+ * Start options for the orchestrator agent: Vicar's defaults, the chosen model
+ * and the user's extra arguments (last, so they win where an agent lets a
+ * later option override an earlier one).
+ */
+export function harnessArgs(kind, cli, extra = '', model = '') {
+  const flag = HARNESSES[kind]?.model?.flag;
+  return [...(HARNESSES[kind]?.args?.(cli) ?? []), ...(flag && model ? [flag, model] : []), ...splitArgs(extra)];
+}
+
+/** Whether Vicar can choose this agent's model, and how to find the names. */
+export function modelSupport(kind) {
+  const m = HARNESSES[kind]?.model;
+  if (!m) return null;
+  return { flag: m.flag, canList: Boolean(m.list), suggest: (m.suggest ?? []).map((id) => ({ id })), hint: m.hint ?? null };
+}
+
+const modelCache = new Map(); // `${host.id}:${kind}` -> { at, models }
+
+/**
+ * The models an agent offers on a host: what it lists itself (OpenCode, Kilo,
+ * Antigravity) and the names it always takes. Listing errors are returned, not
+ * thrown: a free-text name still works.
+ * @returns {Promise<{models: {id: string, label?: string}[], error: string|null}>}
+ */
+export async function listModels(host, kind, { refresh = false } = {}) {
+  const spec = HARNESSES[kind]?.model;
+  if (!spec) return { models: [], error: null };
+  const suggest = (spec.suggest ?? []).map((id) => ({ id }));
+  if (!spec.list) return { models: suggest, error: null };
+  const key = `${host.id}:${kind}`;
+  const hit = modelCache.get(key);
+  if (!refresh && hit && Date.now() - hit.at < 10 * 60 * 1000) return { models: hit.models, error: null };
+  try {
+    const out = await host.runCommand(harnessBin(kind), spec.list.args, { timeoutMs: 30000 });
+    const models = [...suggest, ...spec.list.parse(out)];
+    if (models.length) modelCache.set(key, { at: Date.now(), models });
+    return { models, error: models.length ? null : `${harnessLabel(kind)} listed no models.` };
+  } catch (err) {
+    return { models: suggest, error: err.message };
+  }
 }
 
 /** Settings files for the orchestrator's folder: { relative path: content }. */

@@ -35,6 +35,36 @@ test('trust questions: pick "yes" for our own folder, nothing else', () => {
   assert.equal(trustKeys(' Do you trust /srv/other?\n ❯ No, exit\n   Yes, I trust it', brain), null);
 });
 
+test('an agent Vicar starts in a folder: its trust question gets a yes, other startup screens do not', async () => {
+  const { readyAfterTrust } = await import('../src/orchestrator/launch.js');
+  const home = '/root';
+  const trustScreen = ['Accessing workspace:', '', ` ${home}`, '', ' Is this a project you created or one you trust?', ' This is your home folder, so Yes lasts for this session only.', '', ' ❯ No, exit', '   Yes, I trust this folder', '', ' enter to confirm'].join('\n');
+  const signIn = [' Select login method:', ' ❯ 1. Claude account with subscription', '   2. Anthropic Console account'].join('\n');
+  const fakeMachine = (screens) => {
+    const sent = [];
+    let screen = screens.shift();
+    return {
+      sent,
+      async call(method, params) {
+        if (method === 'agent.get') return { agent: { agent_status: screen ? 'blocked' : 'idle' } };
+        if (method === 'agent.read') return { read: { text: screen ?? '' } };
+        if (method === 'agent.send_keys') {
+          sent.push(params.keys);
+          screen = screens.shift();
+          return {};
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+  };
+  const m1 = fakeMachine([trustScreen]);
+  assert.equal(await readyAfterTrust(m1, 'w1:p1', 'claude', home, { timeoutMs: 5000 }), 'idle');
+  assert.deepEqual(m1.sent, [['down', 'enter']]);
+  const m2 = fakeMachine([signIn]);
+  assert.equal(await readyAfterTrust(m2, 'w1:p1', 'claude', home, { timeoutMs: 5000 }), 'blocked', 'a sign-in stays for the user');
+  assert.deepEqual(m2.sent, []);
+});
+
 test('reading an answer from the screen when the agent did not use vicar say', () => {
   const before = ['  ┃  earlier answer', '', '  ┃  Build · Model · 3.0s', '  ╹▀▀▀▀', '   /x/brain    16.0K (8%)  ctrl+p commands'].join('\n');
   const after = [

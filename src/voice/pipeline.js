@@ -36,9 +36,10 @@ export class VoicePipeline {
   }
 
   get engine() {
-    const { voice, language = 'en' } = this.settings.get();
-    // Kokoro speaks English only: the browser's voice takes over otherwise.
-    return voice.tts.engine === 'kokoro' && language !== 'en' ? 'browser' : voice.tts.engine;
+    const engine = this.settings.get().voice.tts.engine;
+    // Vicar's own voice does not speak this language (yet: the German voice
+    // is downloaded on request): the browser's voice steps in.
+    return engine === 'server' && !this.tts?.canSpeak() ? 'browser' : engine;
   }
 
   /** Queue one sentence for playback on every client with its speaker on. */
@@ -74,7 +75,7 @@ export class VoicePipeline {
   }
 
   preload() {
-    if (this.engine === 'kokoro') this.tts.load().catch(() => {});
+    if (this.engine === 'server') this.tts.load().catch(() => {});
   }
 
   // --- microphone -----------------------------------------------------------

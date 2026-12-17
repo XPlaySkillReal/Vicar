@@ -33,7 +33,7 @@ function indent(line) {
 /**
  * @param {string} text  the visible screen as plain text
  * @param {string} [ansi] the same screen with colors (needed for button rows)
- * @returns {null | {layout, title, detail, options: {label, description?}[], selected, keys: {next, prev}}}
+ * @returns {null | {layout, title, detail, options: {label, description?, free?: 'type'|'enter'}[], selected, keys: {next, prev}}}
  */
 export function parseQuestion(text, ansi = '') {
   const raw = String(text ?? '').split('\n');
@@ -42,8 +42,28 @@ export function parseQuestion(text, ansi = '') {
   let last = lines.length - 1;
   while (last >= 0 && !lines[last].trim()) last--;
   if (last < 0) return null;
-  return vertical(lines, last) ?? horizontal(lines, last, ansi);
+  const q = vertical(lines, last) ?? numbered(lines, last, ansi) ?? horizontal(lines, last, ansi);
+  if (q) {
+    for (const o of q.options) {
+      const free = FREE_TEXT.find(([re]) => re.test(o.label));
+      if (free) o.free = free[1];
+    }
+  }
+  return q;
 }
+
+// Options that take your own words, and how. Only labels known to behave so:
+// typing into an ordinary option could press its shortcut keys instead.
+// - 'type':  a text field while highlighted; typing replaces the label, Enter
+//            sends it (Claude Code's "Type something else").
+// - 'enter': Enter opens a field under it; type, then Enter sends it
+//            (OpenCode's and Kilo's "Type your own answer", Antigravity
+//            CLI's "Write-in...").
+const FREE_TEXT = [
+  [/^type something\b/i, 'type'],
+  [/^type your own answer\b/i, 'enter'],
+  [/^write-in\b/i, 'enter'],
+];
 
 /** Non-blank lines strictly between line a and line b. */
 function contentBetween(lines, a, b) {
@@ -91,6 +111,68 @@ function vertical(lines, last) {
     }
     // A dialog sits at the bottom of the screen, under everything else.
     if (options.length < 2 || last - end > MAX_TRAILING) return null;
+    const { title, detail } = questionAbove(lines, start);
+    return { layout: 'vertical', title, detail, options, selected, keys: { next: 'down', prev: 'up' } };
+  }
+  return null;
+}
+
+// --- numbered lists highlighted by color --------------------------------------------
+
+// "1. Rot / 2. Grün / 3. Blau" with no pointer: the highlighted row has its own
+// background or color (OpenCode's and Kilo's questions).
+const NUMBERED = /^(\s*)(\d{1,2})[.)]\s+(\S.*)$/;
+
+function numbered(lines, last, ansi) {
+  if (!ansi) return null;
+  const ansiLines = String(ansi).split('\n').map((l) => l.replace(/\r$/, ''));
+  for (let i = last; i >= Math.max(0, last - 40); i--) {
+    const m = NUMBERED.exec(lines[i]);
+    if (!m) continue;
+    const col = m[1].length;
+    const optionAt = (line) => {
+      const x = NUMBERED.exec(line);
+      return x && x[1].length === col ? x : null;
+    };
+    const belongs = (line) => line.trim() && (optionAt(line) || indent(line) > col);
+    let start = i;
+    while (start > 0 && belongs(lines[start - 1])) start--;
+    let end = i;
+    while (end < last && belongs(lines[end + 1])) end++;
+    while (start < i && !optionAt(lines[start])) start++;
+
+    const options = [];
+    const rows = [];
+    for (let k = start; k <= end; k++) {
+      const x = optionAt(lines[k]);
+      if (x) {
+        options.push({ label: x[3].trim(), number: Number(x[2]) });
+        rows.push(k);
+      } else if (options.length) {
+        const prev = options.at(-1);
+        prev.description = prev.description ? `${prev.description} ${lines[k].trim()}` : lines[k].trim();
+      }
+    }
+    if (options.length < 2 || last - end > MAX_TRAILING) return null;
+    if (options.some((o, k) => o.number !== k + 1)) return null; // a list counts 1, 2, 3, ...
+    // The highlighted row is the one styled unlike the others.
+    const styles = rows.map((k, n) => {
+      const cells = styledCells(ansiLines[k] ?? '');
+      const at = cells.map((c) => c.ch).join('').indexOf(`${options[n].number}`, Math.max(0, col - 2));
+      return at < 0 ? null : { key: cells[at].key, base: cells[Math.max(0, at - 1)]?.key };
+    });
+    if (styles.some((x) => !x)) return null;
+    const keys = styles.map((x) => x.key);
+    const counts = new Map();
+    for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
+    let selected = null;
+    const odd = [...counts].filter(([, n]) => n === 1);
+    if (counts.size === 2 && odd.length === 1) selected = keys.indexOf(odd[0][0]);
+    else if (counts.size === 2 && keys.length === 2) {
+      const differs = styles.map((x) => x.key !== x.base);
+      if (differs.filter(Boolean).length === 1) selected = differs.indexOf(true);
+    }
+    if (selected === null) return null;
     const { title, detail } = questionAbove(lines, start);
     return { layout: 'vertical', title, detail, options, selected, keys: { next: 'down', prev: 'up' } };
   }
@@ -245,7 +327,7 @@ export function describeQuestion(q) {
   if (!q) return '';
   const lines = [`Question: ${q.title}`];
   if (q.detail) lines.push(`Context: ${q.detail.replace(/\n+/g, ' / ').slice(0, 400)}`);
-  if (q.options?.length) lines.push(`Options: ${q.options.map((o, k) => `${k + 1}) ${o.label}`).join('  ')}`);
+  if (q.options?.length) lines.push(`Options: ${q.options.map((o, k) => `${k + 1}) ${o.label}${o.free ? ' (answer with your own text: --text)' : ''}`).join('  ')}`);
   return lines.join('\n');
 }
 

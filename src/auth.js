@@ -40,6 +40,12 @@ export class Auth {
   }
 
   async login(password, ip) {
+    await this.verifyPassword(password, ip);
+    return this.createSession();
+  }
+
+  /** Check the password without signing in (pairing a phone). Unlocks the vault, like a login. */
+  async verifyPassword(password, ip) {
     this.checkRateLimit(ip);
     const stored = readJson(this.file, null);
     if (!stored) throw httpError(409, tr('Vicar is not set up yet.'));
@@ -50,7 +56,6 @@ export class Auth {
     }
     this.failures.delete(ip);
     if (!this.vault.unlocked) this.vault.unlock(vaultKey);
-    return this.createSession();
   }
 
   async changePassword(current, next) {

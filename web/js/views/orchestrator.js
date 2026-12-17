@@ -104,7 +104,9 @@ export class OrchestratorView {
     );
 
     this.side = h('aside.side-col');
-    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', h('div.conv-col', this.scroller, dock), this.side));
+    // Narrow screens (phones) have no side column: who waits shows above the conversation.
+    this.strip = h('nav.attn-strip', { 'aria-label': tr('Needs you'), hidden: true });
+    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', h('div.conv-col', this.strip, this.scroller, dock), this.side));
     this.bindTalk();
 
     this.unsubs.push(
@@ -376,6 +378,12 @@ export class OrchestratorView {
     const asks = new Map((state.questions ?? []).filter((q) => !q.orchestrator).map((q) => [q.sessionId, q]));
     const tasks = state.tasks.slice(0, 12);
     const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
+    this.strip.hidden = !blocked.length;
+    clear(
+      this.strip,
+      blocked.length ? h('span.attn-strip-label', tr('Needs you')) : null,
+      blocked.map((s) => h('button.attn-chip', { type: 'button', onclick: () => open(s.id), title: `${s.machine.label} · ${s.workspace.label}` }, h('span.dot.blocked'), sessionTitle(s))),
+    );
     clear(
       this.side,
       h('div.panel-title', tr('Needs you')),

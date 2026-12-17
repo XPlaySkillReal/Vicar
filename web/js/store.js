@@ -12,12 +12,17 @@ export const state = {
   transcript: [],
   tasks: [],
   questions: [], // agents waiting for an answer (see questions.js on the server)
+  later: [], // prompts waiting for an agent to finish (later.js on the server)
+  devices: [], // phones with the Vicar app
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   voice: null,
   vicarKey: null,
   view: { kind: 'orchestrator' },
   socket: 'connecting',
 };
+
+/** True inside the Vicar phone app (its web view says so in the user agent). */
+export const inApp = /\bVicarApp\//.test(navigator.userAgent);
 
 export function set(key, value) {
   state[key] = value;

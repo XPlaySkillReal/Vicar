@@ -98,7 +98,7 @@ export class Orchestrator extends EventEmitter {
   /** Start or adopt the agent; quietly retried while its machine is not online yet. */
   startBrain({ force = false } = {}) {
     const o = this.settings.get().orchestrator;
-    const key = JSON.stringify([o.machine, o.agent, o.args, o.language]);
+    const key = JSON.stringify([o.machine, o.agent, o.args, o.models, o.language]);
     if (!force) {
       if (this.brain.state || this.brainStarting || this.busy) return;
       if (this.lastStart.key === key && Date.now() - this.lastStart.at < RETRY_START_MS) return;
@@ -265,7 +265,7 @@ export class Orchestrator extends EventEmitter {
       this.current = null;
       this.currentEmit = null;
     }
-    this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text });
+    this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text, kind: item.kind });
     this.emit('speech.end', { id: entry.id, cancelled: entry.state === 'cancelled' });
     if (error && entry.state === 'error') {
       this.emit('speech.say', { text: `${tr('Something went wrong.')} ${shortError(error.message)}` });
@@ -391,6 +391,8 @@ export class Orchestrator extends EventEmitter {
       brainError: this.brain.state ? null : this.brainError,
       brainStarting: this.brainStarting,
       brainSession: this.brain.sessionId(),
+      brainKind: this.brain.state?.kind ?? null,
+      brainModel: this.brain.state?.model || null,
       brainWaiting: this.brainWaiting,
       confirms: [...this.confirms.values()].map(({ id, title, detail }) => ({ id, title, detail })),
     };

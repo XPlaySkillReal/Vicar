@@ -12,17 +12,22 @@ import { Auth, SESSION_COOKIE, httpError } from './auth.js';
 import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
 import { Questions } from './herdr/questions.js';
+import { Later } from './herdr/later.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets } from './orchestrator/harnesses.js';
+import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
 import { TtsService } from './voice/tts.js';
+import { PIPER_VOICES } from './voice/piper.js';
 import { VoicePipeline } from './voice/pipeline.js';
 import { Hub } from './hub.js';
+import { Devices } from './devices.js';
+import { Notifier } from './notify.js';
+import { setupPhones } from './phone.js';
 import { Router, SECURITY_HEADERS, parseCookies, readJsonBody, sameOrigin, sendJson, serveStatic } from './http/http.js';
 import { loadTls } from './tls.js';
 import { randomToken } from './crypto.js';
@@ -45,12 +50,26 @@ export async function createApp() {
   const tasks = new Tasks();
   const memory = new Memory({ settings, fleet });
   const questions = new Questions({ fleet });
+  // "Send when done": prompts that wait for an agent's turn to end.
+  const later = new Later({
+    fleet,
+    send: async (session, text) => {
+      const { machine, paneId, agent } = findSession(session.id);
+      if (agent) await machine.call('agent.prompt', { target: paneId, text });
+      else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
+    },
+  });
   const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   const kroko = new KrokoService({ settings });
   const tts = new TtsService({ settings });
+  settings.onChange(() => tts.ensureGermanVoice());
+  tts.ensureGermanVoice();
   const voice = new VoicePipeline({ settings, orchestrator, kroko, tts, hub });
+  const devices = new Devices();
+  const notifier = new Notifier({ devices });
+  let tlsCert = null; // set by listen(); the phone app pins it
 
   // --- live updates to browsers ---------------------------------------------
 
@@ -78,6 +97,8 @@ export async function createApp() {
   memory.on('change', () => hub.broadcast({ type: 'memory.changed' }));
   kroko.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   kroko.on('progress', (install) => hub.broadcast({ type: 'voice.install', install }));
+  tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
+  tts.on('progress', (install) => hub.broadcast({ type: 'voice.tts-install', install }));
 
   function notice(text, { speak = true, level = 'info' } = {}) {
     hub.broadcast({ type: 'notice', text, level });
@@ -94,9 +115,11 @@ export async function createApp() {
   }
   const shouldSummarize = ({ summarize }, task) => summarize === 'all' || (summarize === 'tasks' && Boolean(task));
   questions.on('change', () => hub.broadcast({ type: 'questions', questions: questions.list() }));
+  later.on('change', (items) => hub.broadcast({ type: 'later', later: items }));
   fleet.on('agent-status', ({ session, from, to }) => {
     const task = tasks.onAgentStatus(session.id, to);
     hub.broadcast({ type: 'agent-status', session, from, to, task });
+    phones.agentStatus(session, from, to, task);
     if (from === 'blocked' && to !== 'blocked') questions.clear(session.id);
     if (to === 'blocked') {
       onBlocked(session, task).catch((err) => log.warn(`reading the question of ${session.id} failed: ${err.message}`));
@@ -348,12 +371,14 @@ export async function createApp() {
       machines: vault.unlocked ? vault.listMachines().map(publicMachine) : [],
       tasks: tasks.recent(),
       questions: questions.list(),
+      later: later.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       voice: voiceStatus(),
       vicarKey: vault.unlocked ? (vault.getKey('default')?.publicKey ?? null) : null,
       presets: { harnesses: harnessPresets() },
       hasSshAgent: Boolean(process.env.SSH_AUTH_SOCK),
+      devices: phones.deviceList(),
     };
   }
 
@@ -369,6 +394,7 @@ export async function createApp() {
   // --- routes -----------------------------------------------------------------
 
   const r = new Router();
+  const phones = setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls: () => tlsCert });
 
   r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, unlocked: vault.unlocked, version: VERSION, language: settings.get().language }), { auth: false });
 
@@ -405,10 +431,10 @@ export async function createApp() {
 
   // Answer an agent's question by choosing one of its options (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
-    const { session, option, expect } = ctx.body ?? {};
+    const { session, option, expect, text } = ctx.body ?? {};
     if (typeof session !== 'string' || !Number.isInteger(option)) throw httpError(400, 'session and option are required');
     try {
-      const res = await questions.answer(session, option, { expect: Array.isArray(expect) ? expect.map(String) : undefined });
+      const res = await questions.answer(session, option, { expect: Array.isArray(expect) ? expect.map(String) : undefined, text: typeof text === 'string' ? text : undefined });
       return { ok: true, answered: res.answered, status: res.status };
     } catch (err) {
       throw httpError(409, err.message);
@@ -437,9 +463,10 @@ export async function createApp() {
       kroko.stop();
       kroko.warm();
     }
-    if (clean.voice?.tts?.dtype || (clean.voice?.tts?.engine && clean.voice.tts.engine !== 'kokoro')) tts.unload();
-    if (clean.language && clean.language !== 'en') tts.unload();
-    if (clean.voice?.tts?.engine === 'kokoro' || clean.language === 'en') voice.preload();
+    // Free what is no longer used (another precision, engine or language) and
+    // load what now is.
+    if (clean.voice?.tts?.dtype || clean.voice?.tts?.voiceDe || clean.voice?.tts?.engine || clean.language) tts.unload();
+    if (clean.voice?.tts || clean.language) voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });
     return { settings: next };
@@ -548,11 +575,26 @@ export async function createApp() {
     }
     return { ok: true };
   });
+  r.on('POST', '/api/sessions/:id/later', (ctx) => {
+    try {
+      return { item: later.add(ctx.params.id, ctx.body?.text) };
+    } catch (err) {
+      throw httpError(400, err.message);
+    }
+  });
+  r.on('DELETE', '/api/later/:id', (ctx) => {
+    if (!later.cancel(ctx.params.id)) throw httpError(404, tr('That message was already sent.'));
+    return { ok: true };
+  });
   r.on('POST', '/api/sessions/:id/keys', async (ctx) => {
     const { machine, paneId } = findSession(ctx.params.id);
     const keys = (Array.isArray(ctx.body.keys) ? ctx.body.keys : []).map(String).slice(0, 12);
     if (!keys.length) throw httpError(400, tr('No keys.'));
-    await machine.call('pane.send_keys', { pane_id: paneId, keys });
+    // herdr names no page keys; they go in as the terminal's own sequences.
+    for (const run of keyRuns(keys)) {
+      if (run.raw) await machine.call('pane.send_input', { pane_id: paneId, text: run.raw, keys: [] });
+      else await machine.call('pane.send_keys', { pane_id: paneId, keys: run.keys });
+    }
     return { ok: true };
   });
   r.on('POST', '/api/sessions/:id/focus', async (ctx) => {
@@ -628,8 +670,21 @@ export async function createApp() {
       signedIn: found?.get(kind)?.signedIn ?? null,
       used: used.get(kind) ?? 0,
       login: HARNESSES[kind]?.login ?? null,
+      model: Boolean(modelSupport(kind)),
     }));
     return { machines, machine: { id: machine.id, label: machine.label }, kinds, error };
+  });
+
+  // The models an agent offers on a machine (for Settings → Orchestrator).
+  r.on('GET', '/api/orchestrator/models', async (ctx) => {
+    const kind = ctx.query.get('kind') ?? '';
+    if (!isKnownKind(kind)) throw httpError(400, 'Unknown agent.');
+    const support = modelSupport(kind);
+    if (!support) return { kind, supported: false, models: [], error: null };
+    const machine = fleet.get(ctx.query.get('machine') || LOCAL_ID);
+    if (!machine) return { kind, supported: true, ...support, models: support.suggest, error: tr('That machine is not connected to Vicar.') };
+    const { models, error } = await listModels(orchestrator.hostFor(machine), kind, { refresh: ctx.query.get('refresh') === '1' });
+    return { kind, supported: true, hint: support.hint, canList: support.canList, models, error };
   });
 
   r.on('GET', '/api/voice', () => voiceStatus());
@@ -644,6 +699,16 @@ export async function createApp() {
     const lang = ctx.params.lang;
     if (!KROKO_MODELS[lang]) throw httpError(400, `No Kroko model for "${lang}"`);
     kroko.removeLanguage(lang);
+    return { ok: true, voice: voiceStatus() };
+  });
+  r.on('POST', '/api/voice/tts/voices/:id', (ctx) => {
+    if (!Object.hasOwn(PIPER_VOICES, ctx.params.id)) throw httpError(400, 'Unknown voice.');
+    tts.installGermanVoice(ctx.params.id).catch(() => {}); // progress and errors go out over the socket
+    return { ok: true, voice: voiceStatus() };
+  });
+  r.on('DELETE', '/api/voice/tts/voices/:id', (ctx) => {
+    if (!Object.hasOwn(PIPER_VOICES, ctx.params.id)) throw httpError(400, 'Unknown voice.');
+    tts.removeGermanVoice(ctx.params.id);
     return { ok: true, voice: voiceStatus() };
   });
   r.on('POST', '/api/voice/test', () => {
@@ -662,9 +727,16 @@ export async function createApp() {
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[SESSION_COOKIE];
     const secure = Boolean(req.socket.encrypted);
+    // The phone app signs its own requests with its device token.
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    const device = bearer ? devices.verify(bearer) : null;
     const ctx = {
+      req,
+      res,
       token,
-      authed: auth.validate(token),
+      device,
+      raw: false, // set by handlers that answer on their own (streams, redirects, files)
+      authed: auth.validate(token) || Boolean(device),
       ip: req.socket.remoteAddress,
       query: url.searchParams,
       params: {},
@@ -681,7 +753,7 @@ export async function createApp() {
       ctx.params = route.params;
       if (req.method !== 'GET') ctx.body = await readJsonBody(req);
       const out = await route.handler(ctx);
-      sendJson(res, 200, out ?? { ok: true });
+      if (!ctx.raw) sendJson(res, 200, out ?? { ok: true });
     } catch (err) {
       const status = err.status ?? (err.code === 'agent_blocked' ? 409 : 500);
       if (status >= 500) log.warn(`${req.method} ${url.pathname}: ${err.message}`);
@@ -694,11 +766,14 @@ export async function createApp() {
     const port = Number(process.env.VICAR_PORT ?? s.port);
     const host = process.env.VICAR_HOST ?? s.host;
     const useTls = process.env.VICAR_TLS ? process.env.VICAR_TLS !== 'off' : s.tls;
-    const server = useTls ? https.createServer(await loadTls(), handle) : http.createServer(handle);
+    const tls = useTls ? await loadTls() : null;
+    tlsCert = tls?.cert ?? null;
+    const server = useTls ? https.createServer(tls, handle) : http.createServer(handle);
     server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url, 'http://x');
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-      if (url.pathname !== '/ws' || !sameOrigin(req) || !auth.validate(token)) {
+      const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+      if (url.pathname !== '/ws' || !sameOrigin(req) || !(auth.validate(token) || (bearer && devices.verify(bearer)))) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         return socket.destroy();
       }
@@ -714,6 +789,8 @@ export async function createApp() {
   }
 
   async function shutdown() {
+    later.close();
+    notifier.closeAll();
     hub.closeAll();
     orchestrator.stop();
     kroko.stop();
@@ -722,4 +799,20 @@ export async function createApp() {
   }
 
   return { listen, shutdown };
+}
+
+// Keys herdr has no name for, as the escape sequences a terminal sends. Agents
+// with a view of their own (Claude Code, OpenCode) scroll it with these.
+const RAW_KEYS = { pageup: '\x1b[5~', pagedown: '\x1b[6~', 'ctrl+end': '\x1b[1;5F' };
+
+/** Split keys into runs herdr sends by name and raw sequences, in order. */
+export function keyRuns(keys) {
+  const runs = [];
+  for (const k of keys) {
+    const raw = RAW_KEYS[k.toLowerCase()];
+    if (raw) runs.push({ raw });
+    else if (runs.at(-1)?.keys) runs.at(-1).keys.push(k);
+    else runs.push({ keys: [k] });
+  }
+  return runs;
 }

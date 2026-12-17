@@ -25,9 +25,9 @@ const COMMANDS = {
   answer: {
     tool: 'answer_session',
     pos: ['session', 'option:int'],
-    flags: { keys: 'keys:list', summary: 'summary' },
-    usage: 'answer <session> <option number>   |   answer <session> --keys "<key...>" --summary "<what this does>"',
-    help: "Answer a blocked agent's question: the option number from its list. --keys presses keys instead (esc, y, ...; Vicar asks the user first).",
+    flags: { keys: 'keys:list', summary: 'summary', text: 'text' },
+    usage: 'answer <session> <option number> [--text "<own answer>"]   |   answer <session> --keys "<key...>" --summary "<what this does>"',
+    help: "Answer a blocked agent's question: the option number from its list (--text with the user's own words for a \"type something\" option). --keys presses keys instead (esc, y, ...; Vicar asks the user first).",
   },
   interrupt: { tool: 'interrupt_session', pos: ['session'], usage: 'interrupt <session>', help: 'Stop the current turn of a working agent (asks the user first).' },
   close: { tool: 'close_session', pos: ['session'], usage: 'close <session>', help: 'Close a session and end its process (asks the user first).' },

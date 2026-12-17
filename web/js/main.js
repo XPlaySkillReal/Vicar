@@ -1,6 +1,6 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession, tildify } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession, tildify, inApp } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
@@ -87,8 +87,20 @@ function showLogin() {
       await post('/api/login', { password });
       await enterApp();
     },
-    footer: h('p.faint', { style: { marginTop: '16px', fontSize: '13px' } }, tr('Forgot it? Run "vicar reset-password" on the server. Saved machines and keys are lost then.')),
+    footer: [
+      h('p.faint', { style: { marginTop: '16px', fontSize: '13px' } }, tr('Forgot it? Run "vicar reset-password" on the server. Saved machines and keys are lost then.')),
+      // On an Android phone's browser: the app is one tap away, no sign-in needed.
+      /android/i.test(navigator.userAgent) && !inApp ? appLink() : null,
+    ],
   });
+}
+
+function appLink() {
+  const p = h('p', { style: { marginTop: '12px', fontSize: '13px' } });
+  get('/api/app')
+    .then((info) => info.android && p.append(h('a', { href: '/api/app/android.apk', download: 'vicar.apk' }, tr('Get the Vicar app for Android'))))
+    .catch(() => {});
+  return p;
 }
 
 // ---------------------------------------------------------------- app shell
@@ -99,7 +111,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'transcript', 'tasks', 'questions', 'orchestrator', 'voice', 'vicarKey']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'transcript', 'tasks', 'questions', 'later', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -188,6 +200,9 @@ function handleMessage(msg) {
     case 'questions':
       set('questions', msg.questions);
       break;
+    case 'later':
+      set('later', msg.later);
+      break;
     case 'settings':
       if (msg.settings.language !== getLanguage()) return location.reload();
       set('settings', msg.settings);
@@ -199,6 +214,13 @@ function handleMessage(msg) {
     case 'voice.install':
       if (state.voice?.stt) state.voice.stt.install = msg.install;
       set('voiceInstall', msg.install);
+      break;
+    case 'devices':
+      set('devices', msg.devices);
+      break;
+    case 'voice.tts-install':
+      if (state.voice?.tts?.german) state.voice.tts.german.install = msg.install;
+      set('ttsInstall', msg.install);
       break;
     case 'notice':
       toast(msg.text, { level: msg.level });
@@ -278,18 +300,20 @@ function buildShell() {
       h('button.btn.ghost.small', { onclick: () => navigate('#/memory') }, icon('brain'), tr('Memory')),
       h('button.btn.ghost.small', { onclick: () => openSettings() }, icon('settings'), tr('Settings')),
       h('span.grow'),
-      h(
-        'button.icon-btn',
-        {
-          title: tr('Sign out'),
-          'aria-label': tr('Sign out'),
-          onclick: async () => {
-            await post('/api/logout');
-            location.reload();
-          },
-        },
-        icon('logout'),
-      ),
+      inApp
+        ? h('a.icon-btn', { href: 'vicar-app://settings', title: tr('App settings'), 'aria-label': tr('App settings') }, icon('phone'))
+        : h(
+            'button.icon-btn',
+            {
+              title: tr('Sign out'),
+              'aria-label': tr('Sign out'),
+              onclick: async () => {
+                await post('/api/logout');
+                location.reload();
+              },
+            },
+            icon('logout'),
+          ),
     ),
   );
   const app = h('div.app', sidebar, main);

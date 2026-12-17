@@ -10,6 +10,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { agentStatus, readPane } from '../herdr/pane.js';
 import { harnessBin, harnessLabel } from './harnesses.js';
 import { tr } from '../../web/js/i18n.js';
+import { logger } from '../log.js';
+
+const log = logger('launch');
 
 const NOT_FOUND = /command not found|not recognized as (an internal|the name)|No such file or directory|not found in PATH|: not found/i;
 
@@ -56,6 +59,62 @@ export async function waitForAgent(machine, paneId, kind, { timeoutMs = 90000 } 
     await sleep(700);
   }
   throw new Error(tr('{agent} did not get ready on {machine}. Open its session to see why.', { agent: harnessLabel(kind), machine: machine.label }));
+}
+
+/**
+ * Wait until an agent Vicar just started takes input, answering "yes" to its
+ * "do you trust this folder?" question about `dir`: the orchestrator's own
+ * folder, or the folder you asked Vicar to start an agent in. (Claude Code
+ * asks this on every start in your home folder.) Resolves like waitForAgent;
+ * 'blocked' means some other startup screen (a sign-in, say).
+ */
+export async function readyAfterTrust(machine, paneId, kind, dir, { timeoutMs } = {}) {
+  for (let answered = 0; ; answered++) {
+    const st = await waitForAgent(machine, paneId, kind, { timeoutMs });
+    if (st !== 'blocked' || answered >= 2) return st;
+    const keys = trustKeys(await readPane(machine, paneId, { agent: true, source: 'visible' }), dir);
+    if (!keys) return st;
+    await machine.call('agent.send_keys', { target: paneId, keys });
+    log.info(`${harnessLabel(kind)} asked whether to trust ${dir}: yes`);
+    await sleep(1500);
+  }
+}
+
+/**
+ * Keys that pick the "yes, trust" option of a folder-trust question, if the
+ * screen shows one about the orchestrator's own folder. Otherwise null.
+ */
+export function trustKeys(screen, dir) {
+  if (!/trust/i.test(screen)) return null;
+  const base = String(dir).split(/[\\/]/).filter(Boolean).pop();
+  if (!screen.includes(dir) && !(base && screen.includes(base)) && !/this (folder|directory|workspace|project)/i.test(screen)) return null;
+  const lines = screen.split('\n');
+  const MARK = /^(\s*)([❯›>▶➤●◉])\s+(\S.*?)\s*$/;
+  // Try each highlighted line: the one inside the option list is the cursor.
+  for (let h = 0; h < lines.length; h++) {
+    const marked = lines[h].match(MARK);
+    if (!marked) continue;
+    const col = lines[h].indexOf(marked[3]);
+    const optionAt = (i) => {
+      const l = lines[i];
+      if (l === undefined || !l.trim()) return null;
+      const m = l.match(MARK);
+      if (m) return m[3];
+      return l.length - l.trimStart().length === col ? l.trim() : null;
+    };
+    let start = h;
+    while (start > 0 && optionAt(start - 1) !== null) start--;
+    let end = h;
+    while (end < lines.length - 1 && optionAt(end + 1) !== null) end++;
+    const options = [];
+    for (let i = start; i <= end; i++) options.push(optionAt(i));
+    if (options.length < 2) continue;
+    const yes = options.findIndex((o) => /\b(yes|trust)\b/i.test(o) && !/\b(no|not|don'?t|exit|quit|parent|cancel)\b/i.test(o));
+    if (yes < 0) continue;
+    const delta = yes - (h - start);
+    return [...Array(Math.abs(delta)).fill(delta > 0 ? 'down' : 'up'), 'enter'];
+  }
+  return null;
 }
 
 /**
