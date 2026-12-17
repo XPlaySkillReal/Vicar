@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_attention">Braucht deine Antwort</string>
+    <string name="channel_attention_text">Ein Agent oder Vicar wartet auf dich.</string>
+    <string name="channel_done">Fertig</string>
+    <string name="channel_done_text">Erledigte Aufgaben, fertige Agenten und Antworten von Vicar.</string>
+    <string name="channel_connection">Verbindung im Hintergrund</string>
+    <string name="channel_connection_text">Wird angezeigt, solange Vicar auf deine Agenten hört. Du kannst sie ausblenden.</string>
+    <string name="ongoing_connected">Hört auf deine Agenten</string>
+    <string name="ongoing_connecting">Verbinde mit Vicar…</string>
+    <string name="ongoing_waiting">Warte auf Vicar…</string>
+    <string name="answer_failed">Die Antwort kam nicht an: %1$s. Öffne Vicar, um zu antworten.</string>
+    <string name="unpaired_title">Dieses Handy ist nicht mehr gekoppelt</string>
+    <string name="unpaired_text">Öffne Vicar, um es neu zu koppeln.</string>
+    <string name="error_no_host">Vicars Adresse ist in diesem Netz unbekannt</string>
+    <string name="error_timeout">Vicar hat nicht geantwortet</string>
+    <string name="error_certificate">Das Zertifikat ist nicht das, mit dem dieses Handy gekoppelt wurde</string>
+</resources>

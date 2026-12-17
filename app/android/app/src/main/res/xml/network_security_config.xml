@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http is allowed because the app talks to its own proxy on 127.0.0.1
+  and may talk to a Vicar that runs without TLS (the app warns before pairing
+  with one). Certificates: the system's; Vicar's self-signed one is checked
+  in code against the fingerprint pinned at pairing.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

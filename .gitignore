@@ -6,3 +6,6 @@ node_modules/
 .env.*
 .DS_Store
 coverage/
+
+# Built apps handed out by Vicar (scripts/build-android.sh)
+dist/

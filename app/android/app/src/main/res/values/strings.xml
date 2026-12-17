@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_attention">Needs your answer</string>
+    <string name="channel_attention_text">An agent or Vicar waits for you.</string>
+    <string name="channel_done">Done</string>
+    <string name="channel_done_text">Tasks and agents that finished, and Vicar\'s replies.</string>
+    <string name="channel_connection">Background connection</string>
+    <string name="channel_connection_text">Shown while Vicar listens for your agents. You can hide it.</string>
+    <string name="ongoing_connected">Listening for your agents</string>
+    <string name="ongoing_connecting">Connecting to Vicar…</string>
+    <string name="ongoing_waiting">Waiting for Vicar…</string>
+    <string name="answer_failed">Could not send the answer: %1$s. Open Vicar to answer.</string>
+    <string name="unpaired_title">This phone is no longer paired</string>
+    <string name="unpaired_text">Open Vicar to pair it again.</string>
+    <string name="error_no_host">Vicar\'s address is not known on this network</string>
+    <string name="error_timeout">Vicar did not answer</string>
+    <string name="error_certificate">The certificate is not the one this phone was paired with</string>
+    <string name="special_use">Keeps a connection to the user\'s own Vicar server so questions from coding agents arrive as notifications without a push service.</string>
+</resources>
