@@ -1,10 +1,80 @@
 import { h, clear, icon } from '../dom.js';
 import { post, del } from '../api.js';
 import { ansiToHtml } from '../ansi.js';
+import { parseChat } from '../chat-parse.js';
+import { blockEl } from '../chat-view.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
 import { tr } from '../i18n.js';
+
+const VIEW_PREF = 'vicar.sessionView';
+
+const stripAnsi = (s) => String(s ?? '').replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, '');
+
+/**
+ * Swap a list of children for a new one with as few changes as possible, so
+ * what you are reading stays in place: unchanged items are kept, new ones
+ * added above or below, gone ones removed. `prev`/`next` are keys;
+ * `make(i)` builds the element for next[i].
+ */
+function syncChildren(box, prev, next, make) {
+  const kids = [...box.children];
+  let pre = 0;
+  while (pre < prev.length && pre < next.length && prev[pre] === next[pre]) pre++;
+  let suf = 0;
+  while (suf < prev.length - pre && suf < next.length - pre && prev[prev.length - 1 - suf] === next[next.length - 1 - suf]) suf++;
+  if (!prev.length || pre + suf >= prev.length / 2) {
+    // Changed in one place (usually the end): replace just that.
+    for (let i = pre; i < prev.length - suf; i++) kids[i].remove();
+    const before = kids[prev.length - suf] ?? null;
+    for (let i = pre; i < next.length - suf; i++) box.insertBefore(make(i), before);
+    return;
+  }
+  // Both ends changed (more loaded above while the live end moved, or old
+  // items dropped above): keep the longest unchanged run, found from a few
+  // items in the middle of the old list, and rebuild around it.
+  let best = null;
+  for (const p of [prev.length >> 1, prev.length >> 2, (prev.length * 3) >> 2]) {
+    let tries = 0;
+    for (let j = 0; j < next.length && tries < 40; j++) {
+      if (next[j] !== prev[p]) continue;
+      tries++;
+      const d = j - p;
+      let a = p;
+      let b = p + 1;
+      while (a > 0 && a - 1 + d >= 0 && prev[a - 1] === next[a - 1 + d]) a--;
+      while (b < prev.length && b + d < next.length && prev[b] === next[b + d]) b++;
+      if (!best || b - a > best.b - best.a) best = { a, b, d };
+    }
+    if (best && best.b - best.a >= prev.length / 2) break;
+  }
+  if (!best) {
+    box.replaceChildren(...next.map((_, i) => make(i)));
+    return;
+  }
+  const { a, b, d } = best;
+  for (let i = 0; i < a; i++) kids[i].remove();
+  for (let i = b; i < prev.length; i++) kids[i].remove();
+  for (let i = 0; i < a + d; i++) box.insertBefore(make(i), kids[a]);
+  for (let i = b + d; i < next.length; i++) box.append(make(i));
+}
+
+/** The first child at the top of the scrolled view (binary search: children are in order). */
+function firstVisibleChild(box, view) {
+  const kids = box.children;
+  if (box.hidden || !kids.length) return null;
+  const top = view.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = kids.length - 1;
+  if (kids[hi].getBoundingClientRect().bottom <= top) return null;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kids[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  return kids[lo];
+}
 
 const KEYS = [
   ['Enter', 'enter'],
@@ -26,7 +96,10 @@ export class SessionView {
   constructor(id, ctx) {
     this.id = id;
     this.ctx = ctx;
-    this.mode = 'screen';
+    // chat: the conversation laid out to read; screen: the terminal as it is;
+    // history: all of it as plain text. Chat and screen read the same.
+    this.view = localStorage.getItem(VIEW_PREF) || 'chat';
+    this.mode = this.view === 'history' ? 'history' : 'screen';
     this.unsubs = [];
     this.lastText = null;
 
@@ -46,8 +119,15 @@ export class SessionView {
     // more above (or dropping old lines) keeps what you are reading in place.
     this.hist = h('div.term-history', { hidden: true });
     this.history = '';
+    this.histShown = null;
     this.histLines = [];
+    this.screenAnsi = '';
     this.more = false;
+    this.chatList = h('div.cv-list');
+    this.chatLive = h('pre.cv-live', { hidden: true });
+    this.chatEmpty = h('div.term-empty', { hidden: true }, tr('Nothing here yet.'));
+    this.chat = h('div.cv', this.chatList, this.chatEmpty, this.chatLive);
+    this.chatKeys = [];
     this.term = h('div.terminal', { tabindex: 0, 'aria-label': tr('Terminal output') }, h('div.term-empty', tr('Loading…')));
     // Follow the newest output unless you scrolled up to read; keep doing so
     // while the box below grows, a question card comes and goes, or the
@@ -179,26 +259,55 @@ export class SessionView {
     this.ctx.socket.send({ type: 'watch', session: this.id, mode: this.mode });
   }
 
+  /** The view in use: chat only for agents, a shell has no conversation. */
+  get shown() {
+    return this.view === 'chat' && this.session && !this.session.agent ? 'screen' : this.view;
+  }
+
   renderMode() {
-    const set = (m) => {
-      this.mode = m;
-      this.lastText = null;
-      this.history = '';
-      this.histLines = [];
-      this.hist.textContent = '';
-      this.hist.hidden = true;
-      this.more = false;
-      this.grown = false;
+    const set = (v) => {
+      const before = this.shown;
+      this.view = v;
+      localStorage.setItem(VIEW_PREF, v);
       this.stuck = true;
-      clear(this.term, h('div.term-empty', tr('Loading…')));
       this.renderMode();
+      if ((v === 'history') === (this.mode === 'history')) {
+        // Same data, another way to show it.
+        if (before !== this.shown) this.redraw();
+        return;
+      }
+      this.mode = v === 'history' ? 'history' : 'screen';
+      this.reset();
+      clear(this.term, h('div.term-empty', tr('Loading…')));
       this.watch();
     };
+    const shown = this.shown;
+    const agent = this.session?.agent;
+    this.term.classList.toggle('chat', shown === 'chat');
     clear(
       this.modeSeg,
-      h('button', { class: this.mode === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Screen')),
-      h('button', { class: this.mode === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Everything so far, as plain text') }, tr('History')),
+      agent || !this.session
+        ? h('button', { class: shown === 'chat' ? 'on' : '', onclick: () => set('chat'), title: tr('The conversation, laid out to read') }, tr('Chat'))
+        : null,
+      h('button', { class: shown === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Terminal')),
+      h('button', { class: shown === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Everything so far, as plain text') }, tr('History')),
     );
+  }
+
+  /** Forget what is shown (another mode is coming). */
+  reset() {
+    this.lastText = null;
+    this.history = '';
+    this.histShown = null;
+    this.screenAnsi = '';
+    this.histLines = [];
+    this.hist.textContent = '';
+    this.hist.hidden = true;
+    this.chatKeys = [];
+    this.chatList.textContent = '';
+    this.chatSig = null;
+    this.more = false;
+    this.grown = false;
   }
 
   renderHead() {
@@ -223,6 +332,14 @@ export class SessionView {
       h('div.sub', where),
     );
     this.box.placeholder = s.agent ? tr('Message {name} directly…', { name: sessionTitle(s) }) : tr('Type a command for this shell…');
+    // Whether it is an agent decides if there is a chat to show.
+    const kind = s.agent ?? '';
+    if (kind !== this.agentKind) {
+      const first = this.agentKind === undefined;
+      this.agentKind = kind;
+      this.renderMode();
+      if (!first || this.screenAnsi || this.history) this.redraw();
+    }
     this.laterBtn.hidden = !(s.agent && (s.status === 'working' || s.status === 'blocked'));
     this.el.classList.toggle('offline', s.machine.status !== 'online');
   }
@@ -231,31 +348,77 @@ export class SessionView {
     if (msg.session !== this.id || msg.mode !== this.mode) return;
     if (msg.error) {
       clear(this.term, h('div.term-empty', msg.error));
-      this.lastText = null;
-      this.history = '';
-      this.histLines = [];
-      this.hist.textContent = '';
+      this.reset();
       return;
     }
     this.more = Boolean(msg.more);
     this.source = msg.source;
     this.hist.classList.toggle('transcript', msg.source === 'transcript');
-    // History mode is all scrollback; Screen mode the live screen below it.
+    // History mode is all scrollback; the others the live screen below it.
     const history = this.mode === 'history' ? msg.text : (msg.history ?? this.history);
-    const text = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
-    if (!this.term.contains(this.hist)) clear(this.term, this.hist, this.pre);
-    if (history !== this.history) {
-      this.history = history;
-      this.moreAsked = false;
-      this.setHistory(history);
-    }
-    if (text !== this.lastText) {
-      this.lastText = text;
-      this.pre.innerHTML = ansiToHtml(text) || ' ';
-      this.pre.hidden = this.mode === 'history';
-    }
+    if (history !== this.history) this.moreAsked = false;
+    this.history = history;
+    this.screenAnsi = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
+    this.redraw();
+  }
+
+  redraw() {
+    if (this.shown === 'chat') this.renderChat();
+    else this.renderTerminal();
     if (this.stuck) this.toBottom();
     else this.maybeMore();
+  }
+
+  renderTerminal() {
+    if (!this.term.contains(this.hist)) {
+      clear(this.term, this.hist, this.pre);
+      this.lastText = null;
+    }
+    if (this.history !== this.histShown) {
+      this.histShown = this.history;
+      this.setHistory(this.history);
+    }
+    if (this.screenAnsi !== this.lastText) {
+      this.lastText = this.screenAnsi;
+      this.pre.innerHTML = ansiToHtml(this.screenAnsi) || ' ';
+      this.pre.hidden = this.mode === 'history';
+    }
+  }
+
+  /** The conversation as blocks; the agent's own input area (and dialogs) below, as it is. */
+  renderChat() {
+    if (!this.term.contains(this.chat)) {
+      clear(this.term, this.chat);
+      this.chatSig = null;
+    }
+    const plain = stripAnsi(this.screenAnsi);
+    const sig = `${this.source}\u0000${this.history}\u0000${plain}`;
+    if (sig === this.chatSig) return;
+    this.chatSig = sig;
+    const { blocks, chrome } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent });
+    const keys = blocks.map((b) => b.key);
+    const anchor = this.stuck ? null : firstVisibleChild(this.chatList, this.term);
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    syncChildren(this.chatList, this.chatKeys, keys, (i) => blockEl(blocks[i]));
+    this.chatKeys = keys;
+    // The input box: its rules and an empty prompt say nothing; a dialog or typed text does.
+    const live = this.screenAnsi
+      .split('\n')
+      .slice(chrome)
+      .filter((l) => {
+        const t = stripAnsi(l).trim();
+        return !/^[─━]{12,}$/.test(t) && !/^[❯›>]$/.test(t);
+      });
+    while (live.length && !stripAnsi(live[0]).trim()) live.shift();
+    while (live.length && !stripAnsi(live.at(-1)).trim()) live.pop();
+    const liveText = live.join('\n');
+    if (liveText !== this.chatLiveText) {
+      this.chatLiveText = liveText;
+      this.chatLive.innerHTML = liveText ? ansiToHtml(liveText) : '';
+      this.chatLive.hidden = !liveText;
+    }
+    this.chatEmpty.hidden = Boolean(blocks.length || liveText);
+    if (anchor?.isConnected) this.term.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
   }
 
   /**
@@ -265,9 +428,8 @@ export class SessionView {
    */
   setHistory(text) {
     const next = text ? text.split('\n') : [];
-    const prev = this.histLines;
     const box = this.hist;
-    const anchor = this.stuck ? null : this.firstVisibleLine();
+    const anchor = this.stuck ? null : firstVisibleChild(box, this.term);
     const anchorTop = anchor?.getBoundingClientRect().top;
     const line = (t) => {
       if (!t) return h('div', ' ');
@@ -282,52 +444,10 @@ export class SessionView {
       if (hang) el.style.textIndent = `-${hang}ch`;
       return el;
     };
-    let pre = 0;
-    while (pre < prev.length && pre < next.length && prev[pre] === next[pre]) pre++;
-    let suf = 0;
-    while (suf < prev.length - pre && suf < next.length - pre && prev[prev.length - 1 - suf] === next[next.length - 1 - suf]) suf++;
-    // Old lines dropped above and new ones added below: find where the rest starts.
-    let drop = -1;
-    if (pre === 0 && suf === 0 && prev.length && next.length) {
-      for (let k = 1; k < prev.length; k++) {
-        if (prev[k] !== next[0] || prev.length - k > next.length) continue;
-        let same = true;
-        for (let i = k; i < prev.length && same; i++) same = prev[i] === next[i - k];
-        if (same) {
-          drop = k;
-          break;
-        }
-      }
-    }
-    if (drop > 0) {
-      for (let i = 0; i < drop; i++) box.firstChild.remove();
-      box.append(...next.slice(prev.length - drop).map(line));
-    } else {
-      const kids = [...box.children];
-      for (let i = pre; i < prev.length - suf; i++) kids[i].remove();
-      const added = next.slice(pre, next.length - suf).map(line);
-      const before = kids[prev.length - suf] ?? null;
-      for (const el of added) box.insertBefore(el, before);
-    }
+    syncChildren(box, this.histLines, next, (i) => line(next[i]));
     this.histLines = next;
     box.hidden = !next.length;
     if (anchor?.isConnected) this.term.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
-  }
-
-  /** The first scrollback line at the top of the view (binary search: lines are in order). */
-  firstVisibleLine() {
-    const kids = this.hist.children;
-    if (this.hist.hidden || !kids.length) return null;
-    const top = this.term.getBoundingClientRect().top;
-    let lo = 0;
-    let hi = kids.length - 1;
-    if (kids[hi].getBoundingClientRect().bottom <= top) return null;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (kids[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
-      else hi = mid;
-    }
-    return kids[lo];
   }
 
   /** Near the top of what is loaded: ask for more. */

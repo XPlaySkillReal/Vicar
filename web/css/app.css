@@ -1324,8 +1324,8 @@ button.q-opt.q-decline:hover:not(:disabled) {
   overscroll-behavior: contain;
 }
 
-.terminal pre,
-.terminal .term-history {
+.terminal > pre,
+.terminal > .term-history {
   margin: 0;
   padding: 14px 16px;
   font: 13px/1.45 ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
@@ -2036,4 +2036,337 @@ details.more summary:hover {
 
 .pair-card .btn {
   justify-content: center;
+}
+
+/* ---------- session chat view: the terminal laid out as a conversation ---------- */
+
+.terminal.chat {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.cv {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 20px 22px 16px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.cv code,
+.cv pre {
+  font-family: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+}
+
+.cv-list > * + * {
+  margin-top: 16px;
+}
+
+/* a run of tool calls reads as one list of steps */
+.cv-list > .cv-tool + .cv-tool {
+  margin-top: 0;
+}
+
+.cv-user {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.cv-bubble {
+  max-width: min(82%, 660px);
+  padding: 8px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.cv-bubble.shell {
+  font-family: ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.cv-bang {
+  color: var(--accent);
+  margin-right: 8px;
+  font-weight: 700;
+}
+
+.cv-text {
+  overflow-wrap: anywhere;
+}
+
+.cv-text > :last-child {
+  margin-bottom: 0;
+}
+
+.cv-text p,
+.cv-text ul,
+.cv-text ol,
+.cv-text blockquote,
+.cv-text .cv-table,
+.cv-code {
+  margin: 0 0 10px;
+}
+
+.cv-text ul,
+.cv-text ol {
+  padding-left: 22px;
+}
+
+.cv-text li + li {
+  margin-top: 3px;
+}
+
+.cv-text li > ul,
+.cv-text li > ol {
+  margin: 3px 0 0;
+}
+
+.cv-text code,
+.cv-bubble code {
+  font-size: 0.86em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+}
+
+.cv-text a {
+  color: var(--accent);
+}
+
+.cv-h {
+  font-weight: 650;
+  margin: 14px 0 6px;
+}
+
+.cv-text > .cv-h:first-child {
+  margin-top: 0;
+}
+
+.cv-h.h1 {
+  font-size: 1.2em;
+}
+
+.cv-h.h2 {
+  font-size: 1.1em;
+}
+
+.cv-code {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.cv-text blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--text-soft);
+}
+
+.cv-text hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 12px 0;
+}
+
+.cv-table {
+  overflow-x: auto;
+}
+
+.cv-table table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.cv-table th,
+.cv-table td {
+  border: 1px solid var(--line);
+  padding: 4px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.cv-table th {
+  background: var(--bg-raised);
+  font-weight: 600;
+}
+
+.cv-tool {
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--line-strong);
+  font-size: 13.5px;
+  color: var(--text-soft);
+}
+
+.cv-tool.error {
+  border-left-color: var(--danger);
+}
+
+.cv-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cv-tool-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--text-faint);
+}
+
+.cv-tool-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.cv-tool-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cv-tool.summary .cv-tool-name {
+  flex: 0 1 auto;
+  font-weight: 400;
+  color: var(--text-soft);
+}
+
+.cv-tool-arg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.cv-tool-running {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--st-working);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.cv-tool-body {
+  margin: 3px 0 0 23px;
+}
+
+.cv-tool.bare .cv-tool-body {
+  margin-left: 0;
+}
+
+.cv-tool-out {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cv-tool-out.error {
+  color: var(--danger);
+}
+
+.cv-more {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.cv-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+  color: var(--text-faint);
+}
+
+.cv-status-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--st-done);
+}
+
+.cv-status.live .cv-status-mark {
+  background: var(--st-working);
+  animation: blink 1.2s steps(2) infinite;
+}
+
+.cv-status.live {
+  color: var(--text-soft);
+}
+
+.cv-note {
+  color: var(--danger);
+}
+
+.cv-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.cv-divider::before,
+.cv-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.cv-divider:empty::after {
+  display: none;
+}
+
+.cv-raw {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the agent's own input area and dialogs, as the terminal shows them */
+.cv-live {
+  margin: 16px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .cv {
+    padding: 14px 12px 12px;
+  }
+
+  .cv-bubble {
+    max-width: 92%;
+  }
 }
