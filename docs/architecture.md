@@ -86,7 +86,7 @@ When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). St
 ## Voice
 
 - **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server passes them to a child process (`voice/kroko-worker.js`) that runs the Kroko model with sherpa-onnx and answers with partial and final transcripts. The child keeps native inference off the web server's event loop and apart from the ONNX Runtime that Kokoro uses. Push-to-talk ends the stream with 1.6 s of padding so the streaming model emits the last word; hands-free submits on Kroko's own endpointing (0.9 s of trailing silence).
-- **Models:** a Kroko `.data` file is a JSON header plus four length-prefixed blocks (encoder, decoder, joiner, tokens). Community models are not encrypted, so `voice/kroko-models.js` downloads one from Hugging Face and unpacks it into `data/voice/kroko/models/<lang>/`. Settings → Voice starts the download; progress goes out over the WebSocket. An external Kroko WebSocket server can be used instead (`voice.stt.krokoUrl`).
+- **Models:** a Kroko `.data` file is a JSON header plus four length-prefixed blocks (encoder, decoder, joiner, tokens). Community models are not encrypted, so `voice/kroko-models.js` downloads one from Hugging Face and unpacks it into `data/voice/kroko/models/<key>/`. Most languages have two of the same size: *fast* (key `de`, the 64-L model, 1.28 s per encoder step, first words after about 1.5 s) and *accurate* (key `de-accurate`, the 128-L model, 2.56 s per step: more context, first words after about 2.8 s); Swedish has only the fast one. Both keep the last word with the 1.6 s padding. Settings → Voice picks one (`voice.stt.model`) and starts the download; progress goes out over the WebSocket. An external Kroko WebSocket server can be used instead (`voice.stt.krokoUrl`).
 - **Out:** reply text is split into sentences as it streams in. Each sentence is synthesized on the server and sent as an int16 PCM frame; the browser schedules frames back to back. Barge-in cancels the queue on both sides. English uses Kokoro. German uses a Piper voice (Thorsten or Kerstin, CC0; Thorsten is chosen, and fetched by itself, as soon as the language is German): `voice/piper.js` turns text into phoneme ids with piper-phonemize and eSpeak NG compiled to WebAssembly (`@diffusionstudio/piper-wasm`) and runs the VITS model with `onnxruntime-node`. Voices download once from Hugging Face, pinned to a revision and checked against their SHA-256.
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
 - **Memory:** neither model loads at startup. They load when a browser connects (the WebSocket `open`), and each frees itself after `voice.unloadAfterMinutes` (default 15) without use: Kokoro disposes its ONNX sessions, the Kroko child process exits.
@@ -117,7 +117,7 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 | `memory/` | items, projects, journal, ledger |
 | `tls/` | self-signed certificate |
 | `run/` | SSH tunnel sockets |
-| `voice/` | Unpacked Kroko models (`kroko/models/<lang>`), Kokoro cache, Piper voices (`piper/`) |
+| `voice/` | Unpacked Kroko models (`kroko/models/<key>`: `de`, `de-accurate`, …), Kokoro cache, Piper voices (`piper/`) |
 | `devices.json` | paired phones: name, notification switches, SHA-256 of each token |
 
 The orchestrator agent's folder is `~/.cache/vicar/brain` on the machine it runs on (`VICAR_BRAIN_DIR` overrides it locally).

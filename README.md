@@ -84,7 +84,7 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 | **System ssh** | your `ssh` command and `~/.ssh/config` | none stored |
 | **This server** | another herdr session on the same machine | none |
 
-**Language.** English or German (*Settings → Appearance*). German speech is recognized by Kroko once its model is downloaded and spoken by the browser's voice. Six themes are included.
+**Language.** English or German (*Settings → Appearance*). German speech is recognized by Kroko once its model is downloaded (a fast and an accurate model, *Settings → Voice*) and spoken by a free Piper voice (Thorsten or Kerstin), fetched when you switch to German. Six themes are included.
 
 <details>
 <summary>More screenshots: a single session, themes, memory</summary>
@@ -226,4 +226,4 @@ Plain Node.js and browser ES modules, no build step. New UI text goes through `t
 
 ## License
 
-[MIT](LICENSE). Downloaded, not shipped: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0, via [kokoro-js](https://www.npmjs.com/package/kokoro-js)) and the [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models (CC BY-SA 4.0 by Banafo, [kroko-onnx](https://github.com/kroko-ai/kroko-onnx)), which Vicar unpacks and runs with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
+[MIT](LICENSE). Downloaded, not shipped: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0, via [kokoro-js](https://www.npmjs.com/package/kokoro-js)), the German [Piper voices](https://huggingface.co/rhasspy/piper-voices) Thorsten and Kerstin (CC0) and the [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models (CC BY-SA 4.0 by Banafo, [kroko-onnx](https://github.com/kroko-ai/kroko-onnx)), which Vicar unpacks and runs with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).

@@ -56,6 +56,7 @@ export const DEFAULT_SETTINGS = {
     stt: {
       engine: 'kroko', // kroko | browser
       language: 'en',
+      model: 'fast', // fast | accurate (Kroko's 64- or 128-frame model)
       krokoUrl: '', // empty = managed local sidecar
     },
     tts: {

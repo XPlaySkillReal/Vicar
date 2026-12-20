@@ -20,7 +20,7 @@ import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
-import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
+import { KrokoService, KROKO_MODELS, KROKO_VARIANTS } from './voice/kroko.js';
 import { TtsService } from './voice/tts.js';
 import { PIPER_VOICES } from './voice/piper.js';
 import { VoicePipeline } from './voice/pipeline.js';
@@ -458,6 +458,8 @@ export async function createApp() {
       clean.voice = deepMerge({ stt: { language: clean.language } }, clean.voice ?? {});
       clean.orchestrator = deepMerge({ language: LANGUAGES[clean.language].agent }, clean.orchestrator ?? {});
     }
+    const model = clean.voice?.stt?.model;
+    if (model !== undefined && !KROKO_VARIANTS.includes(model)) throw httpError(400, 'Unknown speech model.');
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
@@ -689,16 +691,17 @@ export async function createApp() {
 
   r.on('GET', '/api/voice', () => voiceStatus());
   // Speech models are downloaded on this machine (where Vicar runs).
-  r.on('POST', '/api/voice/stt/models/:lang', (ctx) => {
-    const lang = ctx.params.lang;
-    if (!KROKO_MODELS[lang]) throw httpError(400, `No Kroko model for "${lang}"`);
-    kroko.installLanguage(lang).catch(() => {}); // progress and errors go out over the socket
+  // A model by key: the language for the fast one ("de"), "de-accurate" for the other.
+  r.on('POST', '/api/voice/stt/models/:key', (ctx) => {
+    const key = ctx.params.key;
+    if (!KROKO_MODELS[key]) throw httpError(400, `No Kroko model "${key}"`);
+    kroko.download(key).catch(() => {}); // progress and errors go out over the socket
     return { ok: true, voice: voiceStatus() };
   });
-  r.on('DELETE', '/api/voice/stt/models/:lang', (ctx) => {
-    const lang = ctx.params.lang;
-    if (!KROKO_MODELS[lang]) throw httpError(400, `No Kroko model for "${lang}"`);
-    kroko.removeLanguage(lang);
+  r.on('DELETE', '/api/voice/stt/models/:key', (ctx) => {
+    const key = ctx.params.key;
+    if (!KROKO_MODELS[key]) throw httpError(400, `No Kroko model "${key}"`);
+    kroko.remove(key);
     return { ok: true, voice: voiceStatus() };
   });
   r.on('POST', '/api/voice/tts/voices/:id', (ctx) => {

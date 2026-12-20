@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
-import { unpack, KROKO_MODELS } from '../src/voice/kroko-models.js';
+import { unpack, KROKO_MODELS, modelKey } from '../src/voice/kroko-models.js';
 
 function container(header, parts) {
   const h = Buffer.from(JSON.stringify(header));
@@ -54,8 +54,15 @@ test('refuses encrypted, truncated and foreign files', async () => {
   }
 });
 
-test('every language has a community model file name', () => {
-  for (const [lang, file] of Object.entries(KROKO_MODELS)) {
-    assert.match(file, /^Kroko-[A-Z]{2}-Community-64-L-Streaming-001\.data$/, lang);
+test('every language has a fast community model, most an accurate one too', () => {
+  for (const [key, file] of Object.entries(KROKO_MODELS)) {
+    if (key.endsWith('-accurate')) assert.match(file, /^Kroko-[A-Z]{2}-Community-128-L-Streaming-001\.data$/, key);
+    else assert.match(file, /^Kroko-[A-Z]{2}-Community-64-L-Streaming-001\.data$/, key);
   }
+  assert.equal(modelKey('de', 'fast'), 'de');
+  assert.equal(modelKey('de', 'accurate'), 'de-accurate');
+  assert.equal(modelKey('de', undefined), 'de');
+  // Swedish has no 128-frame model: the fast one it is.
+  assert.equal(modelKey('sv', 'accurate'), 'sv');
+  assert.equal(KROKO_MODELS['he-accurate'], 'Kroko-IW-Community-128-L-Streaming-001.data');
 });

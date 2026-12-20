@@ -16,10 +16,10 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { logger } from '../log.js';
-import { KROKO_MODELS, KROKO_MODEL_SIZE, installModel, installedLanguages, isInstalled, modelFiles, removeModel } from './kroko-models.js';
+import { KROKO_MODELS, KROKO_MODEL_SIZE, installModel, installedModels, isInstalled, modelFiles, modelKey, removeModel } from './kroko-models.js';
 import { tr } from '../../web/js/i18n.js';
 
-export { KROKO_MODELS } from './kroko-models.js';
+export { KROKO_MODELS, KROKO_VARIANTS } from './kroko-models.js';
 
 const log = logger('kroko');
 const WORKER = fileURLToPath(new URL('./kroko-worker.js', import.meta.url));
@@ -46,10 +46,10 @@ export class KrokoService extends EventEmitter {
     super();
     this.settings = settings;
     this.child = null;
-    this.childLang = null;
+    this.childKey = null; // the model it runs: "de", "de-accurate"
     this.loading = null;
     this.error = null;
-    this.install = null; // { lang, phase, done, total }
+    this.install = null; // { lang: model key, phase, done, total }
     this.installing = null;
     this.nextId = 1;
     this.streams = new Map(); // id -> emitter
@@ -60,6 +60,11 @@ export class KrokoService extends EventEmitter {
     return this.settings.get().voice.stt;
   }
 
+  /** The model for the language you speak and the model you picked. */
+  get modelKey() {
+    return modelKey(this.config.language, this.config.model);
+  }
+
   status() {
     const external = Boolean(this.config.krokoUrl);
     const engine = engineAvailable();
@@ -67,8 +72,10 @@ export class KrokoService extends EventEmitter {
       engine: 'kroko',
       external,
       available: external || engine.ok,
-      installed: external || (engine.ok && isInstalled(this.config.language)),
-      installedLanguages: installedLanguages(),
+      installed: external || (engine.ok && isInstalled(this.modelKey)),
+      model: this.modelKey,
+      models: Object.keys(KROKO_MODELS),
+      installedModels: installedModels(),
       running: external || Boolean(this.child && !this.loading),
       loading: Boolean(this.loading),
       install: this.install,
@@ -80,9 +87,9 @@ export class KrokoService extends EventEmitter {
 
   // --- models -----------------------------------------------------------------
 
-  /** Download and unpack the model for a language (one at a time). */
-  async installLanguage(lang) {
-    if (!KROKO_MODELS[lang]) throw new Error(`No Kroko model for "${lang}"`);
+  /** Download and unpack a model, by key ("de", "de-accurate"); one at a time. */
+  async download(lang) {
+    if (!KROKO_MODELS[lang]) throw new Error(`No Kroko model "${lang}"`);
     if (this.installing) {
       if (this.install?.lang === lang) return this.installing;
       throw new Error(`Already downloading the ${this.install?.lang} model`);
@@ -109,14 +116,14 @@ export class KrokoService extends EventEmitter {
         this.install = null;
         this.installing = null;
         this.emit('status');
-        if (lang === this.config.language) this.warm();
+        if (lang === this.modelKey) this.warm();
       });
     return this.installing;
   }
 
-  removeLanguage(lang) {
-    if (this.childLang === lang) this.stop();
-    removeModel(lang);
+  remove(key) {
+    if (this.childKey === key) this.stop();
+    removeModel(key);
     this.emit('status');
   }
 
@@ -125,7 +132,7 @@ export class KrokoService extends EventEmitter {
   /** Load the recognizer in the background so the first utterance is fast. */
   warm() {
     if (this.config.engine !== 'kroko' || this.config.krokoUrl) return;
-    if (!isInstalled(this.config.language) || !engineAvailable().ok) return;
+    if (!isInstalled(this.modelKey) || !engineAvailable().ok) return;
     this.ensure().catch(() => {});
   }
 
@@ -146,13 +153,13 @@ export class KrokoService extends EventEmitter {
     this.idleTimer.unref?.();
   }
 
-  /** Make sure a recognizer for the current language is loaded. */
+  /** Make sure a recognizer for the current language and model is loaded. */
   async ensure() {
     if (this.config.krokoUrl) return;
     this.armIdle();
-    const lang = this.config.language;
-    if (this.child && this.childLang === lang) return this.loading ?? undefined;
-    return this.start(lang);
+    const key = this.modelKey;
+    if (this.child && this.childKey === key) return this.loading ?? undefined;
+    return this.start(key);
   }
 
   start(lang) {
@@ -173,7 +180,7 @@ export class KrokoService extends EventEmitter {
       env: { ...process.env, OMP_NUM_THREADS: '1' },
     });
     this.child = child;
-    this.childLang = lang;
+    this.childKey = lang;
     let tail = '';
     const keep = (d) => (tail = (tail + d).slice(-1500));
     child.stdout.on('data', keep);
@@ -238,7 +245,7 @@ export class KrokoService extends EventEmitter {
     clearTimeout(this.idleTimer);
     const child = this.child;
     this.child = null;
-    this.childLang = null;
+    this.childKey = null;
     this.loading = null;
     if (child) child.kill('SIGTERM');
     for (const s of this.streams.values()) s.emit('close');

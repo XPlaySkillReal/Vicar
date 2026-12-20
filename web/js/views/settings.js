@@ -631,7 +631,15 @@ class SettingsModal {
     const st = state.voice ?? { stt: {}, tts: {} };
     const save = (patch) => saveSettings({ voice: patch });
     const langNames = { en: tr('English'), de: tr('German'), fr: tr('French'), es: tr('Spanish'), it: tr('Italian'), nl: tr('Dutch'), pt: tr('Portuguese'), sv: tr('Swedish'), tr: tr('Turkish'), he: tr('Hebrew') };
-    const sttInstalled = st.stt.installedLanguages ?? [];
+    const sttInstalled = st.stt.installedModels ?? [];
+    // Kroko models by key: "de" (fast) and "de-accurate".
+    const sttModels = st.stt.models ?? [];
+    const sttVariant = v.stt.model === 'accurate' ? 'accurate' : 'fast';
+    const keyFor = (l, variant = sttVariant) => (variant === 'accurate' && sttModels.includes(`${l}-accurate`) ? `${l}-accurate` : l);
+    const modelNames = { ...langNames };
+    for (const k of sttModels) if (k.endsWith('-accurate')) modelNames[k] = tr('{language} (accurate)', { language: langNames[k.slice(0, -9)] ?? k });
+    const hasAccurate = sttModels.includes(`${v.stt.language}-accurate`);
+    const needed = (key) => (sttInstalled.includes(key) ? '' : ` (${tr('download needed')})`);
     const german = getLanguage() === 'de';
     const g = st.tts.german ?? { voices: [] };
     const ttsState = st.tts.error ? h('span.badge.bad', tr('unavailable')) : st.tts.ready ? h('span.badge.ok', tr('ready')) : st.tts.loading ? h('span.badge.warn', tr('loading…')) : null;
@@ -661,12 +669,31 @@ class SettingsModal {
             'select.input',
             { onchange: (ev) => save({ stt: { language: ev.target.value } }) },
             Object.entries(langNames).map(([k, n]) =>
-              h('option', { value: k, selected: v.stt.language === k }, n + (v.stt.engine === 'kroko' && !v.stt.krokoUrl && !sttInstalled.includes(k) ? ` (${tr('download needed')})` : '')),
+              h('option', { value: k, selected: v.stt.language === k }, n + (v.stt.engine === 'kroko' && !v.stt.krokoUrl && !sttInstalled.includes(keyFor(k)) ? ` (${tr('download needed')})` : '')),
             ),
           ),
         ),
       ),
-      v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttModelPanel(st.stt, v.stt.language, langNames) : null,
+      v.stt.engine === 'kroko' && !v.stt.krokoUrl
+        ? h(
+            'div.field',
+            { style: { marginTop: '12px' } },
+            h('label', tr('Speech model')),
+            h(
+              'select.input',
+              { onchange: (ev) => save({ stt: { model: ev.target.value } }) },
+              h('option', { value: 'fast', selected: sttVariant === 'fast' }, tr('Fast: the words show up while you speak') + needed(keyFor(v.stt.language, 'fast'))),
+              hasAccurate ? h('option', { value: 'accurate', selected: sttVariant === 'accurate' }, tr('Accurate: more context, the words show up about a second later') + needed(keyFor(v.stt.language, 'accurate'))) : null,
+            ),
+            h(
+              'span.hint',
+              hasAccurate
+                ? tr('Two free Kroko models of the same size (156 MB), each downloaded once. Accurate listens to longer stretches at a time, so it has more context per word, and its text shows up a little later.')
+                : tr('For {language} there is only the fast model.', { language: langNames[v.stt.language] ?? v.stt.language }),
+            ),
+          )
+        : null,
+      v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttModelPanel(st.stt, keyFor(v.stt.language), modelNames) : null,
       st.stt.error && v.stt.engine === 'kroko' && st.stt.available !== false ? h('div.callout.bad', st.stt.error) : null,
       h(
         'details.more',
@@ -793,13 +820,13 @@ class SettingsModal {
         ),
       );
     }
-    const others = (stt.installedLanguages ?? []).filter((l) => l !== lang);
-    if (stt.installedLanguages?.length) {
+    const others = (stt.installedModels ?? []).filter((l) => l !== lang);
+    if (stt.installedModels?.length) {
       panel.append(
         h(
           'div.model-list',
           h('span.faint', tr('Downloaded: ')),
-          stt.installedLanguages.map((l) =>
+          stt.installedModels.map((l) =>
             h(
               'span.chip',
               langNames[l] ?? l,

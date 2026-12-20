@@ -13,30 +13,39 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { paths, ensureDir } from '../config.js';
 
-export const KROKO_MODELS = {
-  en: 'Kroko-EN-Community-64-L-Streaming-001.data',
-  de: 'Kroko-DE-Community-64-L-Streaming-001.data',
-  fr: 'Kroko-FR-Community-64-L-Streaming-001.data',
-  es: 'Kroko-ES-Community-64-L-Streaming-001.data',
-  it: 'Kroko-IT-Community-64-L-Streaming-001.data',
-  nl: 'Kroko-NL-Community-64-L-Streaming-001.data',
-  pt: 'Kroko-PT-Community-64-L-Streaming-001.data',
-  sv: 'Kroko-SV-Community-64-L-Streaming-001.data',
-  tr: 'Kroko-TR-Community-64-L-Streaming-001.data',
-  he: 'Kroko-IW-Community-64-L-Streaming-001.data',
-};
+// Two community models for most languages, about equally big: "fast"
+// (64-frame chunks, the words show up sooner while you talk) and "accurate"
+// (128-frame chunks, more context per step, words show up about a second
+// later). Keys: "de" for fast, "de-accurate". Swedish has only the fast one.
+const CODES = { en: 'EN', de: 'DE', fr: 'FR', es: 'ES', it: 'IT', nl: 'NL', pt: 'PT', sv: 'SV', tr: 'TR', he: 'IW' };
+const NO_ACCURATE = new Set(['sv']);
+
+export const KROKO_MODELS = Object.fromEntries([
+  ...Object.entries(CODES).map(([lang, code]) => [lang, `Kroko-${code}-Community-64-L-Streaming-001.data`]),
+  ...Object.entries(CODES)
+    .filter(([lang]) => !NO_ACCURATE.has(lang))
+    .map(([lang, code]) => [`${lang}-accurate`, `Kroko-${code}-Community-128-L-Streaming-001.data`]),
+]);
+
+export const KROKO_VARIANTS = ['fast', 'accurate'];
+
+/** The model to use for a language and a choice ("fast" | "accurate"); fast where there is no other. */
+export function modelKey(lang, variant) {
+  const accurate = `${lang}-accurate`;
+  return variant === 'accurate' && KROKO_MODELS[accurate] ? accurate : lang;
+}
 
 export const KROKO_MODEL_BASE = 'https://huggingface.co/Banafo/Kroko-ASR/resolve/main/';
 export const KROKO_MODEL_SIZE = 156e6; // every community model is about this big
 
 const PARTS = ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'];
 
-export function modelDir(lang) {
-  return path.join(paths.krokoDir, 'models', lang);
+export function modelDir(key) {
+  return path.join(paths.krokoDir, 'models', key);
 }
 
-export function modelFiles(lang) {
-  const dir = modelDir(lang);
+export function modelFiles(key) {
+  const dir = modelDir(key);
   return {
     encoder: path.join(dir, 'encoder.onnx'),
     decoder: path.join(dir, 'decoder.onnx'),
@@ -61,27 +70,28 @@ export function recognizerConfig(files, threads) {
   };
 }
 
-export function isInstalled(lang) {
-  return fs.existsSync(modelFiles(lang).info);
+export function isInstalled(key) {
+  return fs.existsSync(modelFiles(key).info);
 }
 
-export function installedLanguages() {
+/** Keys of the models on this machine. */
+export function installedModels() {
   return Object.keys(KROKO_MODELS).filter(isInstalled);
 }
 
-export function removeModel(lang) {
-  if (!KROKO_MODELS[lang]) throw new Error(`Unknown language "${lang}"`);
-  fs.rmSync(modelDir(lang), { recursive: true, force: true });
+export function removeModel(key) {
+  if (!KROKO_MODELS[key]) throw new Error(`Unknown Kroko model "${key}"`);
+  fs.rmSync(modelDir(key), { recursive: true, force: true });
 }
 
 /**
- * Download the community model for `lang` and unpack it.
+ * Download a community model (by key: "de", "de-accurate") and unpack it.
  * onProgress({ phase: 'download' | 'unpack', done, total }).
  */
-export async function installModel(lang, { onProgress = () => {}, signal } = {}) {
-  const file = KROKO_MODELS[lang];
-  if (!file) throw new Error(`No Kroko model for "${lang}". Available: ${Object.keys(KROKO_MODELS).join(', ')}`);
-  if (isInstalled(lang)) return readInfo(lang);
+export async function installModel(key, { onProgress = () => {}, signal } = {}) {
+  const file = KROKO_MODELS[key];
+  if (!file) throw new Error(`No Kroko model "${key}". Available: ${Object.keys(KROKO_MODELS).join(', ')}`);
+  if (isInstalled(key)) return readInfo(key);
 
   const staging = path.join(paths.krokoDir, 'downloads');
   ensureDir(staging);
@@ -109,7 +119,7 @@ export async function installModel(lang, { onProgress = () => {}, signal } = {})
       onProgress({ phase: 'download', done: total, total });
     }
     onProgress({ phase: 'unpack', done: 0, total: 1 });
-    const info = await unpack(dataFile, modelDir(lang));
+    const info = await unpack(dataFile, modelDir(key));
     onProgress({ phase: 'unpack', done: 1, total: 1 });
     return info;
   } finally {
@@ -169,9 +179,9 @@ export async function unpack(dataFile, destDir) {
   }
 }
 
-export function readInfo(lang) {
+export function readInfo(key) {
   try {
-    return JSON.parse(fs.readFileSync(modelFiles(lang).info, 'utf8'));
+    return JSON.parse(fs.readFileSync(modelFiles(key).info, 'utf8'));
   } catch {
     return null;
   }

@@ -38,7 +38,10 @@ test('pairing codes work once; the token is checked against a stored hash only',
   assert.equal(devices.verify('vd1_000000000000_' + 'x'.repeat(43)), null);
   assert.equal(devices.verify(undefined), null);
   const stored = fs.readFileSync(file, 'utf8');
-  assert.ok(!stored.includes(token.split('_')[2]), 'the secret is not written');
+  // The whole secret: base64url may contain "_" itself.
+  const secret = /^vd1_[a-f0-9]{12}_(.+)$/.exec(token)[1];
+  assert.equal(secret.length, 43);
+  assert.ok(!stored.includes(secret), 'the secret is not written');
   assert.equal((fs.statSync(file).mode & 0o777).toString(8), '600');
 
   // A reload sees the phone; removing it locks the token out.
