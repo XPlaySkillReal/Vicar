@@ -95,17 +95,20 @@ export class Machine extends EventEmitter {
       let disconnected;
       try {
         this.setStatus('connecting');
-        this.transport = this.makeTransport();
-        await this.transport.connect();
+        const transport = this.makeTransport();
+        this.transport = transport;
+        await transport.connect();
         const pong = await this.call('ping', {});
-        this.info = { version: pong.version, protocol: pong.protocol, ...this.transport.describe() };
+        this.info = { version: pong.version, protocol: pong.protocol, ...transport.describe() };
         await this.refresh();
+        // Stopped or reconnected meanwhile (teardown dropped this transport): start over.
+        if (this.transport !== transport) continue;
         disconnected = new Promise((resolve) => {
           this.wake = resolve;
-          this.transport.once('close', resolve);
+          transport.once('close', resolve);
         });
         const sub = await herdrSubscribe(
-          () => this.transport.open(),
+          () => transport.open(),
           STRUCTURE_EVENTS.map((type) => ({ type })),
           () => this.scheduleRefresh(),
         );

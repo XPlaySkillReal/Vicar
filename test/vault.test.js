@@ -107,3 +107,64 @@ test('host key fingerprints use the OpenSSH SHA256 format', () => {
   const fp = sha256Fingerprint(Buffer.from('key'));
   assert.match(fp, /^SHA256:[A-Za-z0-9+/]{43}$/);
 });
+
+test('a paired phone opens the vault after a restart with its own key; nothing on disk opens it', async () => {
+  const { Devices, publicDevice } = await import('../src/devices.js');
+  const file = path.join(dir, 'v-phone.json');
+  const { vaultKey } = await deriveKeys('pw-pw-pw-pw', { ...FAST, salt: newSalt() });
+  const vault = new Vault(file);
+  vault.create(vaultKey);
+  vault.saveMachine({ id: 'm1', label: 'box', kind: 'ssh', host: 'example.internal', username: 'deploy', auth: { type: 'password', password: 'S3cr3t-P4ss' } });
+  const devicesFile = path.join(dir, 'devices-phone.json');
+  const devices = new Devices(devicesFile);
+  const { device, token } = devices.add({ name: 'Pixel', platform: 'android' });
+  const entry = devices.get(device.id);
+
+  // While the vault is open the phone's entry gets the sealed key, once.
+  assert.equal(devices.keepVault(entry, token, vault), false);
+  const seal = entry.vault;
+  assert.ok(seal?.data);
+  devices.keepVault(entry, token, vault);
+  assert.equal(entry.vault, seal, 'sealed once while it fits');
+  assert.equal(publicDevice(entry).vault, undefined, 'the seal is never handed out');
+  const raw = fs.readFileSync(devicesFile, 'utf8');
+  assert.ok(!raw.includes(vaultKey.toString('base64')) && !raw.includes(vaultKey.toString('hex')));
+  assert.ok(!raw.includes(token.split('_')[2]), 'the token secret is not stored');
+
+  // A restart: everything read from disk again, the vault locked.
+  vault.lock();
+  const vault2 = new Vault(file);
+  const devices2 = new Devices(devicesFile);
+  const entry2 = devices2.get(device.id);
+  // Another phone's token (or a forged one) does not open it.
+  const other = devices2.add({ name: 'Other', platform: 'ios' });
+  assert.equal(devices2.keepVault(devices2.get(other.device.id), other.token, vault2), false);
+  const forged = token.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+  assert.equal(devices2.keepVault(entry2, forged, vault2), false);
+  assert.equal(vault2.unlocked, false);
+  // The phone's own token does.
+  assert.equal(devices2.keepVault(entry2, token, vault2), true);
+  assert.equal(vault2.getMachine('m1').auth.password, 'S3cr3t-P4ss');
+
+  // A new password: every seal is old and goes; the phone seals again on its next request.
+  vault2.on('rekeyed', () => devices2.forgetSeals());
+  const { vaultKey: next } = await deriveKeys('new-pw-new-pw', { ...FAST, salt: newSalt() });
+  vault2.rekey(next);
+  assert.equal(devices2.get(device.id).vault, undefined);
+  devices2.keepVault(entry2, token, vault2);
+  vault2.lock();
+  const vault3 = new Vault(file);
+  assert.equal(devices2.keepVault(entry2, token, vault3), true);
+  assert.equal(vault3.listMachines().length, 1);
+
+  // A wrong key leaves a locked vault locked (and usable with the right one).
+  const vault4 = new Vault(file);
+  assert.throws(() => vault4.unlock(vaultKey));
+  assert.equal(vault4.unlocked, false);
+  vault4.unlock(next);
+  assert.equal(vault4.unlocked, true);
+
+  // Unpairing deletes the seal with the entry.
+  devices2.remove(device.id);
+  assert.ok(!fs.readFileSync(devicesFile, 'utf8').includes(seal.data));
+});

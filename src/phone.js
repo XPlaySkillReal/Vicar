@@ -30,7 +30,7 @@ export function androidApk() {
   return ANDROID_APKS.find((f) => fs.existsSync(f)) ?? null;
 }
 
-export function setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls }) {
+export function setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls, vault }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
   function deviceList() {
@@ -80,6 +80,8 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
         throw httpError(400, tr('A pairing code or the Vicar password is needed.'));
       }
       const { device, token } = devices.add({ name, platform });
+      // Pairing happens with the vault open: the phone can open it from now on.
+      if (vault) devices.keepVault(devices.get(device.id), token, vault);
       return { token, device, server: { name: os.hostname() } };
     },
     { auth: false },

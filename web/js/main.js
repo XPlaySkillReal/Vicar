@@ -111,7 +111,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'transcript', 'tasks', 'questions', 'later', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -135,6 +135,15 @@ async function enterApp() {
   socket.connect();
 
   buildShell();
+  if (state.unlocked === false) {
+    // On a phone the sidebar is folded away; say so where it is seen.
+    lockedToast = toast(tr('Vicar restarted: your SSH machines come back once you enter the Vicar password. This phone opens them by itself from then on.'), {
+      kicker: tr('Machines locked'),
+      level: 'warn',
+      timeout: 0,
+      action: { label: tr('Unlock'), run: () => (shell.app.classList.add('drawer'), shell.locked.querySelector('input')?.focus()) },
+    });
+  }
   window.addEventListener('hashchange', route);
   route();
   installShortcuts();
@@ -154,6 +163,10 @@ function handleMessage(msg) {
   switch (msg.type) {
     case 'fleet':
       set('fleet', { tree: msg.tree, summary: msg.summary });
+      break;
+    case 'vault':
+      // Opened (or locked) elsewhere: the machines come with the rest.
+      if (msg.unlocked !== state.unlocked) refresh();
       break;
     case 'transcript.add':
       state.transcript.push(msg.data);
@@ -288,10 +301,12 @@ function buildShell() {
   const orchItem = h('button.nav-item.primary', { onclick: () => navigate('#/') });
   const sessionCount = h('span.badge');
   const conn = h('span.dot', { title: tr('Connection') });
+  const locked = h('form.side-locked', { hidden: true, onsubmit: unlockVault });
   const sidebar = h(
     'aside.sidebar',
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
     h('nav.nav', orchItem),
+    locked,
     h('div.side-section', h('span', tr('Sessions')), sessionCount),
     h('div.side-filter', filter),
     sessions,
@@ -318,7 +333,7 @@ function buildShell() {
   );
   const app = h('div.app', sidebar, main);
   clear(root, app);
-  shell = { app, main, sessions, filter, orchItem, sessionCount, conn };
+  shell = { app, main, sessions, filter, orchItem, sessionCount, conn, locked };
 
   // Close the drawer on mobile after picking something.
   sidebar.addEventListener('click', (ev) => {
@@ -326,6 +341,7 @@ function buildShell() {
   });
 
   on(['fleet', 'view'], renderSessions);
+  on('unlocked', renderLocked);
   on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
   on('socket', (s) => {
     conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
@@ -333,10 +349,47 @@ function buildShell() {
   });
   renderSessions();
   renderOrchItem();
+  renderLocked();
 }
 
 export function toggleDrawer() {
   shell?.app.classList.toggle('drawer');
+}
+
+/**
+ * After a restart the vault (SSH machines) is locked until the password is
+ * entered. Signing in on the web does that; a paired phone opens it by itself,
+ * except one paired before phones could: it asks once, here.
+ */
+let lockedToast = null;
+
+function renderLocked() {
+  const box = shell.locked;
+  box.hidden = state.unlocked !== false;
+  if (box.hidden) {
+    lockedToast?.();
+    lockedToast = null;
+    return clear(box);
+  }
+  clear(
+    box,
+    h('div.row', icon('lock'), h('strong', tr('Machines locked'))),
+    h('p', tr('Vicar restarted: your SSH machines come back once you enter the Vicar password. This phone opens them by itself from then on.')),
+    h('div.row', h('input.input', { type: 'password', name: 'password', autocomplete: 'current-password', placeholder: tr('Vicar password'), 'aria-label': tr('Vicar password'), required: true }), h('button.btn.primary.small', { type: 'submit' }, tr('Unlock'))),
+  );
+}
+
+async function unlockVault(ev) {
+  ev.preventDefault();
+  const input = ev.currentTarget.elements.password;
+  try {
+    await post('/api/unlock', { password: input.value });
+    input.value = '';
+    await refresh();
+  } catch (err) {
+    toast(err.message, { level: 'warn' });
+    input.select();
+  }
 }
 
 function renderOrchItem() {

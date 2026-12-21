@@ -1242,7 +1242,7 @@ class SettingsModal {
     return [
       h(
         'div.callout',
-        tr('Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys. After a restart, Vicar stays locked until you sign in.'),
+        tr('Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys. After a restart, Vicar stays locked until you sign in, or a paired phone opens it with its own key.'),
       ),
       h(
         'form',

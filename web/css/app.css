@@ -460,6 +460,30 @@ textarea.input {
   margin-left: auto;
 }
 
+.side-locked {
+  margin: 8px 12px 0;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  font-size: 13px;
+}
+
+.side-locked p {
+  margin: 6px 0 10px;
+  color: var(--text-soft);
+}
+
+.side-locked .row {
+  gap: 8px;
+}
+
+.side-locked .input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+}
+
 .side-section {
   display: flex;
   align-items: center;

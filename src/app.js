@@ -68,6 +68,10 @@ export async function createApp() {
   tts.ensureGermanVoice();
   const voice = new VoicePipeline({ settings, orchestrator, kroko, tts, hub });
   const devices = new Devices();
+  // A new password makes every phone's seal of the vault key old (devices.js).
+  vault.on('rekeyed', () => devices.forgetSeals());
+  vault.on('locked', () => devices.sealed.clear());
+  for (const ev of ['unlocked', 'locked']) vault.on(ev, () => hub.broadcast({ type: 'vault', unlocked: vault.unlocked }));
   const notifier = new Notifier({ devices });
   let tlsCert = null; // set by listen(); the phone app pins it
 
@@ -369,6 +373,7 @@ export async function createApp() {
       settings: s,
       fleet: fleetState(fleet.sessions()),
       machines: vault.unlocked ? vault.listMachines().map(publicMachine) : [],
+      unlocked: vault.unlocked,
       tasks: tasks.recent(),
       questions: questions.list(),
       later: later.list(),
@@ -394,7 +399,7 @@ export async function createApp() {
   // --- routes -----------------------------------------------------------------
 
   const r = new Router();
-  const phones = setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls: () => tlsCert });
+  const phones = setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls: () => tlsCert, vault });
 
   r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, unlocked: vault.unlocked, version: VERSION, language: settings.get().language }), { auth: false });
 
@@ -420,6 +425,14 @@ export async function createApp() {
     },
     { auth: false },
   );
+
+  // The phone app, when the vault is locked and the phone holds no seal yet
+  // (paired before phones could open it): the password once, then never again.
+  r.on('POST', '/api/unlock', async (ctx) => {
+    await auth.verifyPassword(ctx.body.password, ctx.ip);
+    if (ctx.device) phoneOpensVault(ctx.device, ctx.bearer);
+    return { unlocked: vault.unlocked };
+  });
 
   r.on('POST', '/api/logout', (ctx) => {
     auth.logout(ctx.token);
@@ -740,11 +753,13 @@ export async function createApp() {
     // The phone app signs its own requests with its device token.
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
     const device = bearer ? devices.verify(bearer) : null;
+    if (device) phoneOpensVault(device, bearer);
     const ctx = {
       req,
       res,
       token,
       device,
+      bearer,
       raw: false, // set by handlers that answer on their own (streams, redirects, files)
       authed: auth.validate(token) || Boolean(device),
       ip: req.socket.remoteAddress,
@@ -771,6 +786,15 @@ export async function createApp() {
     }
   }
 
+  /** A paired phone opens the vault after a restart, as signing in does (devices.js). */
+  function phoneOpensVault(device, token) {
+    try {
+      if (devices.keepVault(device, token, vault)) log.info(`vault opened by the paired phone "${device.name}"`);
+    } catch (err) {
+      log.warn(`phone vault seal: ${err.message}`);
+    }
+  }
+
   async function listen() {
     const s = settings.get().server;
     const port = Number(process.env.VICAR_PORT ?? s.port);
@@ -783,7 +807,9 @@ export async function createApp() {
       const url = new URL(req.url, 'http://x');
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
       const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
-      if (url.pathname !== '/ws' || !sameOrigin(req) || !(auth.validate(token) || (bearer && devices.verify(bearer)))) {
+      const device = bearer ? devices.verify(bearer) : null;
+      if (device) phoneOpensVault(device, bearer);
+      if (url.pathname !== '/ws' || !sameOrigin(req) || !(auth.validate(token) || device)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         return socket.destroy();
       }

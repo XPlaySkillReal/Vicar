@@ -22,6 +22,16 @@ export const DEFAULT_NOTIFY = {
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
 
+/**
+ * A key only the phone can produce: from the secret half of its token, which
+ * Vicar never stores (only a SHA-256 of it, which this cannot be made from).
+ */
+function phoneKey(token) {
+  const m = TOKEN_RE.exec(String(token ?? ''));
+  if (!m) return null;
+  return Buffer.from(crypto.hkdfSync('sha256', m[2], m[1], 'vicar vault seal v1', 32));
+}
+
 export class Devices extends EventEmitter {
   constructor(file = paths.devices) {
     super();
@@ -29,6 +39,47 @@ export class Devices extends EventEmitter {
     this.items = readJson(file, { devices: [] }).devices ?? [];
     this.codes = new Map(); // normalized code -> expires
     this.lastSave = 0;
+    this.sealed = new Set(); // phones whose seal is known to fit the open vault
+  }
+
+  /**
+   * Keeps a paired phone able to open the vault, so its machines are there
+   * after a restart without signing in first. While the vault is open, the
+   * phone's entry gets the vault key sealed with the phone's own key (or a
+   * fresh seal after a password change); while it is locked, that seal opens
+   * it. Unpairing the phone deletes the seal with the entry.
+   * @returns {boolean} whether this opened the vault
+   */
+  keepVault(device, token, vault) {
+    if (!device || (vault.unlocked && this.sealed.has(device.id))) return false;
+    if (!vault.unlocked && !device.vault) return false;
+    const key = phoneKey(token);
+    if (!key) return false;
+    try {
+      if (vault.unlocked) {
+        if (!device.vault || !vault.sealFits(key, device.vault)) {
+          device.vault = vault.seal(key);
+          this.save();
+        }
+        this.sealed.add(device.id);
+        return false;
+      }
+      const opened = vault.unlockSealed(key, device.vault);
+      if (opened) this.sealed.add(device.id);
+      return opened;
+    } finally {
+      key.fill(0);
+    }
+  }
+
+  /** The vault key changed: every seal is old. Phones seal again on their next request. */
+  forgetSeals() {
+    this.sealed.clear();
+    let changed = false;
+    for (const d of this.items) {
+      if (d.vault) changed = delete d.vault;
+    }
+    if (changed) this.save();
   }
 
   save() {

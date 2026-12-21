@@ -7,12 +7,12 @@ Vicar can type into every coding agent you run, on every machine you connect. Tr
 - On setup, your password and a random salt go through **scrypt** (N = 2^17, r = 8, p = 1), producing 64 bytes. The first half is the **vault key**, the second half the **auth key**.
 - `data/auth.json` stores only the scrypt parameters, the salt and SHA-256 of the auth key. It is enough to check a password, but it does not reveal the vault key.
 - `data/vault.json` is one AES-256-GCM box (random 96-bit IV, authentication tag, fixed associated data). It holds machine definitions, SSH private keys and passphrases, SSH passwords, trusted host keys and the Vicar key pair.
-- The vault key exists only in memory while Vicar is unlocked, and it is zeroed on lock. After a restart, Vicar is locked until you sign in.
+- The vault key exists only in memory while Vicar is unlocked, and it is zeroed on lock. After a restart, Vicar is locked until you sign in, or until a paired phone opens it (below).
 - All files in `data/` are created with mode 0600, and directories with 0700.
 - Private keys and passwords are write-only from the browser: the UI can replace or remove them, but never read them back.
 - Vicar needs no API keys: the orchestrator is a coding agent signed in with your own account, and its sign-in stays with that agent.
 
-There is deliberately no "remember me" unlock. A vault that unlocks itself on boot would need its key on disk.
+There is deliberately no "remember me" unlock. A vault that unlocks itself on boot would need its key on disk. A paired phone can open it, because the phone holds the missing half: see *Phones*.
 
 ## Network
 
@@ -28,6 +28,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 
 - **Pairing** needs a one-time code from the signed-in web UI (8 characters, 10 minutes, single use) or the Vicar password; both are rate limited like the login. The code travels in the URL fragment, which browsers do not send to the server.
 - **Device tokens** are 256-bit random values. Vicar stores only their SHA-256 and compares in constant time. A token is good for the phone's own settings, the notification stream and the normal API; unpairing (in the web UI or the app) revokes it at once and closes its stream.
+- **Opening the vault from the phone:** so that a phone shows the same machines as the web UI after a restart, its entry in `devices.json` holds the vault key sealed with AES-256-GCM under a key derived (HKDF-SHA256) from the secret half of its token. Vicar never stores that secret, only its SHA-256, which the sealing key cannot be derived from, so nothing on the server's disk opens the vault without the phone. The phone's next request after a restart opens it, as signing in would; the vault key stays in memory only. A password change drops every seal (the phones seal again on their next request), and unpairing a phone deletes its seal with its entry. A phone paired before this existed asks for the password once.
 - **On the phone**, Android keeps the token encrypted with an AES-256-GCM key in the Android Keystore (it never leaves the phone and is not backed up; app backups are off). iOS keeps it in the Keychain.
 - **Certificate pinning:** with Vicar's self-signed certificate, the QR code carries its SHA-256 fingerprint; entering the address by hand shows the fingerprint to compare with the one in the web UI. The app then accepts that certificate and nothing else that the phone does not trust anyway. Because the pin identifies the server, the host name is not checked (a VPN address need not be in the certificate).
 - **Changing the address** in the app keeps the token and the pin: the new address must answer with the same certificate and accept the token before the app switches.

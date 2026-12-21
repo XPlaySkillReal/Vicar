@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { paths, readJson, writeFileAtomic } from './config.js';
-import { decryptJson, encryptJson } from './crypto.js';
+import crypto from 'node:crypto';
+import { decryptJson, encryptJson, openSealedKey, sealKey } from './crypto.js';
 import { tr } from '../web/js/i18n.js';
 
 const EMPTY = () => ({ machines: [], keys: {} });
@@ -38,10 +39,50 @@ export class Vault extends EventEmitter {
   unlock(key) {
     if (this.unlocked) return;
     const box = readJson(this.file, null);
-    this.key = Buffer.from(key);
-    this.data = box ? { ...EMPTY(), ...decryptJson(this.key, box) } : EMPTY();
+    const k = Buffer.from(key);
+    // A key that does not open the vault leaves it as it was.
+    const data = box ? { ...EMPTY(), ...decryptJson(k, box) } : EMPTY();
+    this.key = k;
+    this.data = data;
     if (!box) this.persist();
     this.emit('unlocked');
+  }
+
+  /**
+   * The vault key sealed with another key (a paired phone's), so that the
+   * phone can open the vault after a restart, as signing in does.
+   */
+  seal(wrappingKey) {
+    this.requireUnlocked();
+    return sealKey(wrappingKey, this.key);
+  }
+
+  /** Whether a seal holds the key the vault is open with now. */
+  sealFits(wrappingKey, box) {
+    if (!this.unlocked) return false;
+    try {
+      const key = openSealedKey(wrappingKey, box);
+      const fits = key.length === this.key.length && crypto.timingSafeEqual(key, this.key);
+      key.fill(0);
+      return fits;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Open the vault with a seal; false when the seal does not open it. */
+  unlockSealed(wrappingKey, box) {
+    if (this.unlocked) return true;
+    let key = null;
+    try {
+      key = openSealedKey(wrappingKey, box);
+      this.unlock(key);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      key?.fill(0);
+    }
   }
 
   lock() {
@@ -57,6 +98,7 @@ export class Vault extends EventEmitter {
     this.key.fill(0);
     this.key = Buffer.from(newKey);
     this.persist();
+    this.emit('rekeyed');
   }
 
   requireUnlocked() {

@@ -64,6 +64,26 @@ export function decryptJson(key, box) {
   return JSON.parse(plain.toString('utf8'));
 }
 
+const SEAL_AAD = Buffer.from('vicar-seal-v1');
+
+/** A key (the vault's) sealed with another key: AES-256-GCM. */
+export function sealKey(wrappingKey, key) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', wrappingKey, iv);
+  cipher.setAAD(SEAL_AAD);
+  const data = Buffer.concat([cipher.update(key), cipher.final()]);
+  return { v: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
+}
+
+/** The key inside a seal; throws when the wrapping key does not fit. */
+export function openSealedKey(wrappingKey, box) {
+  if (!box || box.v !== 1) throw new Error('Unsupported seal');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', wrappingKey, Buffer.from(box.iv, 'base64'));
+  decipher.setAAD(SEAL_AAD);
+  decipher.setAuthTag(Buffer.from(box.tag, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(box.data, 'base64')), decipher.final()]);
+}
+
 export function randomToken(bytes = 32) {
   return crypto.randomBytes(bytes).toString('base64url');
 }
