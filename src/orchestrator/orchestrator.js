@@ -24,7 +24,7 @@ const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -42,6 +42,7 @@ export class Orchestrator extends EventEmitter {
       questions,
       usage,
       attachments,
+      souffleur,
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.bridge = new ToolBridge({ cli: (argv, stdin) => this.runCliCommand(argv, stdin) });
@@ -106,6 +107,15 @@ export class Orchestrator extends EventEmitter {
       this.remoteHosts.set(machine.id, h);
     }
     return h;
+  }
+
+  /** The host the orchestrator is set to run on, whether its agent runs or not. */
+  host() {
+    const id = this.settings.get().orchestrator.machine || LOCAL_ID;
+    if (id === LOCAL_ID) return this.localHost;
+    const machine = this.fleet.get(id);
+    if (!machine) throw new Error(tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
+    return this.hostFor(machine);
   }
 
   /** Start or adopt the agent; quietly retried while its machine is not online yet. */
@@ -392,7 +402,7 @@ export class Orchestrator extends EventEmitter {
     const emit = this.currentEmit ?? (() => {});
     const id = 't_' + randomToken(6);
     emit({ type: 'tool_start', id, name, input: args });
-    const res = await this.runner.run(name, args, { turnKind: this.current?.item.kind });
+    const res = await this.runner.run(name, args, { turnKind: this.current?.item.kind, signal: this.current?.abort.signal });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     // It has seen how that agent ended: a "finished" event about it can go.
     if (res.ok && (name === 'read_session' || name === 'wait_for_session') && args?.session) {

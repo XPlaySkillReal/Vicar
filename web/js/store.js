@@ -16,6 +16,7 @@ export const state = {
   usage: null, // usage limits and contexts the agents show (usage.js on the server)
   devices: [], // phones with the Vicar app
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
+  souffleur: { fallback: null, proposed: 0 }, // what happened to the last task (souffleur.js on the server)
   voice: null,
   vicarKey: null,
   view: { kind: 'orchestrator' },

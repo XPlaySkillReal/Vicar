@@ -40,9 +40,13 @@ export const LIMITS = {
   playbookSteps: 900,
 };
 
+export function hasSecret(text) {
+  return SECRET_PATTERNS.some((p) => p.test(String(text ?? '')));
+}
+
 export function scanText(text) {
   const t = String(text ?? '');
-  if (SECRET_PATTERNS.some((p) => p.test(t))) return 'looks like it contains a secret';
+  if (hasSecret(t)) return 'looks like it contains a secret';
   if (INJECTION_PATTERNS.some((p) => p.test(t))) return 'looks like a prompt-injection payload';
   return null;
 }

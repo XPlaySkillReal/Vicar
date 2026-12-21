@@ -1,0 +1,208 @@
+{
+  "about": "The rule catalog of the Souffleur. Edit it here: the workshop and the orchestrator read the same file (restart Vicar afterwards). modes.manual / modes.task: 'consider' lets the model decide for each prompt, 'never' skips the rule without asking it. 'targets' limits a rule to those kinds of manual prompts. 'taskNeeds: mixed' considers it for an orchestrator task only when notes or longer material come along.",
+  "checked": "2026-12-21",
+  "sources": {
+    "tutorial": "https://github.com/anthropics/prompt-eng-interactive-tutorial",
+    "docs": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices"
+  },
+  "rules": [
+    {
+      "id": "structure",
+      "source": "Tutorial ch. 1",
+      "title": { "en": "System and user parts", "de": "System- und Nutzerteil trennen" },
+      "do": "Separate what always holds (system prompt) from what changes per request (user message), and label the two parts.",
+      "when": "The result is a system prompt or an application that sends many requests.",
+      "skip": "The prompt is pasted once into a chat or agent.",
+      "modes": { "manual": "consider", "task": "never" },
+      "targets": ["system"],
+      "skipNote": { "en": "Only useful for system prompts.", "de": "Nur bei System-Prompts sinnvoll." }
+    },
+    {
+      "id": "clear",
+      "source": "Tutorial ch. 2, docs: Be clear and direct",
+      "title": { "en": "Clear and direct", "de": "Klar und direkt" },
+      "do": "State the goal, the scope and what the result looks like. Ask for the action itself ('change', not 'can you suggest'). Add length or 'no preamble' only when it matters.",
+      "when": "Nearly always.",
+      "skip": "The text already says exactly this.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "calm",
+      "source": "Docs: Tool usage, Tune anti-laziness prompting",
+      "title": { "en": "Calm wording", "de": "Ruhige Formulierung" },
+      "do": "Turn shouting and pressure ('NEVER', 'you MUST', 'don't be lazy') into plain, specific criteria. Keep the substance of every real constraint.",
+      "when": "The text uses capitals, threats or pressure.",
+      "skip": "The wording is already calm.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "reason",
+      "source": "Docs: Add context to improve performance",
+      "title": { "en": "Say why", "de": "Den Grund nennen" },
+      "do": "Give the reason behind a constraint in a few words, if the user stated or clearly implied it.",
+      "when": "A constraint looks arbitrary without its reason and the reason is known.",
+      "skip": "The reason is unknown or obvious. Do not make one up.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "role",
+      "source": "Tutorial ch. 3, docs: Give Claude a role",
+      "title": { "en": "Role", "de": "Rolle" },
+      "do": "One sentence with the role, and the audience if it matters.",
+      "when": "Tone, depth or a professional view changes the answer.",
+      "skip": "Plain edits, rewrites and ordinary coding tasks.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "The agent already has its role as a coding agent.", "de": "Der Agent hat seine Rolle als Coding-Agent schon." }
+    },
+    {
+      "id": "xml",
+      "source": "Tutorial ch. 4, docs: Structure prompts with XML tags",
+      "title": { "en": "XML tags for material", "de": "XML-Tags für Material" },
+      "do": "Wrap pasted material, data and context in descriptive tags, apart from the instructions.",
+      "when": "The prompt mixes instructions with material, or has several kinds of content.",
+      "skip": "Short prompts that are only an instruction.",
+      "modes": { "manual": "consider", "task": "consider" },
+      "taskNeeds": "mixed",
+      "skipNote": { "en": "No material to separate from the task.", "de": "Kein Material, das von der Aufgabe zu trennen wäre." }
+    },
+    {
+      "id": "variables",
+      "source": "Tutorial ch. 4",
+      "title": { "en": "Variables", "de": "Variablen" },
+      "do": "Replace what changes per use with {{NAME}} placeholders inside tags.",
+      "when": "The prompt is clearly meant for reuse with different input.",
+      "skip": "One-off prompts.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "A task is sent once, not reused.", "de": "Ein Auftrag geht einmal raus und wird nicht wiederverwendet." }
+    },
+    {
+      "id": "order",
+      "source": "Tutorial ch. 9, docs: Long context prompting",
+      "title": { "en": "Material first, task last", "de": "Material zuerst, Aufgabe zuletzt" },
+      "do": "Put long context and data at the top; the task and the final instructions follow.",
+      "when": "There is longer context or data.",
+      "skip": "There is no context worth moving.",
+      "modes": { "manual": "consider", "task": "consider" },
+      "taskNeeds": "mixed",
+      "skipNote": { "en": "No longer context to put first.", "de": "Kein längerer Kontext, der nach oben gehört." }
+    },
+    {
+      "id": "format",
+      "source": "Tutorial ch. 5, docs: Control the format of responses",
+      "title": { "en": "Output format", "de": "Ausgabeformat" },
+      "do": "Describe the shape of the answer, positively ('write in prose', not 'no lists'). Use a schema or named tags when something parses it.",
+      "when": "The shape matters or the user names one.",
+      "skip": "Any reasonable format will do.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "The final report of a task covers this.", "de": "Das deckt der Abschlussbericht eines Auftrags ab." }
+    },
+    {
+      "id": "prefill",
+      "source": "Tutorial ch. 5, docs: Migrating away from prefilled responses",
+      "title": { "en": "Prefilled answer", "de": "Vorausgefüllte Antwort" },
+      "do": "",
+      "when": "",
+      "skip": "",
+      "modes": { "manual": "never", "task": "never" },
+      "skipNote": { "en": "Claude 4.6 and later reject prefilled answers; a described format replaces it.", "de": "Claude ab 4.6 lehnt vorausgefüllte Antworten ab; ein beschriebenes Format ersetzt sie." }
+    },
+    {
+      "id": "thinking",
+      "source": "Tutorial ch. 6, docs: Prompt for better reasoning",
+      "title": { "en": "Room to think", "de": "Raum zum Denken" },
+      "do": "Ask for careful analysis in general terms, or name what to weigh. Do not script every thought and do not ask Claude to write its reasoning into the answer.",
+      "when": "Analysis, debugging, or decisions with several steps.",
+      "skip": "Lookups, rewrites and simple edits.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "verify",
+      "source": "Docs: Ask Claude to self-check",
+      "title": { "en": "Done when", "de": "Fertig, wenn" },
+      "do": "Name one concrete check that shows the work is done (this test passes, every item has a source).",
+      "when": "There is something to check: code, calculations, completeness.",
+      "skip": "Nothing can be checked. Do not add general 'double-check everything' lines.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "examples",
+      "source": "Tutorial ch. 7, docs: Use examples effectively",
+      "title": { "en": "Examples", "de": "Beispiele" },
+      "do": "Add short, varied examples in <examples> with <example> tags. Mark examples you made up as illustrations.",
+      "when": "The user asks for one, or format or style stays unclear without it.",
+      "skip": "The instruction is clear on its own.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "Would make a task longer without making it clearer.", "de": "Würde einen Auftrag länger, aber nicht klarer machen." }
+    },
+    {
+      "id": "grounding",
+      "source": "Tutorial ch. 8, docs: Minimizing hallucinations in agentic coding",
+      "title": { "en": "Grounded in sources", "de": "Auf Quellen gestützt" },
+      "do": "Ask to read the relevant files or passages before judging, to cite where a claim comes from, and to say so when something is unknown.",
+      "when": "Facts, documents, code or a repository are involved.",
+      "skip": "Purely creative or stylistic work.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "complex",
+      "source": "Tutorial ch. 9",
+      "title": { "en": "Building blocks", "de": "Bausteine" },
+      "do": "Give a large prompt clear sections (context, task, constraints, output), then cut every section that carries nothing.",
+      "when": "The request has several independent parts.",
+      "skip": "It fits in a paragraph or two.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "Tasks for agents stay lean.", "de": "Aufträge an Agenten bleiben schlank." }
+    },
+    {
+      "id": "chain",
+      "source": "Tutorial appendix 10.1, docs: Chain complex prompts",
+      "title": { "en": "Split into stages", "de": "In Stufen aufteilen" },
+      "do": "Suggest separate prompts, as short stage descriptions, in the 'stages' field.",
+      "when": "An intermediate result has to be checked before the work goes on.",
+      "skip": "One prompt is enough, which is usual.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "The orchestrator decides about stages, a task is never split on its own.", "de": "Über Stufen entscheidet der Orchestrator, ein Auftrag wird nie von selbst geteilt." }
+    },
+    {
+      "id": "tools",
+      "source": "Tutorial appendix 10.2 and 10.3",
+      "title": { "en": "Tools and search", "de": "Werkzeuge und Suche" },
+      "do": "Say which tools or sources to use and when, instead of having the model answer from memory.",
+      "when": "The answer needs current facts, search or an external system.",
+      "skip": "Everything needed is in the prompt.",
+      "modes": { "manual": "consider", "task": "never" },
+      "skipNote": { "en": "The agent knows its own tools.", "de": "Der Agent kennt seine Werkzeuge." }
+    },
+    {
+      "id": "scope",
+      "source": "Docs: Overeagerness, Avoid focusing on passing tests and hardcoding",
+      "title": { "en": "Stay in scope", "de": "Beim Auftrag bleiben" },
+      "do": "Ask for the smallest change that solves the cause, without extra refactoring, and without weakening tests to make them pass.",
+      "when": "Code gets changed.",
+      "skip": "Nothing is changed, or a broad rework is wanted.",
+      "modes": { "manual": "consider", "task": "consider" },
+      "targets": ["auto", "coding", "system"],
+      "skipNote": { "en": "Only relevant when code is changed.", "de": "Nur wichtig, wenn Code geändert wird." }
+    },
+    {
+      "id": "safety",
+      "source": "Docs: Balancing autonomy and safety",
+      "title": { "en": "Ask before the irreversible", "de": "Vor Unumkehrbarem fragen" },
+      "do": "Ask to stop and check back before actions that are hard to undo. Never grant a permission the user did not give.",
+      "when": "The task comes close to deleting, deploying, pushing, publishing or shared systems.",
+      "skip": "Local, reversible work.",
+      "modes": { "manual": "consider", "task": "consider" }
+    },
+    {
+      "id": "report",
+      "source": "Docs: Communication style and verbosity",
+      "title": { "en": "Final report", "de": "Abschlussbericht" },
+      "do": "Say in one sentence what to report at the end: outcome, cause, what was checked, or what blocks it.",
+      "when": "Someone waits for the result of a longer task.",
+      "skip": "The answer itself is the result.",
+      "modes": { "manual": "consider", "task": "consider" },
+      "targets": ["auto", "coding", "planning", "system"],
+      "skipNote": { "en": "Here the answer itself is the result.", "de": "Hier ist die Antwort selbst das Ergebnis." }
+    }
+  ]
+}

@@ -89,6 +89,16 @@ export class LocalHost {
     return commandResult(bin, r);
   }
 
+  /** Like runCommand, but takes text on stdin and returns { code, stdout, stderr } (124: timeout, 127: missing, 130: cancelled). */
+  exec(bin, args, { input = '', timeoutMs = 20000, signal } = {}) {
+    const file = this.which(bin);
+    if (!file) return Promise.resolve({ code: 127, stdout: '', stderr: '' });
+    const child = spawn(file, args, { cwd: os.homedir(), env: this.env(), stdio: ['pipe', 'pipe', 'pipe'], shell: IS_WINDOWS && !/\.exe$/i.test(file) });
+    child.stdin.on('error', () => {}); // it exited without reading
+    child.stdin.end(input);
+    return collect(child, timeoutMs, signal);
+  }
+
   async loginStatus({ claude, codex }) {
     const run = (cmd, args) => collect(spawn(this.which(cmd) ?? cmd, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), 15000);
     const [c, x] = await Promise.all([
@@ -156,7 +166,7 @@ export class RemoteHost {
   }
 
   /** Run a shell script on the machine; resolves { code, stdout, stderr }. */
-  runScript(script, { input, timeoutMs = 20000 } = {}) {
+  runScript(script, { input, timeoutMs = 20000, signal } = {}) {
     let client;
     try {
       client = this.client;
@@ -176,12 +186,19 @@ export class RemoteHost {
           if (done) return;
           done = true;
           clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
           resolve({ code, stdout, stderr });
         };
         const timer = setTimeout(() => {
           ch.close();
           end(124);
         }, timeoutMs);
+        const onAbort = () => {
+          ch.close();
+          end(130);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) return onAbort();
         ch.setEncoding('utf8');
         ch.stderr.setEncoding('utf8');
         ch.on('data', (d) => (stdout += d));
@@ -215,6 +232,11 @@ export class RemoteHost {
   async runCommand(bin, args, { timeoutMs = 20000 } = {}) {
     const r = await this.runScript([bin, ...args].map(shQuote).join(' '), { timeoutMs });
     return commandResult(bin, r, this.label);
+  }
+
+  async exec(bin, args, { input = '', timeoutMs = 20000, signal } = {}) {
+    const script = `command -v ${shQuote(bin)} >/dev/null 2>&1 || exit 127; exec ${[bin, ...args].map(shQuote).join(' ')}`;
+    return this.runScript(script, { input, timeoutMs, signal });
   }
 
   async loginStatus({ claude, codex }) {
@@ -322,7 +344,7 @@ exit 1
 
 // --- helpers -----------------------------------------------------------------------
 
-function collect(child, timeoutMs) {
+function collect(child, timeoutMs, signal) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -331,12 +353,19 @@ function collect(child, timeoutMs) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout, stderr });
     };
     const timer = setTimeout(() => {
       child.kill();
       end(124);
     }, timeoutMs);
+    const onAbort = () => {
+      child.kill();
+      end(130);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) return onAbort();
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => (stdout += d));

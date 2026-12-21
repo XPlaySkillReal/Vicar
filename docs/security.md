@@ -51,6 +51,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **Answering an agent's question** happens only on your decision. A button in the UI answers directly. When the orchestrator answers with an option number in a turn you started (you just said what to pick), there is no second confirmation; in a turn Vicar started (an event), or with raw key presses, you confirm first. An answer is only sent if the dialog still shows the options you saw and the highlight is visibly on your choice.
 - **Other risky tools** (interrupting, closing a session, running a shell command) require your confirmation unless you turn that off.
 - **Memory** refuses to store text that looks like credentials or prompt injection, and refuses rules that would weaken confirmations or approve things automatically.
+- **The Souffleur** runs `claude -p` without tools, so text it rewrites cannot make it do anything; the result is checked before it is sent. Prompts and matching notes go to Anthropic through your own Claude Code account, like everything you give to Claude. Notes and learned rules that look like they contain credentials are refused, and so are learned rules that would weaken confirmations. A task that looks like it contains a secret is logged without its text.
 
 ## Reporting
 

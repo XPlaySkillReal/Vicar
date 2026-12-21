@@ -4,6 +4,7 @@ import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '.
 import { questionCard } from './question-card.js';
 import { openUsage, usageOverview } from './usage.js';
 import { AttachTray, sentFiles } from './attach.js';
+import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { saveSettings } from '../main.js';
 import { tr } from '../i18n.js';
 
@@ -51,6 +52,7 @@ export class OrchestratorView {
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       h('div.grow', h('h1', 'Orchestrator'), this.sub),
       this.stopBtn,
+      (this.soufBtn = h('button.btn.small.ghost.souf-chip', { type: 'button', onclick: toggleSouffleur })),
       h('button.btn.small.ghost', { title: tr('All usage limits'), onclick: () => openUsage() }, icon('gauge'), h('span.hide-narrow', tr('Limits'))),
       (this.termBtn = h(
         'button.btn.small.ghost.hidden',
@@ -124,6 +126,7 @@ export class OrchestratorView {
         this.renderState();
         this.renderConfirms();
       }),
+      on(['souffleur', 'settings'], () => this.renderSouffleur()),
       on(['fleet', 'tasks', 'questions', 'usage'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
@@ -135,6 +138,7 @@ export class OrchestratorView {
     );
     this.renderTranscript();
     this.renderState();
+    this.renderSouffleur();
     this.renderConfirms();
     this.renderSide();
     this.renderMode();
@@ -248,6 +252,15 @@ export class OrchestratorView {
     this.speakerBtn.title = v.speakerOn ? tr('Voice replies on') : tr('Voice replies off');
     this.speakerBtn.setAttribute('aria-label', this.speakerBtn.title);
     this.hushBtn.classList.toggle('hidden', !v.speaking);
+  }
+
+  /** Whether Claude sessions get improved prompts; a tap switches it. */
+  renderSouffleur() {
+    const s = souffleurStatus();
+    this.soufBtn.className = `btn small ghost souf-chip${s.on ? ' on' : ''}${s.warn ? ' warn' : ''}`;
+    this.soufBtn.title = `${s.text}. ${s.title}`;
+    this.soufBtn.setAttribute('aria-pressed', String(s.on));
+    clear(this.soufBtn, icon('quill'), s.on ? tr('Souffleur on') : tr('Souffleur off'));
   }
 
   renderState() {

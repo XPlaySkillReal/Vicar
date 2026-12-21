@@ -25,6 +25,10 @@ The orchestrator also has three tools: `remember` (when you ask it to), `recall`
 
 Modes: **Automatic** (the default), **Ask first** (proposals wait for your approval) and **Off** (only what you explicitly ask to remember).
 
+## Memory and the Souffleur
+
+They are separate on purpose. Memory shapes how the *orchestrator* acts; the Souffleur's notes and learned rules shape the *wording of prompts* for Claude, and only what you approve is used. The Souffleur reads the projects memory knows, to offer them in the workshop, and never writes to memory. See [Architecture](architecture.md#souffleur).
+
 ## Why it's built this way
 
 - **Small and always cheap.** The always-loaded part has a hard budget, so memory never makes every turn expensive.

@@ -122,6 +122,30 @@ async function readTail(machine, paneId, lines = 40, agent = true) {
   return cleanTerminalText(await readPane(machine, paneId, { agent, source: 'recent_unwrapped', lines }), 4000);
 }
 
+/** Hand a prompt to an agent. `words` is what it gets; the task ledger keeps the text as the orchestrator wrote it. */
+async function deliverPrompt({ text, attach }, { tasks, attachments }, { machine, s, words = text }) {
+  const ids = attachmentIds(attach);
+  let prompt = words;
+  let files = '';
+  if (ids.length) {
+    if (!attachments) throw new Error('Attachments are not available here.');
+    const placed = await attachments.deliver(ids, { machine, dir: s.cwd });
+    prompt = withAttachments(words, placed);
+    files = ` with ${placed.map((p) => p.name).join(', ')} (copied to ${placed.map((p) => p.path).join(', ')})`;
+  }
+  try {
+    await machine.call('agent.prompt', { target: s.paneId, text: prompt });
+  } catch (err) {
+    if (err instanceof HerdrError && err.code === 'agent_blocked') {
+      const tail = await readTail(machine, s.paneId, 30);
+      throw new Error(`The agent is blocked on a dialog and cannot take a new prompt (answer it with "vicar answer" once the user decided). Screen:\n${tail}`);
+    }
+    throw err;
+  }
+  const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
+  return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
+}
+
 // --- tool implementations ---------------------------------------------------
 
 const IMPL = {
@@ -160,38 +184,36 @@ const IMPL = {
     return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}`;
   },
 
-  async send_prompt({ session, text, attach }, { fleet, tasks, attachments }) {
-    const { machine, session: s } = fleet.resolve(session);
-    if (!text?.trim()) throw new Error('Prompt text is empty');
-    const ids = attachmentIds(attach);
-    let prompt = text;
-    let files = '';
-    if (ids.length) {
-      if (!attachments) throw new Error('Attachments are not available here.');
-      const placed = await attachments.deliver(ids, { machine, dir: s.cwd });
-      prompt = withAttachments(text, placed);
-      files = ` with ${placed.map((p) => p.name).join(', ')} (copied to ${placed.map((p) => p.path).join(', ')})`;
-    }
-    try {
-      await machine.call('agent.prompt', { target: s.paneId, text: prompt });
-    } catch (err) {
-      if (err instanceof HerdrError && err.code === 'agent_blocked') {
-        const tail = await readTail(machine, s.paneId, 30);
-        throw new Error(`The agent is blocked on a dialog and cannot take a new prompt (answer it with "vicar answer" once the user decided). Screen:\n${tail}`);
+  async send_prompt(args, ctx) {
+    const { machine, session: s } = ctx.fleet.resolve(args.session);
+    if (!args.text?.trim()) throw new Error('Prompt text is empty');
+    if (!ctx.souffleur?.covers(s.agent)) return deliverPrompt(args, ctx, { machine, s });
+    // Prompt rules are on: improve the text first, in order per session.
+    return ctx.souffleur.inOrder(s.id, async () => {
+      const prepared = await ctx.souffleur.prepare({ text: args.text, cwd: s.cwd, signal: ctx.signal });
+      if (ctx.signal?.aborted) throw new Error('The user stopped this before it was sent.');
+      const session = { id: s.id, label: labelOf(s) };
+      let out;
+      try {
+        out = await deliverPrompt(args, ctx, { machine, s, words: prepared.text });
+      } catch (err) {
+        ctx.souffleur.finish(prepared, { session, error: err.message.slice(0, 300) });
+        throw err;
       }
-      throw err;
-    }
-    const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
-    return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
+      ctx.souffleur.finish(prepared, { session });
+      return out + ctx.souffleur.describe(prepared);
+    });
   },
 
-  async start_agent({ machine: machineRef, kind, cwd, name, prompt, placement = 'new_workspace', target, args = [] }, { fleet, tasks }) {
+  async start_agent({ machine: machineRef, kind, cwd, name, prompt, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal }) {
     const machine = pickMachine(fleet, machineRef);
     if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
     if (!cwd || !(cwd.startsWith('/') || cwd.startsWith('~'))) throw new Error('cwd must be an absolute path or start with ~');
     const base = sanitizeName(name) ?? sanitizeName(`${kind}-${cwd.split('/').filter(Boolean).pop() ?? 'home'}`) ?? kind;
     const agentName = uniqueName(machine, base);
     if (!agentName) throw new Error('Could not find a free session name');
+    // With prompt rules on, the task is improved while the agent starts up.
+    const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, signal }) : null;
 
     let paneId;
     if (placement === 'new_tab') {
@@ -229,14 +251,22 @@ const IMPL = {
     let out = `Started ${who} on ${machine.label} in ${cwd} (session ${sessionId}).`;
     if (prompt?.trim()) {
       await sleep(1500); // a fresh agent can look idle a moment before its input box takes text
+      const prepared = await preparing;
+      if (prepared && signal?.aborted) return `${out} The user stopped this before it got its task.`;
+      const session = { id: sessionId, label: `${who} on ${machine.label}` };
       try {
         // A short wait only to see the agent pick the task up.
-        await promptAgent(machine, paneId, prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });
+        await promptAgent(machine, paneId, prepared?.text ?? prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });
       } catch (err) {
-        if (err.code !== 'timeout') throw err;
+        if (err.code !== 'timeout') {
+          if (prepared) souffleur.finish(prepared, { session, error: err.message.slice(0, 300) });
+          throw err;
+        }
       }
+      if (prepared) souffleur.finish(prepared, { session });
       const task = tasks.create({ sessionId, sessionLabel: `${kind} "${agentName}"`, text: prompt });
       out += ` Gave it the task (${task.id}); it is working in the background.`;
+      if (prepared) out += souffleur.describe(prepared);
     }
     return out;
   },
@@ -429,7 +459,7 @@ export class ToolRunner {
       if (!approved) return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
     }
     try {
-      const text = await impl(args, this.ctx);
+      const text = await impl(args, { ...this.ctx, signal: hooks.signal });
       return { ok: true, text: String(text) };
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };

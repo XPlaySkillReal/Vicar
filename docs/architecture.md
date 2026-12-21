@@ -13,6 +13,7 @@
                                         herdr/fleet.js ─ machine.js ─ transports.js ─► herdr socket
                                                                          local │ ssh2 │ ssh -L
                                         memory/ (memory, gate, reflect)
+                                        souffleur/ (rules, engine, store) ─► `claude -p`
                                         vault.js, auth.js, crypto.js
  Phone app (app/)                       phone.js (pairing, routes) ─ devices.js ─ notify.js
    web view ─► proxy on 127.0.0.1 ──►   the same JSON API and /ws, with the phone's token
@@ -64,6 +65,20 @@ When the agent stops at a permission question during a turn, the turn stays open
 **The `vicar` command.** Locally it is a small shell wrapper around `bin/vicar-cli.js`, which POSTs `{argv, stdin}` as JSON to `http://127.0.0.1:<port>/cli`. On a server it is a POSIX `sh` script that posts the same as form fields with `curl`, reading the bearer token from a header file (`curl -H @file`), through an SSH remote forward from that server's `127.0.0.1:<random>` back to Vicar's bridge. `vicar submit -` is reserved for maintenance messages (memory reflection), whose answer is JSON rather than speech.
 
 The orchestrator's own pane is hidden from "your sessions" (`Fleet.setHidden`): it is not listed to the agent, gets no status announcements and is reachable in the UI through the orchestrator view.
+
+## Souffleur
+
+`src/souffleur/` improves prompts: those you write in the workshop and, if `souffleur.orchestrator` is on, the tasks the orchestrator sends to Claude sessions. Both use the same path:
+
+1. `rules.js` picks the rules that can apply from `rules.json` (a catalog based on Anthropic's prompting guide and interactive tutorial; each rule names its source, when it helps and when to skip it), and adds the matching notes and approved learned rules.
+2. `engine.js` runs `claude -p` once, without tools, MCP servers, settings files or a saved session, with a JSON schema for the answer. The text goes in over stdin, never on a command line. It runs where the orchestrator runs (`hosts.js`, locally or over Vicar's SSH connection), because Claude Code is signed in there. It cannot use the orchestrator itself: `vicar send` runs inside the orchestrator's own turn and would wait for itself.
+3. `rules.js` checks the result and puts the notes on top in `<context>`.
+
+**Tasks.** `send_prompt` and `start_agent` (`tools.js`) ask `covers(agent)`; with the switch off or another agent the original code path runs. `classify` lets commands and short nudges through without a model call. An improved task is only used if every path, URL, number, quote and code snippet of the original is still there and no path was made up. Otherwise, and on a timeout (`souffleur.timeoutSeconds`, 25), an error or a usage limit, the original goes out; the switch, a notice and the log show why. After three failures in a row it pauses for five minutes. Sends to one session keep their order. The task list keeps the orchestrator's own words.
+
+Not touched: what you type into a session, *Send when done*, answers to questions, and the orchestrator's own instructions.
+
+**Learning.** Edits, corrections, follow-up instructions and rating comments are kept as feedback. After two new ones and a minute of quiet (or on request) one call looks for a preference that shows at least twice and proposes a rule. It is used only after you approve it; every change is in a ledger and can be undone.
 
 ## Questions
 
@@ -152,6 +167,7 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 | `settings.json` | non-secret settings |
 | `tasks.json` | recent delegated tasks |
 | `memory/` | items, projects, journal, ledger |
+| `souffleur/` | prompts, notes and learned rules with their versions, ledger, feedback, log of sent tasks |
 | `tls/` | self-signed certificate |
 | `run/` | SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<key>`: `de`, `de-accurate`, …), Kokoro cache, Piper voices (`piper/`) |

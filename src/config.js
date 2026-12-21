@@ -15,6 +15,7 @@ export const paths = {
   vault: path.join(DATA_DIR, 'vault.json'),
   tasks: path.join(DATA_DIR, 'tasks.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
+  souffleurDir: path.join(DATA_DIR, 'souffleur'),
   tlsDir: path.join(DATA_DIR, 'tls'),
   runDir: path.join(DATA_DIR, 'run'),
   voiceDir: path.join(DATA_DIR, 'voice'),
@@ -83,6 +84,14 @@ export const DEFAULT_SETTINGS = {
   memory: {
     enabled: true,
     reflection: 'auto', // auto | propose | off
+  },
+  souffleur: {
+    // Whether tasks the orchestrator gives to Claude sessions go through the
+    // Souffleur's prompt rules first. Off = sent exactly as it wrote them.
+    orchestrator: false,
+    model: 'sonnet', // what `claude --model` takes
+    timeoutSeconds: 25, // a task waits this long at most, then goes out as written
+    learning: true, // suggest rules from your edits and ratings (you approve them)
   },
   ui: {
     theme: 'vestry',

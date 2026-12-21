@@ -6,6 +6,7 @@ import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
 import { MemoryView } from './views/memory.js';
+import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
 import { openSettings } from './views/settings.js';
 import { getLanguage, setLanguage, tr } from './i18n.js';
 
@@ -111,7 +112,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -266,6 +267,12 @@ function handleMessage(msg) {
       }
       emit('memory');
       break;
+    case 'souffleur':
+      set('souffleur', msg.state);
+      break;
+    case 'souffleur.changed':
+      emit('souffleurChanged', msg.what);
+      break;
     case 'memory.changed':
       emit('memory');
       break;
@@ -307,13 +314,14 @@ function buildShell() {
   });
   const sessions = h('div.sessions', { role: 'list' });
   const orchItem = h('button.nav-item.primary', { onclick: () => navigate('#/') });
+  const soufItem = h('div.souf-item');
   const sessionCount = h('span.badge');
   const conn = h('span.dot', { title: tr('Connection') });
   const locked = h('form.side-locked', { hidden: true, onsubmit: unlockVault });
   const sidebar = h(
     'aside.sidebar',
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
-    h('nav.nav', orchItem),
+    h('nav.nav', orchItem, soufItem),
     locked,
     h('div.side-section', h('span', tr('Sessions')), sessionCount),
     h('div.side-filter', filter),
@@ -341,7 +349,7 @@ function buildShell() {
   );
   const app = h('div.app', sidebar, main);
   clear(root, app);
-  shell = { app, main, sessions, filter, orchItem, sessionCount, conn, locked };
+  shell = { app, main, sessions, filter, orchItem, soufItem, sessionCount, conn, locked };
 
   // Close the drawer on mobile after picking something.
   sidebar.addEventListener('click', (ev) => {
@@ -351,12 +359,14 @@ function buildShell() {
   on(['fleet', 'view'], renderSessions);
   on('unlocked', renderLocked);
   on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
+  on(['souffleur', 'settings', 'view'], renderSoufItem);
   on('socket', (s) => {
     conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
     conn.title = s === 'open' ? tr('Connected') : tr('Reconnecting…');
   });
   renderSessions();
   renderOrchItem();
+  renderSoufItem();
   renderLocked();
 }
 
@@ -421,6 +431,16 @@ function renderOrchItem() {
   shell.orchItem.classList.toggle('active', state.view.kind === 'orchestrator');
 }
 
+/** The Souffleur: opens its view, and switches it on or off for the orchestrator's tasks. */
+function renderSoufItem() {
+  const s = souffleurStatus();
+  const focused = shell.soufItem.contains(document.activeElement) && document.activeElement.role === 'switch';
+  const toggle = h('button.toggle' + (s.warn ? '.warn' : ''), { type: 'button', role: 'switch', 'aria-checked': String(s.on), 'aria-label': tr('Souffleur for the orchestrator’s tasks'), title: s.title, onclick: toggleSouffleur });
+  clear(shell.soufItem, h('button.nav-item', { onclick: () => navigate('#/souffleur') }, icon('quill'), h('span.grow', h('div.title', 'Souffleur'), h('div.sub' + (s.warn ? '.warn' : ''), { title: s.title }, s.text))), toggle);
+  shell.soufItem.classList.toggle('active', state.view.kind === 'souffleur');
+  if (focused) toggle.focus();
+}
+
 function renderSessions() {
   const q = shell.filter.value.trim().toLowerCase();
   const out = [];
@@ -476,12 +496,14 @@ function route() {
   const hash = location.hash || '#/';
   let view;
   if (hash.startsWith('#/s/')) view = { kind: 'session', id: decodeURIComponent(hash.slice(4)) };
+  else if (/^#\/souffleur(\/|$)/.test(hash)) view = { kind: 'souffleur', path: decodeURIComponent(hash.slice(12)) };
   else if (hash === '#/memory') view = { kind: 'memory' };
   else view = { kind: 'orchestrator' };
   currentView?.destroy?.();
   set('view', view);
   const ctx = { socket, voice, navigate, toggleDrawer, openSettings };
   if (view.kind === 'session') currentView = new SessionView(view.id, ctx);
+  else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, view.path);
   else if (view.kind === 'memory') currentView = new MemoryView(ctx);
   else currentView = new OrchestratorView(ctx);
   clear(shell.main, currentView.el);

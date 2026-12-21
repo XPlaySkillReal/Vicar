@@ -25,6 +25,10 @@ import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
+import { Souffleur } from './souffleur/souffleur.js';
+import { SouffleurStore } from './souffleur/store.js';
+import { claudeEngine } from './souffleur/engine.js';
+import { souffleurRoutes } from './souffleur/routes.js';
 import { KrokoService, KROKO_MODELS, KROKO_VARIANTS } from './voice/kroko.js';
 import { TtsService } from './voice/tts.js';
 import { PIPER_VOICES } from './voice/piper.js';
@@ -66,7 +70,14 @@ export async function createApp() {
       else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments });
+  const souffleur = new Souffleur({
+    settings,
+    memory,
+    store: new SouffleurStore(),
+    // Where the orchestrator runs, Claude Code is signed in.
+    engine: claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' }),
+  });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
@@ -110,6 +121,11 @@ export async function createApp() {
     hub.broadcast({ type: 'learned', item: { id: item.id, kind: item.kind, text: item.text ?? item.title, status: item.status }, actor, updated: Boolean(updated) });
   });
   memory.on('change', () => hub.broadcast({ type: 'memory.changed' }));
+  souffleur.on('state', () => hub.broadcast({ type: 'souffleur', state: souffleur.publicState() }));
+  souffleur.on('fallback', ({ session, reason }) => {
+    hub.broadcast({ type: 'notice', level: 'warn', text: tr('Souffleur: the task for {label} was sent as written ({reason}).', { label: session.label, reason }) });
+  });
+  souffleur.store.on('change', (what) => hub.broadcast({ type: 'souffleur.changed', what }));
   kroko.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   kroko.on('progress', (install) => hub.broadcast({ type: 'voice.install', install }));
   tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
@@ -442,6 +458,7 @@ export async function createApp() {
       later: later.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
+      souffleur: souffleur.publicState(),
       voice: voiceStatus(),
       vicarKey: vault.unlocked ? (vault.getKey('default')?.publicKey ?? null) : null,
       presets: { harnesses: harnessPresets() },
@@ -555,7 +572,7 @@ export async function createApp() {
 
   r.on('PUT', '/api/settings', (ctx) => {
     const patch = ctx.body ?? {};
-    const allowed = ['language', 'orchestrator', 'voice', 'notifications', 'memory', 'ui', 'server'];
+    const allowed = ['language', 'orchestrator', 'voice', 'notifications', 'memory', 'souffleur', 'ui', 'server'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
     if (clean.language !== undefined) {
       if (!Object.hasOwn(LANGUAGES, clean.language)) throw httpError(400, 'Unknown language.');
@@ -573,6 +590,12 @@ export async function createApp() {
     }
     const model = clean.voice?.stt?.model;
     if (model !== undefined && !KROKO_VARIANTS.includes(model)) throw httpError(400, 'Unknown speech model.');
+    if (clean.souffleur) {
+      const { orchestrator: on, learning, model: name } = clean.souffleur;
+      if ([on, learning].some((v) => v !== undefined && typeof v !== 'boolean')) throw httpError(400, 'Expected true or false.');
+      if (name !== undefined && !/^[a-z0-9][\w.:[\]-]{0,60}$/i.test(name)) throw httpError(400, tr('That is not a model name.'));
+      clean.souffleur = Object.fromEntries(Object.entries({ orchestrator: on, learning, model: name }).filter(([, v]) => v !== undefined));
+    }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
@@ -874,6 +897,8 @@ export async function createApp() {
     voice.speak(tr('Hello, I am Vicar. Tell me what your agents should do next.'));
     return { ok: true };
   });
+
+  souffleurRoutes(r, souffleur);
 
   // --- server -----------------------------------------------------------------
 

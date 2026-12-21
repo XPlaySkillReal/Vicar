@@ -19,6 +19,7 @@
 - **Talk or type**, to the orchestrator or straight into any agent's terminal.
 - **Questions become buttons** when an agent waits for an approval or an answer.
 - **Any agent can orchestrate**, signed in with your own account. No API keys.
+- **Better prompts, if you want them:** the Souffleur turns rough ideas and delegated tasks into clear instructions for Claude.
 - **Speech runs on your hardware**, secrets are encrypted, and Vicar learns your preferences.
 
 ## Quick start
@@ -75,6 +76,15 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 **Go direct.** Click a session to see its terminal live, send it a message or press keys.
 
 **Answer questions.** When an agent is blocked, Vicar reads the question off the screen, says it, and shows the options as buttons. It never picks one on its own.
+
+**Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. Refine it by hand or by asking; every version stays in the library.
+
+- **The switch** next to *Souffleur* in the sidebar (and at the top of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so.
+- **Notes** about your projects and setup come along when a prompt is about them. Import and export as Markdown.
+- **Learned** rules are suggested from your edits, ratings and instructions, and used only once you approve them.
+- **Sent tasks** shows what the orchestrator wrote and what was sent, to compare, rate or correct.
+
+It runs `claude -p` with your own Claude Code sign-in on the orchestrator's machine and counts towards your usage limits. What you type into a session yourself is never changed.
 
 **Add machines** under *Settings → Machines*; the herdr on the Vicar server is there already.
 
@@ -191,7 +201,7 @@ flowchart LR
 
 ## Configuration
 
-Most settings are in the web UI. Speech models need about 156 MB (Kroko) and 330 MB (Kokoro) of disk, and 300 MB plus 900 MB of RAM (500 MB for Kokoro in *Compact* mode). They load when you open Vicar and are freed after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind the gear in its view. Speech models need about 156 MB (Kroko) and 330 MB (Kokoro) of disk, and 300 MB plus 900 MB of RAM (500 MB for Kokoro in *Compact* mode). They load when you open Vicar and are freed after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
 
 <details>
 <summary>Environment variables and voice setup from the command line</summary>
