@@ -1,0 +1,50 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.354[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with medium effort · Claude Pro[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/demo[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mTest only, no other work: call AskUserQuestion exactly ONCE with one multiSelect:true question, header Extras, 'Welche Extras [39m
+  [38;5;231mwillst du?', options Schatten, Rahmen, Animation with short descriptions.[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[49m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mAsk [0m[38;5;248m· [39mExtras
+
+  Welche Extras willst du?
+  [38;5;153m❯ [38;5;248m1. [39m[ ] [38;5;153mSchatten[39m
+           [38;5;248mDezenter Schlagschatten unter Elementen[39m
+[38;5;248m    2. [39m[ ] Rahmen
+           [38;5;248mUmrandung um Karten und Eingabefelder[39m
+[38;5;248m    3. [39m[ ] Animation
+           [38;5;248mSanfte Übergänge und Bewegung beim Einblenden[39m
+    [38;5;248m4. [39m[ ] [38;5;248mType something else[39m
+       [1mSubmit[0m
+
+  [38;5;248m↑/↓ to navigate · space to toggle · esc to cancel[39m

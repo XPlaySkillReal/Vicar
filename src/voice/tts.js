@@ -2,7 +2,7 @@
 //   English: Kokoro-82M (Apache-2.0 weights) via ONNX Runtime (kokoro-js),
 //            24 kHz. fp32 runs about 2x faster than real time on a small x86
 //            server; q8 needs less RAM but is slower there.
-//   German:  a Piper voice (see piper.js), downloaded once on request.
+//   German:  Supertonic 3 (see supertonic.js), downloaded once on request.
 // The models take hundreds of MB, so they are loaded only when someone can
 // hear them and unloaded again after a while without speech
 // (voice.unloadAfterMinutes).
@@ -11,8 +11,9 @@ import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { paths, ensureDir } from '../config.js';
 import { logger } from '../log.js';
+import { spellOutGerman } from './speech.js';
 import { tr } from '../../web/js/i18n.js';
-import { DEFAULT_GERMAN_VOICE, PIPER_VOICES, PiperVoice, installVoice, isVoiceInstalled, piperAvailable, removeVoice } from './piper.js';
+import { DEFAULT_GERMAN_VOICE, GERMAN_VOICES, SUPERTONIC_SIZE, SupertonicEngine, installSupertonic, isSupertonicInstalled, removeSupertonic, supertonicAvailable } from './supertonic.js';
 
 const log = logger('tts');
 const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
@@ -49,10 +50,10 @@ export class TtsService extends EventEmitter {
     this.loading = null;
     this.loadedDtype = null;
     this.error = null;
-    this.piper = null; // the loaded German voice
-    this.piperLoading = null;
-    this.piperError = null;
-    this.install = null; // { voice, done, total } while a German voice downloads
+    this.german = null; // the loaded German voice
+    this.germanLoading = null;
+    this.germanError = null;
+    this.install = null; // { done, total } while the German voice downloads
     this.installing = null;
     this.chain = Promise.resolve();
     this.idleTimer = null;
@@ -70,13 +71,13 @@ export class TtsService extends EventEmitter {
 
   get germanVoice() {
     const id = this.config.voiceDe;
-    return Object.hasOwn(PIPER_VOICES, id) ? id : DEFAULT_GERMAN_VOICE;
+    return Object.hasOwn(GERMAN_VOICES, id) ? id : DEFAULT_GERMAN_VOICE;
   }
 
   /** Whether Vicar's own voice speaks this language right now (else the browser's voice steps in). */
   canSpeak(lang = this.language) {
     if (lang === 'en') return true;
-    if (lang === 'de') return piperAvailable() && isVoiceInstalled(this.germanVoice);
+    if (lang === 'de') return supertonicAvailable() && isSupertonicInstalled();
     return false;
   }
 
@@ -84,14 +85,16 @@ export class TtsService extends EventEmitter {
     const german = this.language === 'de';
     return {
       engine: this.config.engine,
-      ready: german ? this.piper?.id === this.germanVoice : Boolean(this.tts),
-      loading: Boolean(german ? this.piperLoading : this.loading),
-      error: german ? this.piperError : this.error,
+      ready: Boolean(german ? this.german?.alive : this.tts),
+      loading: Boolean(german ? this.germanLoading : this.loading),
+      error: german ? this.germanError : this.error,
       voices: KOKORO_VOICES,
       german: {
-        available: piperAvailable(),
+        available: supertonicAvailable(),
+        installed: isSupertonicInstalled(),
+        size: SUPERTONIC_SIZE,
         voice: this.germanVoice,
-        voices: Object.entries(PIPER_VOICES).map(([id, v]) => ({ id, label: v.label, size: v.size, installed: isVoiceInstalled(id) })),
+        voices: Object.entries(GERMAN_VOICES).map(([id, v]) => ({ id, female: v.female, n: v.n })),
         install: this.install,
       },
     };
@@ -99,39 +102,36 @@ export class TtsService extends EventEmitter {
 
   /** Load the voice for the current language. */
   load() {
-    return this.language === 'de' ? this.loadPiper() : this.loadKokoro();
+    return this.language === 'de' ? this.loadGerman() : this.loadKokoro();
   }
 
-  async loadPiper() {
-    const id = this.germanVoice;
+  async loadGerman() {
     this.armIdle();
-    if (this.piper?.id === id) return this.piper;
-    if (this.piperLoading) return this.piperLoading;
+    if (this.german?.alive) return this.german;
+    if (this.germanLoading) return this.germanLoading;
     const generation = this.generation;
-    this.piperLoading = (async () => {
+    this.germanLoading = (async () => {
       try {
-        if (!piperAvailable()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
+        if (!supertonicAvailable()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
         const started = Date.now();
-        const voice = await PiperVoice.load(id);
+        const engine = await SupertonicEngine.load();
         if (generation !== this.generation) {
-          await voice.dispose();
+          engine.dispose();
           throw new Error('The voice model was unloaded while loading');
         }
-        const old = this.piper;
-        this.piper = voice;
-        this.piperError = null;
-        old?.dispose();
-        log.info(`Piper voice ${id} ready in ${Date.now() - started} ms`);
-        return voice;
+        this.german = engine;
+        this.germanError = null;
+        log.info(`German voice ready in ${Date.now() - started} ms`);
+        return engine;
       } catch (err) {
-        this.piperError = err.message;
+        this.germanError = err.message;
         log.warn(`German voice unavailable: ${err.message}`);
         throw err;
       } finally {
-        this.piperLoading = null;
+        this.germanLoading = null;
       }
     })();
-    return this.piperLoading;
+    return this.germanLoading;
   }
 
   async loadKokoro() {
@@ -183,8 +183,8 @@ export class TtsService extends EventEmitter {
     const job = this.chain.then(async () => {
       if (stale?.()) return null;
       if (this.language === 'de') {
-        const voice = await this.loadPiper();
-        return voice.synth(text, { speed: this.config.speed });
+        const engine = await this.loadGerman();
+        return engine.synth(spellOutGerman(text), { voice: this.germanVoice, speed: this.config.speed });
       }
       const tts = await this.loadKokoro();
       const { voice, speed } = this.config;
@@ -209,7 +209,7 @@ export class TtsService extends EventEmitter {
     this.idleTimer = setTimeout(() => {
       // Wait for queued sentences before letting go of the model.
       this.chain.then(() => {
-        if (this.tts || this.loading || this.piper) log.info(`unloading the voice after ${minutes} minutes without speech`);
+        if (this.tts || this.loading || this.german) log.info(`unloading the voice after ${minutes} minutes without speech`);
         this.unload();
       });
     }, minutes * 60_000);
@@ -224,45 +224,40 @@ export class TtsService extends EventEmitter {
     this.tts = null;
     this.loadedDtype = null;
     model?.dispose?.().catch?.(() => {});
-    this.piper?.dispose();
-    this.piper = null;
+    this.german?.dispose();
+    this.german = null;
   }
 
-  // --- German voices (downloaded on request) ------------------------------------------
+  // --- German voice (downloaded on request) ------------------------------------------
 
   /**
-   * With German as the language and Vicar's own voice on, the chosen German
-   * voice (Thorsten by default) is fetched by itself, once, so switching the
-   * language is all it takes.
+   * With German as the language and Vicar's own voice on, the German voice is
+   * fetched by itself, once, so switching the language is all it takes.
    */
   ensureGermanVoice() {
     if (this.language !== 'de' || this.config.engine !== 'server' || this.installing) return;
-    if (!piperAvailable() || isVoiceInstalled(this.germanVoice)) return;
-    log.info(`German is on: fetching the voice ${this.germanVoice}`);
-    this.installGermanVoice(this.germanVoice).catch(() => {});
+    if (!supertonicAvailable() || isSupertonicInstalled()) return;
+    log.info('German is on: fetching the German voice');
+    this.installGermanVoice().catch(() => {});
   }
 
-  installGermanVoice(id) {
-    if (!Object.hasOwn(PIPER_VOICES, id)) throw new Error(`Unknown voice "${id}"`);
-    if (this.installing) {
-      if (this.install?.voice === id) return this.installing;
-      throw new Error(tr('Another voice is downloading right now.'));
-    }
-    this.install = { voice: id, done: 0, total: PIPER_VOICES[id].size };
+  installGermanVoice() {
+    if (this.installing) return this.installing;
+    this.install = { done: 0, total: SUPERTONIC_SIZE };
     this.emit('status');
-    this.installing = installVoice(id, {
+    this.installing = installSupertonic({
       onProgress: (p) => {
-        this.install = { voice: id, ...p };
+        this.install = p;
         this.emit('progress', this.install);
       },
     })
       .then(() => {
-        log.info(`installed the German voice ${id}`);
-        this.piperError = null;
+        log.info('installed the German voice');
+        this.germanError = null;
       })
       .catch((err) => {
-        log.warn(`voice download ${id} failed: ${err.message}`);
-        this.piperError = tr('Download failed: {error}', { error: err.message });
+        log.warn(`voice download failed: ${err.message}`);
+        this.germanError = tr('Download failed: {error}', { error: err.message });
         throw err;
       })
       .finally(() => {
@@ -273,12 +268,11 @@ export class TtsService extends EventEmitter {
     return this.installing;
   }
 
-  removeGermanVoice(id) {
-    if (this.piper?.id === id) {
-      this.piper.dispose();
-      this.piper = null;
-    }
-    removeVoice(id);
+  removeGermanVoice() {
+    if (this.installing) throw new Error(tr('The voice is downloading right now.'));
+    this.german?.dispose();
+    this.german = null;
+    removeSupertonic();
     this.emit('status');
   }
 }

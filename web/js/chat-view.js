@@ -17,6 +17,8 @@ export function blockEl(b) {
       return h('div.cv-text', markdown(b.text));
     case 'tool':
       return toolEl(b);
+    case 'ask':
+      return askEl(b);
     case 'status':
       return h(
         'div.cv-status' + (b.live ? '.live' : ''),
@@ -29,6 +31,23 @@ export function blockEl(b) {
     default:
       return h('pre.cv-raw', b.text);
   }
+}
+
+const ASK_TITLE = { answered: 'Questions answered', declined: 'Questions declined', open: 'Questions left open', more: 'More questions asked for' };
+
+/** Claude's questions with the answers given. */
+function askEl(b) {
+  return h(
+    `div.cv-ask.${b.state}`,
+    h('div.cv-ask-head', icon({ answered: 'check', declined: 'close', open: 'clock' }[b.state] ?? 'plus'), tr(ASK_TITLE[b.state])),
+    b.items.length
+      ? h(
+          'dl.cv-ask-list',
+          b.items.map((x) => h('div', h('dt', x.q), x.a ? h('dd', x.a) : null)),
+        )
+      : null,
+    b.note ? h('p.cv-ask-note', b.state === 'open' ? tr('Nobody answered in time, so Claude went on without an answer.') : b.note) : null,
+  );
 }
 
 function toolEl(b) {

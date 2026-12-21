@@ -141,7 +141,7 @@ function letters(text) {
 }
 
 function blockText(b) {
-  return [b.text, b.name, b.arg, b.out].filter(Boolean).join(' ');
+  return [b.text, b.name, b.arg, b.out, ...(b.items ?? []).flatMap((x) => [x.q, x.a])].filter(Boolean).join(' ');
 }
 
 function splitLines(text) {
@@ -463,6 +463,7 @@ function finish(cur, markdown) {
   // An agent block: a tool call, a status line or text.
   const body = dedent(cur.lines);
   const codex = cur.mark === '•' || cur.mark === '◦';
+  if (cur.head !== null && cur.out && ASKED.test(cur.head)) return [askBlock(cur.head, cur.out)];
   if (cur.oc === 'shell') return [toolBlock('$', cur.arg, cur.out)];
   if (cur.head !== null) {
     const head = cur.head;
@@ -503,6 +504,30 @@ function toolBlock(name, arg, out, { summary = false, kind, running, error } = {
   error ??= /^(Error|error:)/.test(lines[0] ?? '');
   running ??= /^Running\b/.test(name) || /…$/.test(name) || /^Running…|^Waiting…/.test(lines[0] ?? '');
   return block({ kind: 'tool', name, arg: String(arg ?? '').trim(), tool: kind ?? toolKind(name || 'tool'), out: lines.join('\n'), error, running, summary });
+}
+
+// Claude Code's own questions, once they are over.
+const ASKED = /^(?:Answered Claude's questions|Declined to answer Claude's questions|Claude asked|Asked Claude for more questions)\b[^:]*:$/;
+
+/** "· Which colour? → Red" per question; unanswered ones end with their options in brackets. */
+function askBlock(head, out) {
+  const rows = [];
+  let note = '';
+  for (const raw of out) {
+    const l = raw.trim();
+    if (!l || /^… \+\d+ lines?/.test(l)) continue;
+    if (/^·\s/.test(l)) rows.push(l.replace(/^·\s+/, ''));
+    else if (/^[●⏺]\s/.test(l)) note = l.replace(/^[●⏺]\s+/, '');
+    else if (note) note += ` ${l}`;
+    else if (rows.length) rows[rows.length - 1] += ` ${l}`;
+  }
+  const state = /^Declined/.test(head) ? 'declined' : /^Claude asked/.test(head) ? 'open' : /^Asked/.test(head) ? 'more' : 'answered';
+  const items = rows.map((r) => {
+    const at = r.indexOf(' → ');
+    if (at > 0) return { q: r.slice(0, at), a: r.slice(at + 3).trim() };
+    return { q: state === 'answered' ? r : r.replace(/\s+\([^()]*(?:\([^()]*\)[^()]*)*\)$/, ''), a: '' };
+  });
+  return block({ kind: 'ask', state, items, note });
 }
 
 /** Message text; Claude's folded tool summaries inside it become tool rows of their own. */

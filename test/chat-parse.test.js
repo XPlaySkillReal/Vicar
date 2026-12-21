@@ -411,3 +411,21 @@ test('prose without marks is text, output and tables are not', async () => {
   assert.equal(isProse(['name      size', 'app.js    12']), false);
   assert.equal(isProse(['const a = 1;']), false);
 });
+
+test("Claude's own questions become a block with the answers", () => {
+  const screen = (...l) => parseLines(l, { agent: 'claude' });
+  const [a] = screen("● Answered Claude's questions:", '  ⎿ \u00a0· Welche Farbe? → Rot', '     · Welche Extras willst du für den neuen Knopf auf der Startseite haben? → Schatten,', '       Rahmen');
+  assert.equal(a.kind, 'ask');
+  assert.equal(a.state, 'answered');
+  assert.deepEqual(a.items, [
+    { q: 'Welche Farbe?', a: 'Rot' },
+    { q: 'Welche Extras willst du für den neuen Knopf auf der Startseite haben?', a: 'Schatten, Rahmen' },
+  ]);
+  const [d] = screen("● Declined to answer Claude's questions:", '  ⎿ \u00a0· Welches Layout (neu)? (Liste / Raster (eng) / Spalten)');
+  assert.equal(d.state, 'declined');
+  assert.deepEqual(d.items, [{ q: 'Welches Layout (neu)?', a: '' }]);
+  const [o] = screen('● Claude asked:', '  ⎿ \u00a0· Welche Farbe? (Rot / Blau)', '     ● No response after 1m · continued without an answer');
+  assert.equal(o.state, 'open');
+  assert.deepEqual(o.items, [{ q: 'Welche Farbe?', a: '' }]);
+  assert.match(o.note, /^No response after 1m/);
+});

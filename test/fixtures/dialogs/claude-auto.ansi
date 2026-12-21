@@ -1,0 +1,40 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.354[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with medium effort · Claude Pro[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/demo[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mTest only, no other work: call AskUserQuestion exactly ONCE with one single-select question, header Farbe, 'Welche [39m
+  [38;5;231mFarbe soll das Logo haben?', options Rot (mark as Recommended), Blau with short descriptions.[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[49m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mAsk [0m[38;5;248m· [39mFarbe
+
+  Welche Farbe soll das Logo haben?
+  [38;5;153m❯ [38;5;248m1. [38;5;153mRot (Recommended)[39m
+       [38;5;248mKräftige, auffällige Farbe mit hoher Aufmerksamkeit.[39m
+[38;5;248m    2. [39mBlau
+       [38;5;248mRuhige, seriöse Farbe mit klarer Wirkung.[39m
+    [38;5;248m3. Type something else[39m
+
+  [38;5;248m↑/↓ to navigate · enter to select · esc to cancel[39m
+                                                                               [38;5;248mauto-continue in 20s · any key to stay[39m

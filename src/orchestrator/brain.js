@@ -63,7 +63,7 @@ export class HerdrBrain {
   label() {
     if (!this.state) return null;
     const m = this.fleet.get(this.state.machineId);
-    return `${harnessLabel(this.state.kind)} on ${m?.label ?? this.state.machineId}`;
+    return tr('{who} on {machine}', { who: harnessLabel(this.state.kind), machine: m?.label ?? this.state.machineId });
   }
 
   isOwnPane(machineId, paneId) {

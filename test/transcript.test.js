@@ -205,3 +205,18 @@ test('over SSH the transcript is found and read with one sh command', async (t) 
   assert.equal(await gone.refresh(), false);
   assert.equal(gone.available, false); // tried again only after a while
 });
+
+test("Claude's own questions: nothing while open, then the answers", () => {
+  const questions = [{ question: 'Welche Farbe?', options: [{ label: 'Rot' }, { label: 'Blau' }] }];
+  const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: { questions } }] } };
+  const result = (content, toolUseResult, is_error) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content, is_error }] }, toolUseResult });
+  const run = (r) => {
+    const tools = new Map();
+    assert.deepEqual(entryBlocks(use, tools), []);
+    return entryBlocks(r, tools).flatMap((b) => b.lines);
+  };
+  assert.deepEqual(run(result('Your questions have been answered: …', { questions, answers: { 'Welche Farbe?': 'Rot' } })), ["● Answered Claude's questions:", '  ⎿  · Welche Farbe? → Rot']);
+  assert.deepEqual(run(result("The user doesn't want to proceed with this tool use.", 'User rejected tool use', true)), ["● Declined to answer Claude's questions:", '  ⎿  · Welche Farbe? (Rot / Blau)']);
+  assert.match(run(result('No response after 60s', { questions, answers: {}, afkTimeoutMs: 60000 })).join('\n'), /Claude asked:[^]*No response after 60s/);
+  assert.deepEqual(run(result('InputValidationError: …', 'Error', true)), [], 'Claude asks again by itself');
+});

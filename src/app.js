@@ -31,7 +31,6 @@ import { claudeEngine } from './souffleur/engine.js';
 import { souffleurRoutes } from './souffleur/routes.js';
 import { KrokoService, KROKO_MODELS, KROKO_VARIANTS } from './voice/kroko.js';
 import { TtsService } from './voice/tts.js';
-import { PIPER_VOICES } from './voice/piper.js';
 import { VoicePipeline } from './voice/pipeline.js';
 import { Hub } from './hub.js';
 import { Devices } from './devices.js';
@@ -613,7 +612,7 @@ export async function createApp() {
     }
     // Free what is no longer used (another precision, engine or language) and
     // load what now is.
-    if (clean.voice?.tts?.dtype || clean.voice?.tts?.voiceDe || clean.voice?.tts?.engine || spoken !== undefined || clean.language) tts.unload();
+    if (clean.voice?.tts?.dtype || clean.voice?.tts?.engine || spoken !== undefined || clean.language) tts.unload();
     if (clean.voice?.tts || clean.language) voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });
@@ -893,14 +892,17 @@ export async function createApp() {
     kroko.remove(key);
     return { ok: true, voice: voiceStatus() };
   });
-  r.on('POST', '/api/voice/tts/voices/:id', (ctx) => {
-    if (!Object.hasOwn(PIPER_VOICES, ctx.params.id)) throw httpError(400, 'Unknown voice.');
-    tts.installGermanVoice(ctx.params.id).catch(() => {}); // progress and errors go out over the socket
+  // The German voice: one model with all its voices.
+  r.on('POST', '/api/voice/tts/german', () => {
+    tts.installGermanVoice().catch(() => {}); // progress and errors go out over the socket
     return { ok: true, voice: voiceStatus() };
   });
-  r.on('DELETE', '/api/voice/tts/voices/:id', (ctx) => {
-    if (!Object.hasOwn(PIPER_VOICES, ctx.params.id)) throw httpError(400, 'Unknown voice.');
-    tts.removeGermanVoice(ctx.params.id);
+  r.on('DELETE', '/api/voice/tts/german', () => {
+    try {
+      tts.removeGermanVoice();
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
     return { ok: true, voice: voiceStatus() };
   });
   r.on('POST', '/api/voice/test', () => {

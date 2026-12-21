@@ -132,7 +132,7 @@ class SettingsModal {
         h(`span.dot.${status}`),
         h(
           'div',
-          { style: { minWidth: 0 } },
+          { style: { minWidth: 0, overflowWrap: 'anywhere' } },
           h('div', h('strong', def.label), ' ', h('span.faint', desc)),
           m?.version ? h('div.faint', { style: { fontSize: '12px' } }, `herdr ${m.version}`) : null,
           m?.error ? h('div.err', m.error) : null,
@@ -782,7 +782,7 @@ class SettingsModal {
         'div.section',
         { style: { marginTop: '24px' } },
         h('h2', tr('Speaking '), ttsState),
-        h('p', german ? tr('A Piper voice speaks German {host}. Thorsten and Kerstin are free voices (CC0), downloaded once.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
+        h('p', german ? tr('Supertonic speaks German {host}: a small voice model with ten voices, downloaded once.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
       ),
       h(
         'div.grid2',
@@ -796,7 +796,7 @@ class SettingsModal {
             h('option', { value: 'en', selected: v.tts.language === 'en' }, 'English'),
             h('option', { value: 'de', selected: v.tts.language === 'de' }, 'Deutsch'),
           ),
-          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Piper (Thorsten or Kerstin) for German.')),
+          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Supertonic for German.')),
         ),
         h(
           'div.field',
@@ -804,7 +804,7 @@ class SettingsModal {
           h(
             'select.input',
             { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
-            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('Piper (natural, {host})', { host }) : tr('Kokoro (natural, {host})', { host })),
+            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('Supertonic (natural, {host})', { host }) : tr('Kokoro (natural, {host})', { host })),
             h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, tr("Browser's built-in voice")),
             h('option', { value: 'off', selected: v.tts.engine === 'off' }, tr('Off (text only)')),
           ),
@@ -816,7 +816,13 @@ class SettingsModal {
               h(
                 'select.input',
                 { onchange: (ev) => save({ tts: { voiceDe: ev.target.value } }) },
-                (g.voices ?? []).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, x.installed ? tr(x.label) : `${tr(x.label)} (${tr('{mb} MB download', { mb: Math.round(x.size / 1e6) })})`)),
+[true, false].map((female) =>
+                  h(
+                    'optgroup',
+                    { label: female ? tr('Female voices') : tr('Male voices') },
+                    (g.voices ?? []).filter((x) => x.female === female).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, female ? tr('Female {n}', { n: x.n }) : tr('Male {n}', { n: x.n }))),
+                  ),
+                ),
               ),
             )
           : h('div.field', h('label', tr('Voice')), h('select.input', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, (st.tts.voices ?? []).map((x) => h('option', { value: x.id, selected: v.tts.voice === x.id }, x.label)))),
@@ -855,7 +861,7 @@ class SettingsModal {
       ),
       st.tts.error ? h('div.callout.bad', st.tts.error) : null,
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), tr('Play a sample')),
-      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Piper voices Thorsten and Kerstin: CC0. Kroko community models: CC BY-SA 4.0, by Banafo.')),
+      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo.')),
     ];
   }
 
@@ -961,77 +967,41 @@ class SettingsModal {
   /** German voices: download the chosen one, show progress, delete others. */
   germanVoicePanel(g) {
     if (g.available === false) return h('div.callout.bad', tr('The German voice needs the optional packages; run "npm install" again.'));
-    const chosen = g.voices.find((x) => x.id === g.voice);
-    const panel = h('div.model-panel');
-    if (g.install) {
-      panel.append(this.ttsProgressBar(g.install, g.voices));
-    } else if (chosen && !chosen.installed) {
-      panel.append(
-        h(
-          'div.callout.warn',
-          h('div', tr("The voice {voice} is not on this machine yet ({mb} MB, downloaded once from Hugging Face). Until then, the browser's voice speaks.", { voice: tr(chosen.label), mb: Math.round(chosen.size / 1e6) })),
-          h(
-            'button.btn.primary',
-            {
-              type: 'button',
-              style: { marginTop: '10px' },
-              onclick: async (ev) => {
-                ev.currentTarget.disabled = true;
-                try {
-                  const res = await post(`/api/voice/tts/voices/${chosen.id}`);
-                  set('voice', res.voice);
-                } catch (err) {
-                  toastError(err);
-                }
-              },
-            },
-            icon('download'),
-            tr('Download the voice'),
-          ),
-        ),
+    const change = (call) => async (ev) => {
+      ev.currentTarget.disabled = true;
+      try {
+        set('voice', (await call()).voice);
+      } catch (err) {
+        toastError(err);
+        this.renderSoon();
+      }
+    };
+    const mb = Math.round((g.size ?? 0) / 1e6);
+    if (g.install) return h('div.model-panel', this.ttsProgressBar(g.install));
+    if (g.installed) {
+      return h(
+        'div.model-panel.row',
+        h('span.hint', tr('The German voices are on this machine ({mb} MB).', { mb })),
+        h('button.btn.small.ghost', { type: 'button', onclick: change(() => del('/api/voice/tts/german')) }, icon('trash'), tr('Delete')),
       );
     }
-    const others = g.voices.filter((x) => x.installed && x.id !== g.voice);
-    if (others.length) {
-      panel.append(
-        h(
-          'div.row',
-          { style: { gap: '8px', marginTop: '8px', flexWrap: 'wrap' } },
-          h('span.hint', tr('Also on this machine:')),
-          others.map((x) =>
-            h(
-              'button.btn.small',
-              {
-                type: 'button',
-                title: tr('Delete the voice {voice}', { voice: tr(x.label) }),
-                onclick: async () => {
-                  try {
-                    const res = await del(`/api/voice/tts/voices/${x.id}`);
-                    set('voice', res.voice);
-                  } catch (err) {
-                    toastError(err);
-                  }
-                },
-              },
-              tr(x.label),
-              ' ',
-              icon('trash'),
-            ),
-          ),
-        ),
-      );
-    }
-    return panel.childNodes.length ? panel : null;
+    return h(
+      'div.model-panel',
+      h(
+        'div.callout.warn',
+        h('div', tr("The German voices are not on this machine yet ({mb} MB, downloaded once from Hugging Face). Until then, the browser's voice speaks.", { mb })),
+        h('button.btn.primary', { type: 'button', style: { marginTop: '10px' }, onclick: change(() => post('/api/voice/tts/german')) }, icon('download'), tr('Download the voices')),
+      ),
+    );
   }
 
-  ttsProgressBar(p, voices) {
+  ttsProgressBar(p) {
     const bar = h('div.progress', h('span'));
     const label = h('div.progress-label');
     const wrap = h('div.install-progress', label, bar);
     wrap.update = (q) => {
       bar.firstChild.style.width = (q.total ? Math.min(100, Math.round((q.done / q.total) * 100)) : 0) + '%';
-      const name = voices.find((x) => x.id === q.voice)?.label ?? q.voice;
-      label.textContent = tr('Downloading the voice {voice}… {done} of {total} MB', { voice: tr(name), done: Math.round(q.done / 1e6), total: Math.round(q.total / 1e6) });
+      label.textContent = tr('Downloading the German voices… {done} of {total} MB', { done: Math.round(q.done / 1e6), total: Math.round(q.total / 1e6) });
     };
     wrap.update(p);
     this.ttsInstallEl = wrap;

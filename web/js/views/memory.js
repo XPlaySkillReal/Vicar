@@ -15,12 +15,15 @@ export class MemoryView {
     this.body = h('div.page-inner');
     this.mode = h('div.segmented');
     const topbar = h(
-      'header.topbar',
+      'header.topbar.mem-top',
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       h('div.grow', h('h1', tr('Memory')), h('div.sub', tr('What Vicar knows about you, your projects and how you like things done.'))),
-      h('span.faint', { style: { fontSize: '13px' } }, tr('Self-improvement')),
-      this.mode,
-      h('button.btn.small', { onclick: () => this.reflect() }, icon('refresh'), tr('Reflect now')),
+      h(
+        'div.mem-tools',
+        h('span.faint', { style: { fontSize: '13px' } }, tr('Self-improvement')),
+        this.mode,
+        h('button.btn.small', { onclick: () => this.reflect() }, icon('refresh'), tr('Reflect now')),
+      ),
     );
     this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.page', this.body));
     this.unsubs = [on('memory', debounce(() => this.load(), 100)), on('settings', () => this.renderMode())];
@@ -130,7 +133,7 @@ export class MemoryView {
     const kind = h('select.input', { style: { width: '150px' } }, h('option', { value: 'preference' }, tr('Preference')), h('option', { value: 'rule' }, tr('Rule')), h('option', { value: 'note' }, tr('Note')));
     const text = h('input.input', { placeholder: tr('e.g. Use pnpm, not npm, in all my JavaScript projects.'), maxLength: 300 });
     return h(
-      'form.row',
+      'form.row.mem-add',
       {
         style: { marginTop: '12px' },
         onsubmit: async (ev) => {

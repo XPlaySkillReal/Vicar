@@ -475,3 +475,95 @@ test('a dialog herdr calls "done" is shown as blocked until it is gone', async (
   assert.equal(m.snapshot.agents[0].agent_status, 'done');
   assert.deepEqual(seen, ['working>blocked', 'blocked>working', 'working>done', 'done>working', 'working>blocked', 'blocked>done']);
 });
+
+test('Claude Code: text already typed, the countdown, and a single question with boxes', () => {
+  const typed = parseQuestion(read('claude-typed'), read('claude-typed', 'ansi'));
+  assert.deepEqual(labels(typed), ['Blau (Recommended)', 'Rot', 'Grün', 'Type something else']);
+  assert.equal(typed.options[3].typed, 'Lila bitte');
+  assert.equal(typed.options[3].free, 'type');
+
+  const auto = parseQuestion(read('claude-auto'), read('claude-auto', 'ansi'));
+  assert.equal(auto.auto, 20);
+  assert.doesNotMatch(auto.hint, /auto-continue/);
+  assert.equal(auto.selected, 0);
+
+  const ticks = parseQuestion(read('claude-ticks-only'), read('claude-ticks-only', 'ansi'));
+  assert.deepEqual(labels(ticks), ['Schatten', 'Rahmen', 'Animation', 'Type something else', 'Submit']);
+  assert.deepEqual(ticks.multi, { toggle: 'space', submit: { option: 4 } });
+  assert.equal(ticks.heading, 'Extras');
+  assert.match(describeQuestion(ticks), /--text/);
+  // The review's "Cancel" and other dialogs keep their last option.
+  assert.equal(parseQuestion(read('claude-review'), read('claude-review', 'ansi')).options[1].free, undefined);
+  assert.equal(parseQuestion(read('claude-permission')).options.at(-1).typed, undefined);
+});
+
+// Claude Code's own question: a field that ticks itself among the boxes.
+function fakeOwnQuestion({ multi, typed = '' }) {
+  const names = ['Schatten', 'Rahmen'];
+  const ui = { at: 0, ticked: new Set(), typed, status: 'blocked', sent: null };
+  const last = multi ? 3 : 2;
+  const row = (k, box, label) => `  ${k === ui.at ? '❯' : ' '} ${k + 1}. ${multi ? `[${box ? '✔' : ' '}] ` : ''}${label}`;
+  const screen = () =>
+    ['─'.repeat(80), '  Ask · Extras', '', '  Welche Extras?', ...names.map((n, k) => row(k, ui.ticked.has(k), n)), row(2, ui.typed, ui.typed || 'Type something else'), ...(multi ? [`  ${ui.at === 3 ? '❯' : ' '}    Submit`] : []), '', '  ↑/↓ to navigate · space to toggle · esc to cancel'].join('\n');
+  const machine = {
+    id: 'local',
+    label: 'dev',
+    status: 'online',
+    call: async (method, params) => {
+      if (method === 'pane.read') return { read: { text: ui.status === 'blocked' ? screen() : '> ' } };
+      if (method === 'agent.get') return { agent: { agent_status: ui.status } };
+      if (method === 'pane.send_input') ui.typed += params.text;
+      if (method === 'agent.send_keys') {
+        for (const k of params.keys) {
+          if (k === 'down') ui.at = Math.min(last, ui.at + 1);
+          else if (k === 'up') ui.at = Math.max(0, ui.at - 1);
+          else if (k === 'ctrl+u') ui.typed = '';
+          else if (k === 'space') ui.ticked.has(ui.at) ? ui.ticked.delete(ui.at) : ui.ticked.add(ui.at);
+          else if (k === 'enter' && ui.at === last) {
+            ui.sent = [...[...ui.ticked].map((n) => names[n]), ui.typed].filter(Boolean);
+            ui.status = 'working';
+          }
+        }
+      }
+      return {};
+    },
+  };
+  return { machine, ui };
+}
+
+test('own words next to ticks, and text left in the field is replaced', async () => {
+  const ask = async (opts, index, answer) => {
+    const { machine, ui } = fakeOwnQuestion(opts);
+    const questions = new Questions({ fleet: fakeFleet(machine) });
+    await questions.capture({ machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+    const res = await questions.answer('local/w1:p1', index, answer);
+    return { res, ui };
+  };
+  const both = await ask({ multi: true }, undefined, { pick: [1], text: 'Glanz' });
+  assert.deepEqual(both.ui.sent, ['Rahmen', 'Glanz']);
+  assert.equal(both.res.answered, 'Rahmen, Glanz');
+  assert.deepEqual((await ask({ multi: true }, undefined, { pick: [], text: 'Glanz' })).ui.sent, ['Glanz'], 'words alone');
+  assert.deepEqual((await ask({ multi: true, typed: 'Alt' }, undefined, { pick: [0] })).ui.sent, ['Schatten'], 'left-over text is not sent along');
+  assert.deepEqual((await ask({ multi: false, typed: 'Alt' }, 2, { text: 'Neu' })).ui.sent, ['Neu']);
+  await assert.rejects(ask({ multi: true }, undefined, { pick: [] }), /at least one/);
+});
+
+test('the next question stays open while herdr briefly says "done"', async () => {
+  let screen = 'claude-multi-1';
+  const machine = {
+    id: 'local',
+    label: 'dev',
+    status: 'online',
+    call: async (method, params) => {
+      if (method === 'pane.read') return { read: { text: read(screen, params.format === 'ansi' ? 'ansi' : 'txt') } };
+      if (method === 'agent.get') return { agent: { agent_status: 'done' } };
+      if (method === 'agent.send_keys' && params.keys[0] === 'enter') screen = 'claude-multi-2';
+      return {};
+    },
+  };
+  const questions = new Questions({ fleet: fakeFleet(machine) });
+  await questions.capture({ machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+  const res = await questions.answer('local/w1:p1', 0);
+  assert.equal(res.status, 'blocked');
+  assert.equal(questions.get('local/w1:p1').title, 'Welche Extras möchtest du?');
+});

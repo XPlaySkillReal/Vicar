@@ -51,7 +51,6 @@
     "ws": "^8.23.2"
   },
   "optionalDependencies": {
-    "@diffusionstudio/piper-wasm": "^1.0.0",
     "kokoro-js": "^1.2.1",
     "onnxruntime-node": "1.21.0",
     "sherpa-onnx-node": "^2.0.4"

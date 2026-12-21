@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Test only, no other work: call AskUserQuestion exactly ONCE with one single-select question, header Farbe, 'Welche
+  Farbe soll das Logo haben?', options Rot (mark as Recommended), Blau with short descriptions.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Farbe
+
+  Welche Farbe soll das Logo haben?
+  ❯ 1. Rot (Recommended)
+       Kräftige, auffällige Farbe mit hoher Aufmerksamkeit.
+    2. Blau
+       Ruhige, seriöse Farbe mit klarer Wirkung.
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+                                                                               auto-continue in 20s · any key to stay

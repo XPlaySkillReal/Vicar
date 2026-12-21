@@ -69,11 +69,11 @@ export const DEFAULT_SETTINGS = {
       krokoUrl: '', // empty = managed local sidecar
     },
     tts: {
-      // server = Vicar's own voice where Vicar runs (English: Kokoro, German: Piper);
+      // server = Vicar's own voice where Vicar runs (English: Kokoro, German: Supertonic);
       // browser = the browser's built-in voice; off = text only
       engine: 'server',
       voice: 'af_heart', // English (Kokoro)
-      voiceDe: 'thorsten-medium', // German (Piper), downloaded on request
+      voiceDe: 'M1', // German (Supertonic: F1-F5, M1-M5), downloaded on request
       // The language Vicar speaks (and the orchestrator answers) in:
       // '' = the app's language, or 'en' / 'de' on its own.
       language: '',

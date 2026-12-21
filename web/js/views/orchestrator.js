@@ -58,7 +58,7 @@ export class OrchestratorView {
         'button.btn.small.ghost.hidden',
         { title: tr('The orchestrator agent’s own terminal'), onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
         icon('terminal'),
-        tr('Terminal'),
+        h('span.hide-narrow', tr('Terminal')),
       )),
       h(
         'button.btn.small.ghost',
@@ -260,7 +260,7 @@ export class OrchestratorView {
     this.soufBtn.className = `btn small ghost souf-chip${s.on ? ' on' : ''}${s.warn ? ' warn' : ''}`;
     this.soufBtn.title = `${s.text}. ${s.title}`;
     this.soufBtn.setAttribute('aria-pressed', String(s.on));
-    clear(this.soufBtn, icon('quill'), s.on ? tr('Souffleur on') : tr('Souffleur off'));
+    clear(this.soufBtn, icon('quill'), h('span.hide-narrow', s.on ? tr('Souffleur on') : tr('Souffleur off')));
   }
 
   renderState() {

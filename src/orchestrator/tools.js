@@ -333,7 +333,7 @@ const IMPL = {
       const id = questionId(session, { fleet, questions });
       const numbers = String(pick).split(/[\s,]+/).filter(Boolean).map(Number);
       if (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
-      const { answered, status } = await questions.answer(id, undefined, { pick: numbers.map((n) => n - 1) });
+      const { answered, status } = await questions.answer(id, undefined, { pick: numbers.map((n) => n - 1), text: text ?? undefined });
       const next = questions.get(id);
       if (status === 'blocked' && next) return `Ticked "${answered}" and sent it. It asks something else now:\n${describeQuestion(next)}`;
       return `Ticked "${answered}" in ${id} and sent it. Its status is now ${status}.`;
@@ -456,6 +456,7 @@ function describeRisk(name, input, ctx) {
           .split(/[\s,]+/)
           .filter(Boolean)
           .map((n) => q?.options?.[Number(n) - 1]?.label ?? n)
+          .concat(input.text ?? [])
           .join(', ');
         return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : '' };
       }

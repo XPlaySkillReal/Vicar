@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Test only, no other work: call AskUserQuestion ONCE with two questions. Q1 header "Farbe", "Welche Farbe soll der Knopf
+  haben?", single select, options Rot, Blau, Grün, each with a one-sentence description, and mark Blau as (Recommended). Q2
+  header "Extras", "Welche Extras willst du?", multiSelect true, options Schatten, Rahmen, Animation, each with a description.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Farbe   Extras   Submit
+
+  Welche Farbe soll der Knopf haben?
+    1. Blau (Recommended)
+       Ruhig und vertrauenswürdig, gut lesbar auf hellem und dunklem Hintergrund.
+    2. Rot
+       Auffällig und dringlich, passt für Warnungen oder Löschaktionen.
+    3. Grün
+       Positiv und bestätigend, typisch für Speichern oder Abschließen.
+  ❯ 4. Lila bitte
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { SentenceStream, speakable } from '../src/voice/speech.js';
+import { SentenceStream, speakable, spellOutGerman } from '../src/voice/speech.js';
 import { VoicePipeline } from '../src/voice/pipeline.js';
 
 test('sentences are emitted as soon as they are complete', () => {
@@ -44,4 +44,9 @@ test('the spoken language: its own setting, else the reply language, else the ap
   assert.equal(spokenLanguage(s('', 'English', 'de')), 'en');
   assert.equal(spokenLanguage(s('', 'French', 'de')), 'de');
   assert.equal(spokenLanguage(s(undefined, undefined, undefined)), 'en');
+});
+
+test('German: abbreviations, versions and file names are read out as words', () => {
+  assert.equal(spellOutGerman('Das betrifft z. B. app.js und ggf. Version 2.1.'), 'Das betrifft zum Beispiel app Punkt J S und gegebenenfalls Version 2 Punkt 1.');
+  assert.equal(spellOutGerman('1.000 Zeilen um 14:30 Uhr, 3,5 Stunden. fertig.'), '1.000 Zeilen um 14:30 Uhr, 3,5 Stunden. fertig.');
 });

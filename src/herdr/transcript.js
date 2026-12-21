@@ -204,6 +204,8 @@ async function sshTail(machine, { id, file, from }) {
 // Claude's own names in its view, where they differ from the tool's.
 const SHOWN_AS = { Edit: 'Update', MultiEdit: 'Update', Grep: 'Search', Glob: 'Search', WebFetch: 'Fetch', WebSearch: 'Web Search', Task: 'Agent', TodoWrite: 'Update Todos' };
 
+const ASK = 'AskUserQuestion';
+
 /** Letters and digits only: how a line is recognized on the screen, whatever the markdown. */
 export function lineKey(text) {
   return String(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 48);
@@ -300,6 +302,25 @@ function toolLine(name, input = {}, cwd) {
   return a ? `${shown}(${a})` : shown;
 }
 
+/**
+ * Claude's questions and the answers, the way Claude Code shows them:
+ *   ● Answered Claude's questions:
+ *     ⎿  · Which colour? → Red
+ */
+function askedBlock(part, result, asked) {
+  const questions = Array.isArray(result?.questions) ? result.questions : asked;
+  const declined = part.is_error && /doesn't want to proceed|rejected/i.test(partsText(part.content));
+  if (!Array.isArray(questions) || (part.is_error && !declined)) return null; // Claude asks again by itself
+  const answers = result?.answers ?? {};
+  const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const open = declined || !Object.keys(answers).length;
+  const items = questions.map((x) => `· ${one(x.question)}${open ? ` (${(x.options ?? []).map((o) => one(o.label)).join(' / ')})` : ` → ${one(answers[x.question])}`}`);
+  if (!declined && open) items.push(`● No response${result?.afkTimeoutMs ? ` after ${Math.round(result.afkTimeoutMs / 1000)}s` : ''} · continued without an answer`);
+  const head = declined ? "Declined to answer Claude's questions:" : open ? 'Claude asked:' : "Answered Claude's questions:";
+  // No key: the same line comes with every question, so it does not tell where the screen begins.
+  return { key: '', lines: [`● ${head}`, ...items.map((l, i) => (i ? '     ' : '  ⎿  ') + l)] };
+}
+
 function resultLines(part, tools) {
   const name = tools.get(part.tool_use_id);
   const text = partsText(part.content);
@@ -324,7 +345,13 @@ export function entryBlocks(entry, tools = new Map()) {
     const out = [];
     const text = content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
     if (text) out.push(...userText(text));
-    for (const p of content) if (p.type === 'tool_result') out.push(resultLines(p, tools));
+    for (const p of content) {
+      if (p.type !== 'tool_result') continue;
+      if (tools.get(p.tool_use_id) === ASK || entry.toolUseResult?.questions) {
+        const b = askedBlock(p, entry.toolUseResult, tools.get(`${p.tool_use_id} asked`));
+        if (b) out.push(b);
+      } else out.push(resultLines(p, tools));
+    }
     return out;
   }
   if (entry.type === 'assistant' && Array.isArray(content)) {
@@ -333,6 +360,11 @@ export function entryBlocks(entry, tools = new Map()) {
       if (p.type === 'text' && p.text?.trim()) out.push(block('● ', p.text));
       else if (p.type === 'tool_use') {
         tools.set(p.id, p.name);
+        if (p.name === ASK) {
+          // Shown once it is answered; until then the question card has it.
+          tools.set(`${p.id} asked`, p.input?.questions);
+          continue;
+        }
         out.push(block('● ', toolLine(p.name, p.input, entry.cwd)));
       }
     }

@@ -1,0 +1,50 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.354[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with medium effort · Claude Pro[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/demo[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mTest only, no other work: call AskUserQuestion ONCE with two questions. Q1 header "Farbe", "Welche Farbe soll der Knopf [39m
+  [38;5;231mhaben?", single select, options Rot, Blau, Grün, each with a one-sentence description, and mark Blau as (Recommended). Q2 [39m
+  [38;5;231mheader "Extras", "Welche Extras willst du?", multiSelect true, options Schatten, Rahmen, Animation, each with a description.[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[49m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mAsk [7m Farbe [0m  Extras   Submit
+
+  Welche Farbe soll der Knopf haben?
+   [38;5;153m [38;5;248m1. [39mBlau (Recommended)
+       [38;5;248mRuhig und vertrauenswürdig, gut lesbar auf hellem und dunklem Hintergrund.[39m
+[38;5;248m    2. [39mRot
+       [38;5;248mAuffällig und dringlich, passt für Warnungen oder Löschaktionen.[39m
+[38;5;248m    3. [39mGrün
+       [38;5;248mPositiv und bestätigend, typisch für Speichern oder Abschließen.[39m
+  [38;5;153m❯[39m [38;5;248m4. [39mLila bitte
+
+  [38;5;248m↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel[39m

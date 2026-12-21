@@ -40,6 +40,27 @@ export class SentenceStream {
   }
 }
 
+const GERMAN_SHORT = [
+  [/\bz\.\s?B\./g, 'zum Beispiel'],
+  [/\bd\.\s?h\./g, 'das heißt'],
+  [/\bu\.\s?a\./g, 'unter anderem'],
+  [/\bbzw\./g, 'beziehungsweise'],
+  [/\busw\./g, 'und so weiter'],
+  [/\bggf\./g, 'gegebenenfalls'],
+  [/\bevtl\./g, 'eventuell'],
+  [/\bca\./g, 'circa'],
+  [/\bNr\./g, 'Nummer'],
+];
+
+/** German abbreviations, versions and file names the way a person reads them out. */
+export function spellOutGerman(text) {
+  let t = text;
+  for (const [re, words] of GERMAN_SHORT) t = t.replace(re, words);
+  return t
+    .replace(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){1,3}(?!\.?\d)/g, (v) => (/^\d{1,3}(\.\d{3})+$/.test(v) ? v : v.replaceAll('.', ' Punkt '))) // 2.1, but not 1.000
+    .replace(/(?<=[\p{L}\d_-])\.([a-z]{1,4})\b/gu, (_m, ext) => ` Punkt ${ext.length <= 3 ? [...ext.toUpperCase()].join(' ') : ext}`);
+}
+
 /** Remove what a voice should not read: markdown, URLs, ids, long paths. */
 export function speakable(text) {
   return String(text ?? '')

@@ -179,7 +179,7 @@ export class SessionView {
         if (this.stuck) this.toBottom();
       },
     });
-    this.sendBtn = h('button.btn.primary', { onclick: () => this.send() }, icon('send'), tr('Send'));
+    this.sendBtn = h('button.btn.primary', { 'aria-label': tr('Send'), onclick: () => this.send() }, icon('send'), h('span.hide-narrow', tr('Send')));
     // While the agent works: hold the message until its turn is over.
     this.laterBtn = h(
       'button.btn',
@@ -232,6 +232,8 @@ export class SessionView {
     // Its own screen is right above: no need to repeat an unreadable one.
     this.card = q ? questionCard({ ...q, screen: '' }, { showLabel: false, keys: matchMedia('(pointer: fine)').matches }) : null;
     clear(this.askBox, this.card);
+    // The card stands in for the agent's own dialog in the chat.
+    this.chatLive.classList.toggle('carded', Boolean(q?.options.length));
   }
 
   /** 1–9 pick an option of the open question, unless you are typing somewhere. */
@@ -371,6 +373,9 @@ export class SessionView {
     this.history = history;
     this.screenAnsi = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
     this.prompts = msg.prompts ?? [];
+    // Claude Code can go on without an answer; its screen counts down.
+    const auto = /auto-continue in (\d+)\s*s\b/.exec(this.screenAnsi.replace(/\x1b\[[0-9;:]*m/g, '').slice(-600));
+    this.card?.countdown(auto ? Number(auto[1]) : null);
     this.redraw();
   }
 

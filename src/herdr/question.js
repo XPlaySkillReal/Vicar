@@ -61,7 +61,8 @@ function indent(line) {
  *   layout: 'vertical'|'horizontal', title: string, detail: string,
  *   heading?: string, step?: {at: number|null, of: number, tabs?: {label: string, done: boolean}[]},
  *   review?: boolean, blocks: {kind: 'text'|'code'|'diff'|'answers', text?: string, pairs?: [string, string][]}[],
- *   options: {label: string, description?: string, free?: 'type'|'enter', checked?: boolean, action?: boolean}[],
+ *   options: {label: string, description?: string, free?: 'type'|'enter', typed?: string, checked?: boolean, action?: boolean}[],
+ *   auto?: number,
  *   multi?: {toggle: string, submit: {option?: number, key?: string} | null},
  *   selected: number|null, keys: {next: string, prev: string}, hint: string,
  * }}
@@ -84,9 +85,34 @@ export function parseQuestion(text, ansi = '') {
     .map((l) => l.trim())
     .filter(Boolean)
     .join(' · ');
+  // Claude Code goes on without an answer after a while, if set up so
+  // (askUserQuestionTimeout): "auto-continue in 19s · any key to stay".
+  const auto = AUTO_CONTINUE.exec(q.hint);
+  if (auto) {
+    q.auto = Number(auto[1]);
+    q.hint = q.hint.replace(AUTO_CONTINUE, '');
+  }
   finishOptions(q);
-  Object.assign(q, aboveOptions(lines, start, ansiLines));
+  const { ask, ...above } = aboveOptions(lines, start, ansiLines);
+  if (ask && !above.review) ownWords(q);
+  Object.assign(q, above);
   return q;
+}
+
+const AUTO_CONTINUE = /(?: · )?auto-continue in (\d+)\s*s\b(?: · any key to stay)?/i;
+
+/**
+ * The last numbered option of Claude Code's own questions is a text field.
+ * Once something is typed there, the text stands in place of "Type something
+ * else", also while another option is highlighted.
+ */
+function ownWords(q) {
+  const own = q.options.filter((o) => o.number).at(-1);
+  if (!own || own.free) return;
+  own.typed = [own.label, own.description].filter(Boolean).join(' ');
+  own.label = 'Type something else';
+  own.free = 'type';
+  delete own.description;
 }
 
 // Options that take your own words, and how. Only labels known to behave so:
@@ -503,6 +529,7 @@ function aboveOptions(lines, optionsStart, ansiLines) {
   // "Question" over a question says nothing (Antigravity CLI).
   if (heading && !/^Question$/i.test(heading)) out.heading = heading;
   if (step) out.step = step;
+  if (tabs?.ask) out.ask = true;
   if (review) out.review = true;
   return out;
 }
@@ -521,8 +548,9 @@ function dropKeyTail(line) {
 function readTabs(item, ansiLines) {
   const t = item.text.trim();
   let body = null;
+  let ask = false; // Claude Code's own question
   let m;
-  if ((m = /^Ask(?:\s+·\s+|\s{2,})(\S.*)$/.exec(t))) body = m[1];
+  if ((m = /^Ask(?:\s+·\s+|\s{2,})(\S.*)$/.exec(t))) [ask, body] = [true, m[1]];
   else if (/\s{2,}(?:Submit|Confirm|Review)$/.test(t) && t.split(/\s{2,}/).length >= 3) body = t;
   if (!body) return null;
   const parts = body.split(/\s{2,}|\s+·\s+/).filter(Boolean);
@@ -554,7 +582,7 @@ function readTabs(item, ansiLines) {
     const open = questions.findIndex((x) => !x.done);
     active = open >= 0 ? open : submit ? questions.length : null;
   }
-  return { questions, submit, active };
+  return { questions, submit, active, ask };
 }
 
 /**
@@ -661,9 +689,15 @@ export function describeQuestion(q) {
   if (q.options?.length) {
     const opts = q.options.map((o, k) => `${k + 1}) ${o.label}${o.checked ? ' [ticked]' : ''}${o.free ? ' (answer with your own text: --text)' : ''}`).join('  ');
     lines.push(`Options: ${opts}`);
-    if (q.multi) lines.push('Several can be ticked: answer with --pick and the numbers to tick, e.g. --pick "1 3".');
+    if (q.multi) lines.push(`Several can be ticked: answer with --pick and the numbers to tick, e.g. --pick "1 3"${takesOwnWords(q) ? '; add --text "…" for an answer in the user\'s own words' : ''}.`);
+    if (q.auto) lines.push('It goes on without an answer soon.');
   }
   return lines.join('\n');
+}
+
+/** Can an answer in your own words go along with the ticks? */
+export function takesOwnWords(q) {
+  return Boolean(q.multi?.submit?.option !== undefined && q.options.some((o) => o.free === 'type'));
 }
 
 /** Do two parses show the same choice (same option labels)? */

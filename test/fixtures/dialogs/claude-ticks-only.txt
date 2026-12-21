@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Test only, no other work: call AskUserQuestion exactly ONCE with one multiSelect:true question, header Extras, 'Welche Extras
+  willst du?', options Schatten, Rahmen, Animation with short descriptions.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Extras
+
+  Welche Extras willst du?
+  ❯ 1. [ ] Schatten
+           Dezenter Schlagschatten unter Elementen
+    2. [ ] Rahmen
+           Umrandung um Karten und Eingabefelder
+    3. [ ] Animation
+           Sanfte Übergänge und Bewegung beim Einblenden
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

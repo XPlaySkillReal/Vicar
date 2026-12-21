@@ -11,6 +11,7 @@ import { toast, toastError } from '../toast.js';
 import { tr } from '../i18n.js';
 
 // Options that turn something down: set apart so they are not hit by mistake.
+const KNOWN = new Set(['Submit', 'Submit answers', 'Cancel']); // Claude Code's review of the answers
 const DECLINE = /^(no\b|nope\b|reject|deny|decline|cancel|don['’]?t\b|do not\b|abort|stop\b|skip\b|nein\b|ablehnen|abbrechen)/i;
 // About how many lines the content may take before it folds (card, side panel).
 const FOLD_LINES = { full: 14, compact: 5 };
@@ -20,6 +21,9 @@ const FOLD_LINES = { full: 14, compact: 5 };
  * "Yes, always (Persist to settings.json)" → the label and a quieter note.
  */
 function splitLabel(o) {
+  // Claude marks the option it would take: "Blue (Recommended)".
+  const rec = /^(.+?)\s*\((?:recommended|empfohlen)\)$/i.exec(o.label);
+  if (rec) return { label: rec[1], note: o.description ?? '', recommended: true };
   if (o.description || o.free) return { label: o.label, note: o.description ?? '' };
   const dot = o.label.indexOf(' · ');
   if (dot > 0) return { label: o.label.slice(0, dot), note: o.label.slice(dot + 3) };
@@ -118,7 +122,7 @@ function stepEl(q, compact) {
  * @param {boolean} [opts.showLabel] show which session asks
  * @param {boolean} [opts.keys]      the 1–9 keys pick options (the session view says so)
  * @param {() => void} [opts.open]   open the session (terminal)
- * @returns {HTMLElement & {choose?: (index: number) => void}}
+ * @returns {HTMLElement & {choose: (index: number) => void, countdown: (seconds: number|null) => void}}
  */
 export function questionCard(q, { compact = false, showLabel = true, keys = false, open } = {}) {
   const rows = []; // { el, pick(), setDisabled(on), index }
@@ -126,6 +130,9 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
   const ticked = new Set(q.options.map((o, k) => (o.checked ? k : -1)).filter((k) => k >= 0));
   let busy = false;
   let sendBtn = null;
+  let ownField = null; // your own words next to the ticks
+  const ownText = () => ownField?.value.trim() ?? '';
+  const refreshSend = () => sendBtn && (sendBtn.disabled = busy || !(ticked.size || ownText()));
 
   const setBusy = (on, chosen = []) => {
     busy = on;
@@ -134,7 +141,7 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
       r.setDisabled(on);
       r.el.classList.toggle('chosen', on && chosen.includes(r.index));
     }
-    if (sendBtn) sendBtn.disabled = on || !ticked.size;
+    refreshSend();
   };
 
   const send = async (body, chosen) => {
@@ -151,9 +158,14 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
   };
   const answer = (index, text) => send({ option: index, ...(text ? { text } : {}) }, [index]);
 
+  const sendTicks = () => {
+    if (ticked.size || ownText()) send({ pick: [...ticked].sort((a, b) => a - b), ...(ownText() ? { text: ownText() } : {}) }, [...ticked]);
+  };
+
   q.options.forEach((o, k) => {
-    // Where several are ticked, "Next" and fields for your own words stay in the terminal.
-    if (multi && (o.action || o.free)) return;
+    // Where several are ticked, "Next" is the send button below. Your own words
+    // go along where the agent has a field among the options (Claude Code).
+    if (multi && (o.action || (o.free && !q.multi.own))) return;
     const n = q.options.length > 1 ? h('span.q-key', { 'aria-hidden': 'true' }, String(k + 1)) : null;
     if (o.free) {
       // Typed into the agent's own field, then sent with Enter.
@@ -164,6 +176,8 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
         placeholder: generic ? tr('Your own answer…') : `${o.label}…`,
         'aria-label': o.label,
         maxLength: 2000,
+        value: o.typed ?? '',
+        oninput: refreshSend,
         onkeydown: (ev) => {
           if (ev.key === 'Enter' && !ev.isComposing) {
             ev.preventDefault();
@@ -171,8 +185,10 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
           }
         },
       });
-      const go = h('button.btn.small.primary', { type: 'button', title: tr('Send'), 'aria-label': tr('Send'), onclick: () => submit() }, icon('send'));
+      if (multi) ownField = field;
+      const go = multi ? null : h('button.btn.small.primary', { type: 'button', title: tr('Send'), 'aria-label': tr('Send'), onclick: () => submit() }, icon('send'));
       const submit = () => {
+        if (multi) return sendTicks();
         const text = field.value.trim();
         if (!text) return field.focus();
         answer(k, text);
@@ -184,13 +200,13 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
         pick: () => field.focus(),
         setDisabled: (on) => {
           field.disabled = on;
-          go.disabled = on;
+          if (go) go.disabled = on;
         },
       });
       return;
     }
-    const { label, note } = splitLabel(o);
-    const text = h('span.q-text', h('span.q-label', o.action && o.label === 'Submit' ? tr('Submit') : label), note ? h('span.q-note', note) : null);
+    const { label, note, recommended } = splitLabel(o);
+    const text = h('span.q-text', h('span.q-label', (o.action || q.review) && KNOWN.has(o.label) ? tr(o.label) : label, recommended ? h('span.q-rec', tr('Recommended')) : null), note ? h('span.q-note', note) : null);
     if (multi) {
       const el = h(
         'button.q-opt.q-check',
@@ -204,7 +220,7 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
         if (ticked.has(k)) ticked.delete(k);
         else ticked.add(k);
         el.setAttribute('aria-checked', String(ticked.has(k)));
-        if (sendBtn) sendBtn.disabled = !ticked.size;
+        refreshSend();
       };
       rows.push({ el, index: k, pick: toggle, setDisabled: (on) => (el.disabled = on) });
       return;
@@ -224,10 +240,11 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
     if (q.multi.submit) {
       sendBtn = h(
         'button.btn.small.primary',
-        { type: 'button', disabled: !ticked.size, onclick: () => send({ pick: [...ticked].sort((a, b) => a - b) }, [...ticked]) },
+        { type: 'button', onclick: sendTicks },
         icon('check'),
         tr('Send selection'),
       );
+      refreshSend();
       multiFoot = h('div.q-multi-foot', sendBtn, h('span.faint', tr('Tick one or more.')));
     } else {
       multiFoot = h('p.faint.q-hint', tr('Tick the options in its terminal: Vicar cannot tell how this agent sends them.'));
@@ -235,6 +252,7 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
   }
 
   const hint = keys && rows.length > 1 ? h('span.q-keys-hint', multi ? tr('Keys 1–{n} tick an option', { n: Math.min(rows.length, 9) }) : tr('Keys 1–{n} pick an option', { n: Math.min(rows.length, 9) })) : null;
+  const auto = h('p.q-auto', { hidden: true, role: 'status' });
   const card = h(
     `div.question-card${compact ? '.compact' : ''}`,
     { role: 'group', 'aria-label': tr('{label} asks', { label: q.label }) },
@@ -247,11 +265,18 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
       ? h('div.q-options', { role: multi ? 'group' : 'list', 'aria-label': multi ? tr('Tick one or more.') : null }, rows.map((r) => r.el))
       : h('p.faint.q-hint', tr('Vicar cannot read this as a list of choices. Answer it in the terminal.')),
     multiFoot,
+    auto,
     open || hint ? h('div.q-foot', open ? h('button.btn.small.ghost', { type: 'button', onclick: open }, icon('terminal'), q.orchestrator ? tr('Open its terminal') : tr('Open session')) : null, hint) : null,
   );
   /** Pick option `index` as if clicked (keyboard); a text option gets the focus. */
   card.choose = (index) => {
     if (!busy && rows[index]) rows[index].pick();
   };
+  /** The agent goes on without an answer in `seconds` (null: it waits). */
+  card.countdown = (seconds) => {
+    auto.hidden = !(seconds > 0);
+    if (seconds > 0) auto.textContent = tr('Goes on without an answer in {n} s', { n: seconds });
+  };
+  card.countdown(q.auto ?? null);
   return card;
 }

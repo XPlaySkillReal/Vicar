@@ -145,6 +145,7 @@ input[type='range'] {
 
 .field {
   display: grid;
+  align-content: start;
   gap: 6px;
   margin-bottom: 16px;
 }
@@ -599,9 +600,19 @@ textarea.input {
 .side-foot {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   padding: 8px;
   border-top: 1px solid var(--line);
+}
+
+.side-foot .btn {
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.side-foot .icon-btn {
+  flex: none;
 }
 
 .main {
@@ -630,6 +641,13 @@ textarea.input {
 .topbar .sub {
   font-size: 13px;
   color: var(--text-faint);
+}
+
+/* Memory: how Vicar improves itself */
+.mem-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
 }
 
 .menu-btn {
@@ -846,7 +864,8 @@ textarea.input {
 
 .question-card .q-title {
   font-weight: 600;
-  font-size: 15px;
+  font-size: 16px;
+  text-wrap: pretty;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -1090,6 +1109,31 @@ button.q-opt:disabled {
   overflow-wrap: anywhere;
 }
 
+/* the option the agent would take */
+.q-rec {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.question-card .q-auto {
+  margin: 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--st-blocked);
+}
+
+.question-card .q-auto[hidden] {
+  display: none;
+}
+
 .q-note {
   font-size: 12.5px;
   color: var(--text-faint);
@@ -1218,8 +1262,8 @@ button.q-opt.q-decline:hover:not(:disabled) {
 }
 
 .session-ask:not(:empty) {
-  margin: 0 16px 8px;
-  padding: 12px 14px;
+  margin: 12px 24px 4px;
+  padding: 14px 16px;
   border: 1px solid color-mix(in srgb, var(--st-blocked) 55%, var(--line));
   border-radius: 8px;
   background: var(--bg-raised);
@@ -2051,15 +2095,23 @@ details.more .choice-list {
     display: none;
   }
 
-  /* a session's header on a phone: name, status dot, where it runs; one line each */
+  /* a header on a phone: name and where it runs, one line each */
+  .topbar .grow {
+    min-width: 0;
+  }
+
   .session-view .topbar > .glyph,
   .session-view .topbar .badge,
   .session-view .topbar .status-text {
     display: none;
   }
 
-  .session-view .topbar h1,
-  .session-view .topbar .sub {
+  .topbar {
+    gap: 8px;
+  }
+
+  .topbar h1,
+  .topbar .sub {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2087,6 +2139,47 @@ details.more .choice-list {
     margin: 12px 12px 0;
   }
 
+  .session-ask:not(:empty) {
+    margin: 10px 12px 4px;
+    padding: 12px;
+  }
+
+  /* the view switch gets a line of its own, so the name stays readable */
+  .session-view .topbar {
+    flex-wrap: wrap;
+  }
+
+  .session-view .topbar .segmented {
+    order: 1;
+    width: 100%;
+  }
+
+  .session-view .topbar .segmented > * {
+    flex: 1;
+  }
+
+  .mem-top {
+    flex-wrap: wrap;
+  }
+
+  .mem-tools {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .mem-tools > .faint {
+    width: 100%;
+  }
+
+  .mem-add {
+    flex-wrap: wrap;
+  }
+
+  .mem-add > .grow {
+    order: -1;
+    flex-basis: 100%;
+  }
+
   .modal {
     grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;
@@ -2103,6 +2196,12 @@ details.more .choice-list {
 
   .modal-nav h3 {
     display: none;
+  }
+
+  .modal-nav > * {
+    flex: none;
+    width: auto;
+    white-space: nowrap;
   }
 
   .grid2 {
@@ -2396,6 +2495,57 @@ details.more summary:hover {
 .cv-table th {
   background: var(--bg-raised);
   font-weight: 600;
+}
+
+/* questions Claude asked, with the answers given */
+.cv-ask {
+  max-width: 660px;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.cv-ask-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.cv-ask-head .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+}
+
+.cv-ask.answered .cv-ask-head .icon {
+  color: var(--ok);
+}
+
+.cv-ask-list {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 0 23px;
+}
+
+.cv-ask-list dt {
+  font-size: 13.5px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.cv-ask-list dd {
+  margin: 1px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cv-ask-note {
+  margin: 8px 0 0 23px;
+  font-size: 13px;
+  color: var(--text-faint);
 }
 
 .cv-tool {
@@ -3290,4 +3440,9 @@ textarea.input.sf-input {
     grid-template-columns: 1fr;
     margin: 16px 0;
   }
+}
+
+/* the question card shows the same dialog, ready to answer */
+.cv-live.carded {
+  display: none;
 }
