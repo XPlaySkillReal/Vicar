@@ -229,17 +229,27 @@ function sessionLabel(session) {
 
 function questionEvent(q) {
   const labels = q.options.map((o) => o.label);
-  const choices = q.options.map((o, option) => ({ label: o.label, option, free: o.free })).filter((c) => !c.free);
-  const detail = (q.detail ?? '').split('\n').filter(Boolean).slice(-3).join('\n');
+  const choices = q.options
+    .map((o, option) => ({ label: o.action && o.label === 'Submit' ? tr('Submit') : o.label, option, free: o.free }))
+    .filter((c) => !c.free);
+  // What it is about in a line or two: the first text or command, not a whole diff.
+  const about = (q.blocks ?? []).find((b) => b.kind !== 'diff');
+  const firstLines = (text) => text.split('\n').filter(Boolean).slice(0, 2).join('\n');
+  const detail = about ? (about.kind === 'answers' ? about.pairs.map(([k, v]) => `${k}: ${v}`).join('\n') : firstLines(about.text)) : firstLines(q.detail ?? '');
+  const step = q.step?.of > 1 && q.step.at ? `${tr('Question {at} of {of}', q.step)}: ` : '';
   return {
     kind: 'attention',
     key: `q:${q.sessionId}`,
     title: q.orchestrator ? tr('Vicar needs your answer') : tr('{label} on {machine} needs your answer', { label: q.label, machine: q.machine }),
-    body: [q.title, detail].filter(Boolean).join('\n'),
+    body: [`${step}${q.title}`, about?.kind === 'text' ? plain(detail) : detail].filter(Boolean).join('\n'),
     session: q.sessionId,
-    // Android shows up to three buttons; with more choices, the app opens instead.
-    // An option that wants your own text is answered in the app.
-    actions: choices.length && choices.length <= 3 ? choices.map(({ label, option }) => ({ label: label.slice(0, 40), answer: { session: q.sessionId, option, expect: labels } })) : [],
+    // Android shows up to three buttons; with more choices, or options to
+    // tick together, the app opens instead. An option that wants your own
+    // text is answered in the app.
+    actions:
+      !q.multi && choices.length && choices.length <= 3
+        ? choices.map(({ label, option }) => ({ label: label.slice(0, 40), answer: { session: q.sessionId, option, expect: labels } }))
+        : [],
   };
 }
 

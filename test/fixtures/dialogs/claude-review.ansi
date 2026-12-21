@@ -1,0 +1,38 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;168;168;168mv2.1.353[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;168;168;168mHaiku 5.5 with medium effort · Claude Pro[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;168;168;168m~/demo[0m
+
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mUse your AskUserQuestion tool exactly once with TWO questions in the same call: 1) header 'Farbe', question 'Welche [0m[48;2;50;50;50m [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50mFarbe soll das Logo haben?', options Rot/Grün/Blau with short descriptions; 2) header 'Extras', question 'Welche [0m[48;2;50;50;50m    [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50mExtras möchtest du?', multiSelect true, options Schatten/Rahmen/Animation. Do nothing else.[0m[48;2;50;50;50m                          [0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [0m[1mAsk[0m  Farbe ✔   Extras ✔  [0m[1m[7m Submit [0m
+
+  [0m[1mFarbe: [0m  Rot
+  [0m[1mExtras:[0m  Schatten, Animation
+          
+  [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mSubmit answers[0m
+    [0m[38;2;168;168;168m2. [0mCancel
+    
+  [0m[38;2;168;168;168m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[0m
+    
+  

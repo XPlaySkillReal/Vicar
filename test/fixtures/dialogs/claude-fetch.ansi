@@ -1,0 +1,40 @@
+     [0m[38;2;120;225;120m[48;2;2;40;0m  3 +[0m[38;2;248;248;242m[48;2;2;40;0m *                                                                                                    [0m
+     [0m[38;2;120;225;120m[48;2;2;40;0m  4 +[0m[38;2;248;248;242m[48;2;2;40;0m * @param {number} a - [0m[38;2;166;226;46m[48;2;2;40;0mThe[0m[38;2;248;248;242m[48;2;2;40;0m first addend.                                                              [0m
+     [0m[38;2;120;225;120m[48;2;2;40;0m  5 +[0m[38;2;248;248;242m[48;2;2;40;0m * @param {number} b - [0m[38;2;166;226;46m[48;2;2;40;0mThe[0m[38;2;248;248;242m[48;2;2;40;0m second addend.                                                             [0m
+     [0m[38;2;120;225;120m[48;2;2;40;0m  6 +[0m[38;2;248;248;242m[48;2;2;40;0m * @returns {number} [0m[38;2;166;226;46m[48;2;2;40;0mThe[0m[38;2;248;248;242m[48;2;2;40;0m sum [0m[38;2;255;125;170m[48;2;2;40;0mof[0m[38;2;248;248;242m[48;2;2;40;0m [0m[38;2;230;219;116m[48;2;2;40;0m`a`[0m[38;2;248;248;242m[48;2;2;40;0m and [0m[38;2;230;219;116m[48;2;2;40;0m`b`[0m[38;2;248;248;242m[48;2;2;40;0m.                                                          [0m
+     [0m[38;2;120;225;120m[48;2;2;40;0m  7 +[0m[38;2;248;248;242m[48;2;2;40;0m */                                                                                                   [0m
+     [0m[38;2;120;225;120m[48;2;2;40;0m  8 +[0m[38;2;255;125;170m[48;2;2;40;0mexport[0m[38;2;248;248;242m[48;2;2;40;0m [0m[38;2;102;217;239m[48;2;2;40;0mfunction[0m[38;2;248;248;242m[48;2;2;40;0m [0m[38;2;166;226;46m[48;2;2;40;0msum[0m[38;2;248;248;242m[48;2;2;40;0m([0m[38;2;253;151;31m[48;2;2;40;0ma, b[0m[38;2;248;248;242m[48;2;2;40;0m) {                                                                           [0m
+     [0m[2m  9 [0m   [0m[38;2;250;70;135mreturn[0m a + b;
+     [0m[2m 10 [0m } 
+     [0m[2m 11 [0m 
+     
+[0m[38;2;255;255;255m● [0mIn [0m[38;2;177;185;249m/home/me/demo/math.js [0mI renamed [0m[38;2;177;185;249madd [0mto [0m[38;2;177;185;249msum [0mand added a JSDoc comment above it, describing the two
+  number parameters and the return value. I used the Edit tool and didn't touch [0m[38;2;177;185;249msub[0m.
+
+  I only searched for [0m[38;2;177;185;249mmath.js [0min this folder and didn't check for other references to [0m[38;2;177;185;249madd[0m, so any file that imports it
+  will need updating. The folder isn't a git repo, so I haven't run anything.
+
+[0m[38;2;168;168;168m✻ Sautéed for 3s · done 1:19 PM[0m
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mFetch https://example.com with your WebFetch tool and tell me its title.[0m[48;2;50;50;50m                                             [0m
+
+[0m[38;2;168;168;168m● [0m[1mFetch[0m(https://example.com)
+[0m[38;2;168;168;168m  ⎿  Fetching…[0m
+     [0m[38;2;168;168;168m(ctrl+b to run in background)[0m
+
+[0m[38;2;177;185;249m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+ [0m[1m[38;2;177;185;249mFetch [0m[38;2;168;168;168m· [0mfrom the web-fetch agent                                                   [0m[38;2;168;168;168mctrl+x r to report unwanted prompt[0m
+ [0m[38;2;168;168;168mClaude wants to fetch content from example.com[0m
+
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+ url: https://example.com/
+ [0m[2m│[0m prompt: Return the exact text content of the page's <title> element. If the page has no <title> element or it is
+ [0m[2m│[0m empty, say so explicitly.
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+
+ Do you want to allow Claude to fetch this content?
+ [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mYes[0m
+   [0m[38;2;168;168;168m2. [0mYes, and don't ask again for [0m[1mexample.com[0m
+   [0m[38;2;168;168;168m3. [0mNo, and tell Claude what to do differently
+
+ [0m[38;2;168;168;168menter to confirm · esc to cancel[0m

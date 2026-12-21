@@ -58,7 +58,8 @@ test('OpenCode: a row of buttons, the highlighted one found by its color', () =>
   // A full screen: the question is only what is inside the dialog's frame.
   const busy = parseQuestion(read('opencode-busy-screen'), read('opencode-busy-screen', 'ansi'));
   assert.equal(busy.title, 'Permission required');
-  assert.equal(busy.detail, '# Shell command\n$ uname -s');
+  assert.equal(busy.heading, 'Shell command');
+  assert.deepEqual(busy.blocks, [{ kind: 'code', text: '$ uname -s' }]);
   assert.equal(busy.selected, 0);
   // Without colors the highlight is unknown, so no choice is offered.
   assert.equal(parseQuestion(read('opencode-permission')), null);
@@ -66,7 +67,9 @@ test('OpenCode: a row of buttons, the highlighted one found by its color', () =>
 
 test('Antigravity CLI: its own question with a write-in option', () => {
   const q = parseQuestion(read('agy-ask'));
-  assert.equal(q.title, 'Question 1/1: Which colour should the logo have?');
+  assert.equal(q.title, 'Which colour should the logo have?', 'the count is not part of the question');
+  assert.equal(q.heading, undefined, '"Question" over a question says nothing');
+  assert.equal(q.step, undefined, 'one question of one needs no count');
   assert.deepEqual(labels(q), ['red', 'green', 'blue', 'Write-in...']);
   assert.equal(q.selected, 0);
   assert.equal(q.options[3].free, 'enter');
@@ -265,4 +268,210 @@ test('the orchestrator answers by option: no extra confirmation when the user ju
   assert.match(done.text, /Chose "Yes"/);
   assert.deepEqual(ui.keys, ['enter']);
   assert.equal(asked.length, 1);
+});
+
+// --- what a dialog is about: headings, code, diffs, plans -------------------------
+
+const kinds = (q) => q.blocks.map((b) => b.kind);
+
+test('the command, diff or plan a dialog is about comes as its own block', () => {
+  const perm = parseQuestion(read('claude-permission'));
+  assert.equal(perm.heading, 'Bash command');
+  assert.deepEqual(perm.blocks, [
+    { kind: 'text', text: 'Run shell command' },
+    { kind: 'code', text: 'ls /tmp | head -3' },
+  ]);
+
+  const edit = parseQuestion(read('claude-edit'), read('claude-edit', 'ansi'));
+  assert.equal(edit.heading, 'Edit file');
+  assert.equal(edit.title, 'Do you want to make this edit to math.js?');
+  assert.deepEqual(kinds(edit), ['text', 'diff']);
+  assert.match(edit.blocks[1].text, /^ 1 -export function add\(a, b\) \{\n 1 \+\/\*\*/);
+  assert.equal(edit.options[1].label, 'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session', 'key names are left out');
+
+  const plan = parseQuestion(read('claude-plan'), read('claude-plan', 'ansi'));
+  assert.equal(plan.title, 'Would you like to proceed?');
+  assert.equal(plan.heading, 'Ready to code?');
+  assert.deepEqual(kinds(plan), ['text']);
+  assert.match(plan.blocks[0].text, /Here is Claude's plan:\n\nPlan: mul\(a, b\) in math.js/);
+  assert.match(plan.blocks[0].text, /It needs a multiplication function, documented like sum\./, 'wrapped lines are joined');
+  assert.equal(plan.options[2].free, 'type', '"Tell Claude what to change" takes your words');
+  assert.equal(plan.options[2].description, undefined, 'a line that only explains keys is no description');
+
+  const fetch = parseQuestion(read('claude-fetch'), read('claude-fetch', 'ansi'));
+  assert.equal(fetch.heading, 'Fetch · from the web-fetch agent', 'the key hint at the right is cut off');
+
+  const agy = parseQuestion(read('agy-edit'), read('agy-edit', 'ansi'));
+  assert.equal(agy.heading, 'Pending edit', 'Antigravity names the dialog above its rule');
+  assert.equal(agy.title, 'Accept this file edit?');
+  assert.deepEqual(kinds(agy), ['text', 'diff']);
+  assert.ok(!agy.detail.includes('shift+tab'), 'key hints are left out');
+
+  const cmd = parseQuestion(read('agy-command'));
+  assert.equal(cmd.heading, 'Command');
+  assert.deepEqual(cmd.blocks.at(-1), { kind: 'code', text: 'ls /tmp | head -3' });
+
+  const oc = parseQuestion(read('opencode-edit'), read('opencode-edit', 'ansi'));
+  assert.equal(oc.title, 'Permission required');
+  assert.deepEqual(kinds(oc), ['text', 'diff']);
+  assert.equal(oc.blocks[0].text, '→ Edit math.js');
+  assert.ok(!oc.blocks[1].text.includes('█'), 'no scrollbar in the diff');
+});
+
+test('several questions in one dialog: which one this is, and the review at the end', () => {
+  const c1 = parseQuestion(read('claude-multi-1'), read('claude-multi-1', 'ansi'));
+  assert.equal(c1.title, 'Welche Farbe soll das Logo haben?');
+  assert.deepEqual(c1.step, { at: 1, of: 2, tabs: [{ label: 'Farbe', done: false }, { label: 'Extras', done: false }] });
+  assert.deepEqual(c1.blocks, [], 'the tabs are no context');
+  // Without colors the current question is the first one not answered yet.
+  assert.equal(parseQuestion(read('claude-multi-2')).step.at, 2);
+
+  const review = parseQuestion(read('claude-review'), read('claude-review', 'ansi'));
+  assert.equal(review.review, true);
+  assert.equal(review.title, '');
+  assert.deepEqual(review.blocks, [{ kind: 'answers', pairs: [['Farbe', 'Rot'], ['Extras', 'Schatten, Animation']] }]);
+  assert.deepEqual(labels(review), ['Submit answers', 'Cancel']);
+
+  const o1 = parseQuestion(read('opencode-multi-1'), read('opencode-multi-1', 'ansi'));
+  assert.equal(o1.step.at, 1);
+  assert.equal(o1.step.of, 2);
+  const oReview = parseQuestion(read('opencode-review'), read('opencode-review', 'ansi'));
+  assert.equal(oReview.review, true);
+  assert.deepEqual(labels(oReview), ['Submit']);
+  assert.equal(oReview.selected, 0);
+  assert.deepEqual(oReview.blocks[0].pairs, [['Farbe', 'Rot'], ['Extras', 'Schatten, Animation']]);
+
+  const agy = parseQuestion(read('agy-multi'), read('agy-multi', 'ansi'));
+  assert.deepEqual(agy.step, { at: 2, of: 2 });
+  assert.equal(agy.title, 'Welche Extras möchtest du?');
+});
+
+test('options to tick together: the boxes, the toggle key and how to send them', () => {
+  const claude = parseQuestion(read('claude-multi-2'), read('claude-multi-2', 'ansi'));
+  assert.deepEqual(labels(claude), ['Schatten', 'Rahmen', 'Animation', 'Type something else', 'Next']);
+  assert.deepEqual(
+    claude.options.map((o) => o.checked),
+    [false, false, false, false, undefined],
+  );
+  assert.equal(claude.options[4].action, true);
+  assert.deepEqual(claude.multi, { toggle: 'space', submit: { option: 4 } });
+  // The highlight on "Next", which sits deeper than the options.
+  const next = parseQuestion(read('claude-multi-next'), read('claude-multi-next', 'ansi'));
+  assert.equal(next.selected, 4);
+  assert.deepEqual(
+    next.options.map((o) => o.checked),
+    [true, false, true, false, undefined],
+  );
+
+  const agy = parseQuestion(read('agy-multi'), read('agy-multi', 'ansi'));
+  assert.deepEqual(agy.multi, { toggle: 'space', submit: { key: 'enter' } });
+  assert.equal(agy.options[3].free, 'enter');
+
+  const oc = parseQuestion(read('opencode-multi-2'), read('opencode-multi-2', 'ansi'));
+  assert.deepEqual(oc.multi, { toggle: 'enter', submit: { key: 'tab' } });
+  assert.deepEqual(
+    oc.options.map((o) => o.checked),
+    [true, false, true, false],
+  );
+  assert.ok(!oc.blocks.some((b) => /select all/.test(b.text ?? '')));
+  assert.match(describeQuestion(oc), /--pick/);
+});
+
+// A fake agent with options to tick: `toggle` ticks, `submit` sends.
+function fakeTicks({ toggle = 'space', submit = 'next', stuck = false } = {}) {
+  const options = ['Schatten', 'Rahmen', 'Animation'];
+  const ui = { selected: 0, ticked: new Set([1]), status: 'blocked', keys: [], sent: null };
+  const rows = submit === 'next' ? [...options, 'Next'] : options;
+  const screen = () => {
+    const lines = ['Welche Extras?'];
+    rows.forEach((o, k) => {
+      const box = k < options.length ? `[${ui.ticked.has(k) ? '✔' : ' '}] ` : '';
+      lines.push(k < options.length ? `${k === ui.selected ? '❯' : ' '} ${k + 1}. ${box}${o}` : `${k === ui.selected ? '❯' : ' '}    ${o}`);
+    });
+    lines.push('', `↑/↓ to navigate · ${toggle} to toggle · ${submit === 'enter' ? 'enter to submit' : submit === 'tab' ? '⇆ tab' : 'enter to confirm'} · esc to cancel`);
+    return lines.join('\n');
+  };
+  const machine = {
+    id: 'local',
+    label: 'dev',
+    status: 'online',
+    call: async (method, params) => {
+      if (method === 'pane.read') return { read: { text: ui.status === 'blocked' ? screen() : '> ' } };
+      if (method === 'agent.get') return { agent: { agent_status: ui.status } };
+      if (method === 'agent.send_keys') {
+        for (const k of params.keys) {
+          ui.keys.push(k);
+          if (k === 'down') ui.selected = Math.min(rows.length - 1, ui.selected + 1);
+          else if (k === 'up') ui.selected = Math.max(0, ui.selected - 1);
+          else if (k === toggle && ui.selected < options.length && !(k === 'enter' && submit === 'enter')) {
+            if (stuck) continue;
+            if (ui.ticked.has(ui.selected)) ui.ticked.delete(ui.selected);
+            else ui.ticked.add(ui.selected);
+          } else if ((k === 'enter' && (submit === 'enter' || ui.selected === options.length)) || (k === 'tab' && submit === 'tab')) {
+            ui.sent = [...ui.ticked].sort();
+            ui.status = 'working';
+          }
+        }
+        return {};
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  return { machine, ui };
+}
+
+test('ticking: only the boxes that change are toggled, checked on screen, then sent', async () => {
+  for (const [toggle, submit] of [
+    ['space', 'next'],
+    ['space', 'enter'],
+    ['enter', 'tab'],
+  ]) {
+    const { machine, ui } = fakeTicks({ toggle, submit });
+    const questions = new Questions({ fleet: fakeFleet(machine) });
+    const { question } = await questions.capture({ machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+    assert.ok(question.multi, `${toggle}/${submit}: several can be ticked`);
+    await assert.rejects(questions.answer('local/w1:p1', 0), /Several options can be ticked/);
+    const res = await questions.answer('local/w1:p1', undefined, { pick: [0, 2] });
+    assert.equal(res.answered, 'Schatten, Animation');
+    assert.deepEqual(ui.sent, [0, 2], `${toggle}/${submit}: "Rahmen" was unticked, the others ticked`);
+    assert.equal(ui.keys.filter((k) => k === toggle).length - (submit === 'enter' && toggle === 'enter' ? 1 : 0), 3);
+  }
+
+  const stuck = fakeTicks({ stuck: true });
+  const q2 = new Questions({ fleet: fakeFleet(stuck.machine) });
+  await q2.capture({ machine: stuck.machine, paneId: 'w1:p1', sessionId: 'local/w1:p1', label: 'x' });
+  await assert.rejects(q2.answer('local/w1:p1', undefined, { pick: [0] }), /did not change/);
+  assert.equal(stuck.ui.sent, null, 'nothing sent when a tick did not take');
+});
+
+test('a dialog herdr calls "done" is shown as blocked until it is gone', async () => {
+  const { Machine } = await import('../src/herdr/machine.js');
+  const m = new Machine({ id: 'local', label: 'dev', kind: 'local' });
+  m.snapshot = { workspaces: [], tabs: [], panes: [{ pane_id: 'w1:p1', agent_status: 'working' }], agents: [{ pane_id: 'w1:p1', agent: 'agy', agent_status: 'working' }] };
+  let screen = { text: read('agy-edit'), ansi: read('agy-edit', 'ansi') };
+  m.transport = {};
+  m.call = async (method, params) => {
+    if (method === 'pane.read') return { read: { text: screen[params.format] } };
+    throw new Error(`unexpected ${method}`);
+  };
+  const seen = [];
+  m.on('agent-status', (ev) => seen.push(`${ev.from}>${ev.to}`));
+  // "done" with Antigravity's file edit approval on the screen: blocked, in order with what follows.
+  m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'done' });
+  await m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'done' });
+  assert.equal(m.snapshot.agents[0].agent_status, 'blocked');
+  assert.equal(m.snapshot.panes[0].agent_status, 'blocked');
+  await m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'working' });
+  assert.equal(m.dialogs.size, 0, 'herdr moved on');
+  // "done" with a finished answer on the screen is just done.
+  screen = { text: '● All done.\n\n> ', ansi: '' };
+  await m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'done' });
+  assert.equal(m.snapshot.agents[0].agent_status, 'done');
+  // A dialog that went away while herdr still says done.
+  screen = { text: read('agy-edit'), ansi: read('agy-edit', 'ansi') };
+  await m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'working' });
+  await m.onStatusEvent({ pane_id: 'w1:p1', agent_status: 'done' });
+  m.clearDialog('w1:p1');
+  assert.equal(m.snapshot.agents[0].agent_status, 'done');
+  assert.deepEqual(seen, ['working>blocked', 'blocked>working', 'working>done', 'done>working', 'working>blocked', 'blocked>done']);
 });

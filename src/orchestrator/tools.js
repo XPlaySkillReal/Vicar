@@ -24,7 +24,7 @@ const RULES = {
     risk: 'confirm',
     // Picking an option the user just named needs no second confirmation;
     // raw keys, and answers in turns the user did not start, still do.
-    userTurnOk: (input) => input.option !== undefined,
+    userTurnOk: (input) => input.option !== undefined || input.pick !== undefined,
   },
   interrupt_session: { required: ['session'], risk: 'confirm' },
   close_session: { required: ['session'], risk: 'confirm' },
@@ -243,7 +243,17 @@ const IMPL = {
     return `Status: ${status}\n--- recent output ---\n${tail}`;
   },
 
-  async answer_session({ session, option, keys, text }, { fleet, questions }) {
+  async answer_session({ session, option, keys, text, pick }, { fleet, questions }) {
+    if (pick !== undefined) {
+      if (!questions) throw new Error('Answering by option is not available here.');
+      const id = questionId(session, { fleet, questions });
+      const numbers = String(pick).split(/[\s,]+/).filter(Boolean).map(Number);
+      if (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
+      const { answered, status } = await questions.answer(id, undefined, { pick: numbers.map((n) => n - 1) });
+      const next = questions.get(id);
+      if (status === 'blocked' && next) return `Ticked "${answered}" and sent it. It asks something else now:\n${describeQuestion(next)}`;
+      return `Ticked "${answered}" in ${id} and sent it. Its status is now ${status}.`;
+    }
     if (option !== undefined) {
       if (!questions) throw new Error('Answering by option is not available here.');
       const id = questionId(session, { fleet, questions });
@@ -343,6 +353,15 @@ function describeRisk(name, input, ctx) {
   }
   switch (name) {
     case 'answer_session': {
+      if (input.pick !== undefined) {
+        const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
+        const choice = String(input.pick)
+          .split(/[\s,]+/)
+          .filter(Boolean)
+          .map((n) => q?.options?.[Number(n) - 1]?.label ?? n)
+          .join(', ');
+        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : '' };
+      }
       if (input.option !== undefined) {
         const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
         const choice = input.text ?? q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });

@@ -1,0 +1,40 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;168;168;168mv2.1.353[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;168;168;168mHaiku 5.5 with medium effort · Claude Pro[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;168;168;168m~/demo[0m
+
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mUse your AskUserQuestion tool exactly once with TWO questions in the same call: 1) header 'Farbe', question 'Welche [0m[48;2;50;50;50m [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50mFarbe soll das Logo haben?', options Rot/Grün/Blau with short descriptions; 2) header 'Extras', question 'Welche [0m[48;2;50;50;50m    [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50mExtras möchtest du?', multiSelect true, options Schatten/Rahmen/Animation. Do nothing else.[0m[48;2;50;50;50m                          [0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [0m[1mAsk [0m[1m[7m Farbe   [0mExtras   Submit
+
+  Welche Farbe soll das Logo haben?
+  [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mRot[0m
+       [0m[38;2;168;168;168mKräftige, auffällige Farbe für Energie und Aufmerksamkeit[0m
+    [0m[38;2;168;168;168m2. [0mGrün
+       [0m[38;2;168;168;168mFrische, natürliche Farbe für Wachstum und Stabilität[0m
+    [0m[38;2;168;168;168m3. [0mBlau
+       [0m[38;2;168;168;168mRuhige, vertrauenswürdige Farbe für einen seriösen Eindruck[0m
+    [0m[38;2;168;168;168m4. Type something else[0m
+
+  [0m[38;2;168;168;168m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[0m

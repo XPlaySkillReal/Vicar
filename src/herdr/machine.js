@@ -3,7 +3,9 @@
 // status transitions (working -> done, -> blocked, ...).
 
 import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { herdrRequest, herdrSubscribe } from './rpc.js';
+import { isDialog, parseQuestion } from './question.js';
 import { createTransport } from './transports.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -16,6 +18,7 @@ const STRUCTURE_EVENTS = [
 
 const EMPTY_SNAPSHOT = () => ({ workspaces: [], tabs: [], panes: [], agents: [] });
 const PROMPTS_KEPT = 30;
+const DIALOG_SETTLE_MS = 400; // a dialog may be drawn a moment after the status flips
 
 export class Machine extends EventEmitter {
   /**
@@ -35,6 +38,10 @@ export class Machine extends EventEmitter {
     this.info = {};
     this.snapshot = EMPTY_SNAPSHOT();
     this.prompts = new Map(); // paneId -> what Vicar sent it, newest last
+    // Panes showing a dialog herdr does not report as blocked (Antigravity
+    // CLI's file edit approval): paneId -> herdr's own status meanwhile.
+    this.dialogs = new Map();
+    this.statusQueue = new Map(); // paneId -> status events being applied, in order
     this.stopped = true;
     this.transport = null;
     this.subs = [];
@@ -180,10 +187,39 @@ export class Machine extends EventEmitter {
     };
     for (const a of this.snapshot.agents) {
       const before = prev.get(a.pane_id);
+      // A status event still looking at the screen decides this one.
+      if (before && this.statusQueue.has(a.pane_id)) {
+        this.setAgentStatus(a, before.agent_status);
+        continue;
+      }
+      const held = this.dialogs.get(a.pane_id);
+      if (held !== undefined) {
+        if (a.agent_status === held) this.setAgentStatus(a, 'blocked');
+        else this.dialogs.delete(a.pane_id);
+      }
       if (before && before.agent_status !== a.agent_status) this.emitTransition(a, before.agent_status, a.agent_status);
     }
+    for (const id of [...this.dialogs.keys()]) if (!this.snapshot.agents.some((a) => a.pane_id === id)) this.dialogs.delete(id);
     this.emit('change');
     await this.syncStatusSubscription();
+  }
+
+  setAgentStatus(agent, status) {
+    agent.agent_status = status;
+    const pane = this.snapshot.panes.find((p) => p.pane_id === agent.pane_id);
+    if (pane) pane.agent_status = status;
+  }
+
+  /** The dialog Vicar saw is gone: back to herdr's status. */
+  clearDialog(paneId) {
+    const held = this.dialogs.get(paneId);
+    if (held === undefined) return;
+    this.dialogs.delete(paneId);
+    const agent = this.snapshot.agents.find((a) => a.pane_id === paneId);
+    if (!agent || agent.agent_status !== 'blocked') return;
+    this.setAgentStatus(agent, held);
+    this.emitTransition(agent, 'blocked', held);
+    this.emit('change');
   }
 
   emitTransition(agent, from, to) {
@@ -216,15 +252,53 @@ export class Machine extends EventEmitter {
   }
 
   onStatusEvent(data) {
-    const agent = this.snapshot.agents.find((a) => a.pane_id === data.pane_id);
-    if (!agent || !data.agent_status) return this.scheduleRefresh();
+    const paneId = data.pane_id;
+    const to = data.agent_status;
+    if (!to || !this.snapshot.agents.some((a) => a.pane_id === paneId)) return this.scheduleRefresh();
+    // One pane's events in order: a look at its screen may sit between them.
+    const next = (this.statusQueue.get(paneId) ?? Promise.resolve()).then(() => this.applyStatus(paneId, to)).catch((err) => this.log.debug('status', err.message));
+    this.statusQueue.set(paneId, next);
+    next.finally(() => this.statusQueue.get(paneId) === next && this.statusQueue.delete(paneId));
+    return next;
+  }
+
+  async applyStatus(paneId, to) {
+    const find = () => this.snapshot.agents.find((a) => a.pane_id === paneId);
+    if (!find()) return;
+    if (this.dialogs.has(paneId)) {
+      if (this.dialogs.get(paneId) === to) return;
+      this.dialogs.delete(paneId); // herdr moved on: its status counts again
+    }
+    if (find().agent_status === to) return;
+    let shown = to;
+    // Some agents draw a dialog while herdr calls them done or idle
+    // (Antigravity CLI's file edit approval): look before saying so, and
+    // show it as blocked until herdr's status moves on or the dialog is gone.
+    if ((to === 'done' || to === 'idle') && this.transport) {
+      await sleep(DIALOG_SETTLE_MS);
+      if (await this.showsDialog(paneId)) {
+        this.log.info(`${paneId} shows a dialog while herdr says ${to}`);
+        this.dialogs.set(paneId, to);
+        shown = 'blocked';
+      }
+    }
+    const agent = find();
+    if (!agent || agent.agent_status === shown) return;
     const from = agent.agent_status;
-    if (from === data.agent_status) return;
-    agent.agent_status = data.agent_status;
-    const pane = this.snapshot.panes.find((p) => p.pane_id === data.pane_id);
-    if (pane) pane.agent_status = data.agent_status;
-    this.emitTransition(agent, from, data.agent_status);
+    this.setAgentStatus(agent, shown);
+    this.emitTransition(agent, from, shown);
     this.emit('change');
+  }
+
+  /** Whether the bottom of a pane is a dialog (options, a highlight, key hints). */
+  async showsDialog(paneId) {
+    const read = (format) => this.call('pane.read', { pane_id: paneId, source: 'visible', format }).then((r) => r.read?.text ?? '');
+    try {
+      const [text, ansi] = await Promise.all([read('text'), read('ansi')]);
+      return isDialog(parseQuestion(text, ansi));
+    } catch {
+      return false;
+    }
   }
 
   publicState() {

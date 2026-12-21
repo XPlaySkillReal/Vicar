@@ -183,11 +183,13 @@ export async function createApp() {
     } finally {
       capturing.delete(session.id);
     }
+    if (!question) return;
     // The status can flip a moment before the dialog is drawn completely.
     if (!question.options.length) {
       await sleep(1200);
       if (!questions.get(session.id)) return;
       ({ question } = await questions.capture(where));
+      if (!question) return;
     }
     setTimeout(() => questions.get(session.id) && questions.capture(where).catch(() => {}), 4000).unref?.();
 
@@ -197,7 +199,8 @@ export async function createApp() {
     if (shouldSummarize(n, task)) {
       const at = { label, machine: session.machine, id: session.id };
       const ask = question.options.length
-        ? tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with: answer {id} <option number>.', at)
+        ? tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with: answer {id} <option number>.', at) +
+          (question.multi ? ` ${tr('Several can be ticked: answer {id} --pick "<numbers>".', at)}` : '')
         : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
       orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`);
     } else {
@@ -207,8 +210,9 @@ export async function createApp() {
 
   function spokenQuestion(label, q) {
     let text = tr('{label} asks: {title}', { label, title: q.title });
-    const labels = q.options.map((o) => o.label);
-    if (labels.length && labels.length <= 4 && labels.every((l) => l.length <= 40)) {
+    const labels = q.options.filter((o) => !o.action).map((o) => o.label);
+    if (q.multi) text += ` ${tr('You can tick several.')}`;
+    else if (labels.length && labels.length <= 4 && labels.every((l) => l.length <= 40)) {
       text += ` ${tr('{first} or {last}?', { first: labels.slice(0, -1).join(', '), last: labels.at(-1) })}`;
     }
     return text;
@@ -226,7 +230,7 @@ export async function createApp() {
     questions
       .capture(where)
       .then(({ question }) => {
-        if (!question.options.length) setTimeout(() => questions.get(sessionId) && questions.capture(where).catch(() => {}), 1200).unref?.();
+        if (question && !question.options.length) setTimeout(() => questions.get(sessionId) && questions.capture(where).catch(() => {}), 1200).unref?.();
       })
       .catch((err) => log.warn(`reading the orchestrator's question failed: ${err.message}`));
   });
@@ -444,10 +448,15 @@ export async function createApp() {
 
   // Answer an agent's question by choosing one of its options (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
-    const { session, option, expect, text } = ctx.body ?? {};
-    if (typeof session !== 'string' || !Number.isInteger(option)) throw httpError(400, 'session and option are required');
+    const { session, option, expect, text, pick } = ctx.body ?? {};
+    const picks = Array.isArray(pick) && pick.length <= 50 && pick.every(Number.isInteger) ? pick : undefined;
+    if (typeof session !== 'string' || (!Number.isInteger(option) && !picks)) throw httpError(400, 'session and option (or pick) are required');
     try {
-      const res = await questions.answer(session, option, { expect: Array.isArray(expect) ? expect.map(String) : undefined, text: typeof text === 'string' ? text : undefined });
+      const res = await questions.answer(session, option, {
+        expect: Array.isArray(expect) ? expect.map(String) : undefined,
+        text: typeof text === 'string' ? text : undefined,
+        pick: picks,
+      });
       return { ok: true, answered: res.answered, status: res.status };
     } catch (err) {
       throw httpError(409, err.message);

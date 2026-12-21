@@ -19,7 +19,7 @@ Everything you do goes through one shell command: \`${cli}\`. Run it directly, o
     ${cli} send <session> "<prompt>"         give an agent a task (it works in the background)
     ${cli} start <kind> <folder> [--name N] [--machine M] [--prompt "<task>"]
     ${cli} wait <session> [--timeout S]      wait until an agent stops working
-    ${cli} answer <session> <option number> [--text "<own answer>"]  answer a blocked agent's question
+    ${cli} answer <session> <option number> [--text "<own answer>"]  answer a blocked agent's question (--pick "1 3" where several can be ticked)
     ${cli} interrupt | close | focus <session>
     ${cli} run <folder> "<command>" [--machine M]
     ${cli} remember | recall | forget | tasks

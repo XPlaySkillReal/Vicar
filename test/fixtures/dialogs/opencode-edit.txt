@@ -1,0 +1,39 @@
+
+  ┃
+  ┃  In math.js rename the function add to sum and add a JSDoc comment above it. Use your edit tool.
+  ┃
+
+     + Thought: 504ms
+
+     ✱ Glob "**/math.js" (1 match)
+
+     + Thought: 161ms
+
+     → Read math.js
+
+     + Thought: 187ms
+
+     ← Edit math.js
+
+     ▣  Build · MiMo-V2.6-Flash Free
+
+
+
+
+
+
+  ┃
+  ┃  △ Permission required
+  ┃    → Edit math.js
+  ┃
+  ┃   1 - export function add(a, b) {                                                                            █
+  ┃   1 + /**                                                                                                    █
+  ┃   2 +  * Adds two numbers.                                                                                   █
+  ┃   3 +  * @param {number} a - First number.                                                                   █
+  ┃   4 +  * @param {number} b - Second number.
+  ┃   5 +  * @returns {number} The sum of a and b.
+  ┃   6 +  */
+  ┃
+  ┃
+  ┃   Allow once   Allow always   Reject                                ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃

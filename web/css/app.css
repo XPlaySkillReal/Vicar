@@ -855,22 +855,163 @@ textarea.input {
   font-size: 14px;
 }
 
-.question-card .q-detail {
+/* the dialog's name and which of several questions this is */
+.question-card .q-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.question-card .q-heading {
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.question-card .q-step {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.question-card .q-step-count {
+  font-weight: 600;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.question-card .q-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   margin: 0;
-  max-height: 160px;
-  overflow: auto;
+  padding: 0;
+  list-style: none;
+}
+
+.question-card .q-tabs li {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--bg-sunken);
+}
+
+.question-card .q-tabs li.now {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.question-card .q-tab-done {
+  margin-right: 3px;
+  color: var(--ok);
+  font-weight: 700;
+}
+
+/* what the dialog is about: text, a command, a diff, the answers given */
+.question-card .q-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.question-card .q-body.folded {
+  max-height: 15.5em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+
+.question-card.compact .q-body.folded {
+  max-height: 6.5em;
+}
+
+.question-card .q-more {
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.question-card .q-body-wrap {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.question-card .q-prose {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.question-card .q-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.question-card .q-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.question-card .q-code.q-screen {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question-card.compact .q-code {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.question-card .q-diff .q-line {
+  display: block;
+  margin: 0 -10px;
+  padding: 0 10px;
+}
+
+.question-card .q-diff .q-line.add {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.question-card .q-diff .q-line.del {
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+}
+
+.question-card .q-answers {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--bg-sunken);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12.5px;
-  color: var(--text-soft);
+  font-size: 13.5px;
 }
 
-.question-card.compact .q-detail {
-  max-height: 72px;
-  padding: 6px 8px;
+.question-card .q-answers dt {
+  color: var(--text-faint);
+}
+
+.question-card .q-answers dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .question-card .q-options {
@@ -975,6 +1116,42 @@ button.q-opt.q-decline:hover:not(:disabled) {
   flex: 1;
   min-width: 0;
   height: 32px;
+}
+
+/* options to tick together */
+.q-box {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+}
+
+.q-opt.q-check[aria-checked='true'] {
+  border-color: var(--accent);
+}
+
+.q-opt.q-check[aria-checked='true'] .q-box {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.q-opt.q-check[aria-checked='true'] .q-box::after {
+  content: '✓';
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--bg);
+}
+
+.question-card .q-multi-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12.5px;
 }
 
 /* while an answer is on its way, and once it got there */

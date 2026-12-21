@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Use your AskUserQuestion tool exactly once with TWO questions in the same call: 1) header 'Farbe', question 'Welche
+  Farbe soll das Logo haben?', options Rot/Grün/Blau with short descriptions; 2) header 'Extras', question 'Welche
+  Extras möchtest du?', multiSelect true, options Schatten/Rahmen/Animation. Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Farbe   Extras   Submit
+
+  Welche Farbe soll das Logo haben?
+  ❯ 1. Rot
+       Kräftige, auffällige Farbe für Energie und Aufmerksamkeit
+    2. Grün
+       Frische, natürliche Farbe für Wachstum und Stabilität
+    3. Blau
+       Ruhige, vertrauenswürdige Farbe für einen seriösen Eindruck
+    4. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Use your AskUserQuestion tool exactly once with TWO questions in the same call: 1) header 'Farbe', question 'Welche
+  Farbe soll das Logo haben?', options Rot/Grün/Blau with short descriptions; 2) header 'Extras', question 'Welche
+  Extras möchtest du?', multiSelect true, options Schatten/Rahmen/Animation. Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Farbe ✔   Extras ✔   Submit
+
+  Welche Extras möchtest du?
+    1. [✔] Schatten
+           Dezenter Schlagschatten hinter dem Logo
+    2. [ ] Rahmen
+           Umrandung um das Logo
+    3. [✔] Animation
+           Bewegter Effekt beim Laden oder Hovern
+    4. [ ] Type something else
+  ❯    Next
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel

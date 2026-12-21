@@ -1,0 +1,40 @@
+user@dev:~/demo# agy --settings '{"toolPermission":"request-review"}'
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       user@example.com (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (High)
+   ▄▀▀    ▀▀▄     ~/demo
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> In math.js rename the function add to sum and add a JSDoc comment above it.
+
+○ Thought for 3.1s (Target repository file structure needs mapping to locate target math module and associated tes...)
+● Explored 1 file (math.js)
+● Ran (ls -la /home/me/demo)
+● Explored 1 file (notes.json)
+● Edited 1 file (math.js)
+● Calling 1 MCP tool (notes/save_note) (ctrl+o to expand)
+
+Pending edit
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/home/me/demo/math.js  +7 -1
+  1  -  export function add(a, b) {
+  1  +  /**
+  2  +   * Returns the sum of two numbers.
+  3  +   * @param {number} a - The first number.
+  4  +   * @param {number} b - The second number.
+  5  +   * @returns {number} The sum of `a` and `b`.
+  6  +   */
+  7  +  export function sum(a, b) {
+  8       return a + b;
+  9     }
+
+  shift+tab to auto-approve file edits
+Accept this file edit?
+> 1. Yes, accept this change
+  2. No, reject this change
+
+  ↑/↓ Navigate · f full diff
+esc to cancel                                                                                      Gemini Helium · high
