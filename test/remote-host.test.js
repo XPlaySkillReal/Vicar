@@ -134,3 +134,33 @@ test('remote host: private folder and the vicar command over an SSH remote forwa
     server.close();
   }
 });
+
+test('attachments reach an agent on another machine over the real SSH connection, byte for byte', async () => {
+  const { Attachments } = await import('../src/attachments.js');
+  const { Readable } = await import('node:stream');
+  const crypto = await import('node:crypto');
+  const server = await startSsh();
+  const transport = new SshTransport({
+    host: '127.0.0.1',
+    port: server.address().port,
+    username: 'dev',
+    hostKey: fingerprint,
+    socketPath: '/nonexistent/herdr.sock',
+    auth: { type: 'password', password: 'pw-123456' },
+  });
+  await transport.connect();
+  try {
+    const store = new Attachments({ dir: path.join(dir, 'attachments') });
+    const bytes = crypto.randomBytes(3 * 1024 * 1024); // binary, and more than one SSH window
+    const meta = await store.receive(Readable.from([bytes.subarray(0, 1e6), bytes.subarray(1e6)]), { name: 'core dump.bin' });
+    fs.mkdirSync(path.join(fakeHome, 'proj'));
+    const machine = { kind: 'ssh', label: 'box', transport };
+    const [placed] = await store.deliver([meta.id], { machine, dir: '~/proj' });
+    assert.equal(placed.path, path.join(fakeHome, 'proj', '.vicar', 'attachments', `${meta.id.slice(0, 6)}-core_dump.bin`));
+    assert.ok(fs.readFileSync(placed.path).equals(bytes));
+    assert.equal(fs.readFileSync(path.join(fakeHome, 'proj', '.vicar', '.gitignore'), 'utf8'), '*\n');
+  } finally {
+    transport.close();
+    server.close();
+  }
+});
