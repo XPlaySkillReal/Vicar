@@ -3275,3 +3275,19 @@ textarea.input.sf-input {
     padding: 0 8px;
   }
 }
+
+/* Settings → New sessions: agent, model, effort level */
+.agent-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 170px;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 0;
+}
+
+@media (max-width: 760px) {
+  .agent-row {
+    grid-template-columns: 1fr;
+    margin: 16px 0;
+  }
+}

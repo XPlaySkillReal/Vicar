@@ -19,10 +19,11 @@ export async function readPane(machine, paneId, { agent = false, ...params }) {
 }
 
 /** A new shell pane: a tab in the workspace of that name, else a new workspace. Returns its id. */
-export async function openPane(machine, { workspaceLabel, cwd, tabLabel }) {
+export async function openPane(machine, { workspaceLabel, cwd, tabLabel, env = {} }) {
   const ws = machine.snapshot.workspaces.find((w) => w.label === workspaceLabel);
+  const more = Object.keys(env).length ? { env } : {};
   const res = ws
-    ? await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: tabLabel, focus: false })
-    : await machine.call('workspace.create', { cwd, label: workspaceLabel, focus: false });
+    ? await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: tabLabel, focus: false, ...more })
+    : await machine.call('workspace.create', { cwd, label: workspaceLabel, focus: false, ...more });
   return res.root_pane.pane_id;
 }

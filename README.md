@@ -77,6 +77,8 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Answer questions.** When an agent is blocked, Vicar reads the question off the screen, says it, and shows the options as buttons. It never picks one on its own.
 
+**Choose the default** agent, model and effort level for new sessions under *Settings → New sessions*. It applies whenever you name none ("start Claude in the shop project"); "with Opus on high" wins for that session. This works for every supported agent; for Cursor, Devin and Letta the level is part of the model's name.
+
 **Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. Refine it by hand or by asking; every version stays in the library.
 
 - **The switch** next to *Souffleur* in the sidebar (and at the top of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so.

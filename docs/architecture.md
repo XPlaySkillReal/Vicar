@@ -80,6 +80,10 @@ Not touched: what you type into a session, *Send when done*, answers to question
 
 **Learning.** Edits, corrections, follow-up instructions and rating comments are kept as feedback. After two new ones and a minute of quiet (or on request) one call looks for a preference that shows at least twice and proposes a rule. It is used only after you approve it; every change is in a ledger and can be undone.
 
+## Model and effort of new sessions
+
+`vicar start` takes `--model` and `--effort`; what is missing comes from `settings.sessions` (default agent, model and level per agent). `startOptions` in `harnesses.js` turns the choice into what the agent understands, as documented by each agent: start options (most), a variable for the pane (Kimi's level, Mastra Code's model, OpenCode's and Kilo's inline config), a settings file in Vicar's own folder (Factory Droid), or a slash command typed once the agent is ready (levels of Qwen Code, Mastra Code and Maki; Qwen Code and Maki keep that level for later sessions, too). A model named for one session does not inherit the level meant for the default model. If the choice cannot be set, the agent starts with its own default and the orchestrator is told. The orchestrator's own model uses the same function.
+
 ## Questions
 
 herdr reports *that* an agent needs attention (status `blocked`, from its screen detection or the agent's hooks); what it asks exists only in the terminal. On the transition to `blocked`, `herdr/questions.js` reads the visible screen twice (`pane.read`, plain text and ANSI) and `herdr/question.js` parses it:

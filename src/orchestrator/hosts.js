@@ -10,6 +10,7 @@
 // Every call carries a random bearer token. It sits in a 0600 file in that
 // folder, never on a command line.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -37,6 +38,8 @@ function instructionFiles(instructions) {
     'GEMINI.md': '@AGENTS.md\n',
   };
 }
+
+const keptName = (name, content) => `.vicar/${name}-${createHash('sha256').update(content).digest('hex').slice(0, 12)}.json`;
 
 // --- local ----------------------------------------------------------------------
 
@@ -106,6 +109,14 @@ export class LocalHost {
       codex ? run('codex', ['login', 'status']).then((r) => r.code === 0) : null,
     ]);
     return { claude: c, codex: x };
+  }
+
+  /** Keep a small settings file for an agent Vicar starts; the same content is the same file. Returns its path. */
+  async keepFile(name, content) {
+    const file = path.join(await this.workDir(), keptName(name, content));
+    ensureDir(path.dirname(file));
+    writeFileAtomic(file, content);
+    return file;
   }
 
   /**
@@ -256,6 +267,12 @@ export class RemoteHost {
   async writeFile(file, content, mode = '600') {
     const r = await this.runScript(`umask 077 && mkdir -p "$(dirname ${shQuote(file)})" && cat > ${shQuote(file)} && chmod ${mode} ${shQuote(file)}`, { input: content });
     if (r.code !== 0) throw new Error(`Cannot write to ${this.label}: ${r.stderr.trim() || r.code}`);
+  }
+
+  async keepFile(name, content) {
+    const file = `${await this.workDir()}/${keptName(name, content)}`;
+    await this.writeFile(file, content);
+    return file;
   }
 
   async install({ token, instructions, files = () => ({}) }) {

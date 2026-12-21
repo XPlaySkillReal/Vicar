@@ -24,9 +24,9 @@ const COMMANDS = {
   start: {
     tool: 'start_agent',
     pos: ['kind', 'cwd'],
-    flags: { name: 'name', machine: 'machine', prompt: 'prompt', placement: 'placement', target: 'target', args: 'args:list' },
-    usage: 'start <kind> <folder> [--name N] [--machine M] [--prompt "<task>"] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
-    help: 'Start a new agent (claude, codex, opencode, agy, pi, copilot, cursor, qwen, ...) in a folder, optionally with a first task.',
+    flags: { name: 'name', machine: 'machine', prompt: 'prompt', model: 'model', effort: 'effort', placement: 'placement', target: 'target', args: 'args:list' },
+    usage: 'start <kind|default> <folder> [--name N] [--machine M] [--prompt "<task>"] [--model M] [--effort E] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
+    help: 'Start a new agent (claude, codex, opencode, agy, pi, copilot, cursor, qwen, ...) in a folder, optionally with a first task. "default" is the agent the user set as their default. Without --model and --effort it gets the model and effort the user set for that agent: pass them only when the user named one.',
   },
   wait: { tool: 'wait_for_session', pos: ['session'], flags: { timeout: 'timeout_seconds:int' }, usage: 'wait <session> [--timeout SECONDS]', help: 'Wait until an agent stops working (max 300 s). Only when the user wants to wait.' },
   answer: {

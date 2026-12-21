@@ -43,6 +43,7 @@ export class Orchestrator extends EventEmitter {
       usage,
       attachments,
       souffleur,
+      hostFor: (m) => this.hostFor(m),
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.bridge = new ToolBridge({ cli: (argv, stdin) => this.runCliCommand(argv, stdin) });

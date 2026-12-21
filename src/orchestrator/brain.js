@@ -12,7 +12,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LOCAL_ID } from '../herdr/fleet.js';
 import { agentStatus, openPane, readPane } from '../herdr/pane.js';
-import { AGENT_KINDS, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind } from './harnesses.js';
+import { AGENT_KINDS, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind, startOptions } from './harnesses.js';
 import { promptAgent, readyAfterTrust, startInPane } from './launch.js';
 
 export { trustKeys } from './launch.js';
@@ -134,7 +134,7 @@ export class HerdrBrain {
       this.stopOld(machine);
       // The old agent is gone; if the new one fails to start, nothing runs.
       this.state = null;
-      paneId = await this.startAgent(machine, kind, dir, cli, cfg.args, model);
+      paneId = await this.startAgent(machine, kind, dir, cli, cfg.args, await startOptions(kind, { model }, () => host));
       this.turns = 0;
       this.primed = false;
       this.adopted = false;
@@ -195,10 +195,10 @@ export class HerdrBrain {
     );
   }
 
-  async startAgent(machine, kind, dir, cli, extra, model) {
-    const paneId = await openPane(machine, { workspaceLabel: WORKSPACE_LABEL, cwd: dir, tabLabel: 'orchestrator' });
+  async startAgent(machine, kind, dir, cli, extra, start) {
+    const paneId = await openPane(machine, { workspaceLabel: WORKSPACE_LABEL, cwd: dir, tabLabel: 'orchestrator', env: start.env });
     try {
-      await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: harnessArgs(kind, cli, extra, model) });
+      await startInPane(machine, { name: BRAIN_NAME, kind, paneId, args: [...start.args, ...harnessArgs(kind, cli, extra)] });
       await this.waitReady(machine, paneId, dir, kind);
     } catch (err) {
       await this.closePane(machine, paneId);

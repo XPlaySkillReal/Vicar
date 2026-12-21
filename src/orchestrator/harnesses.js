@@ -13,11 +13,21 @@
 
 const json = (v) => JSON.stringify(v, null, 2) + '\n';
 
-// Choosing the model: `model.flag` is the agent's start option for it. Where
-// the agent can list its models, `model.list` is the command (arguments to its
-// program) and how to read its output; `model.suggest` are names it always
-// takes. Agents without `model` pick their model themselves (their own
-// settings, or the extra start options).
+// Choosing model and effort for a session (startOptions below), as each agent
+// documents it. Nothing here changes the agent's saved settings, except where
+// its own slash command does (Qwen Code and Maki remember the last level):
+//   model.flag     start option for the model; model.env a variable for it
+//   model.list     the command (arguments to its program) that lists models,
+//                  and how to read its output; model.suggest: names it always takes
+//   effort.levels  what it can be set to; a model may support fewer of them
+//   effort.flag    start option for the level, or effort.args(level),
+//                  effort.env (a variable), effort.command(level): a slash
+//                  command Vicar types once the agent is ready
+//   effort: null   the level is part of the model's name (model.hint says so)
+//   sub            the subcommand that takes these options
+//   start          everything at once, for agents that need a settings text or file
+const L = ['low', 'medium', 'high', 'xhigh', 'max'];
+const IN_NAME = 'model name, with its level, e.g. gpt-5.5-high';
 const lines = (out) => out.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.:/@-]+$/.test(l)).map((id) => ({ id }));
 const tabbed = (out) =>
   out
@@ -25,6 +35,17 @@ const tabbed = (out) =>
     .map((l) => l.split('\t'))
     .filter(([id, label]) => label && /^[\w.:/@-]+$/.test(id.trim()))
     .map(([id, label]) => ({ id: id.trim(), label: label.trim() }));
+
+const dashed = (out) =>
+  out
+    .split('\n')
+    .map((l) => /^([\w.:/@-]+)\s+-\s+(.+)$/.exec(l.trim()))
+    .filter(Boolean)
+    .map(([, id, label]) => ({ id, label: label.replace(/\s*\((current|default)[^)]*\)/gi, '') }));
+
+/** OpenCode and Kilo: the level ("variant") belongs to the agent mode that starts, in the config they read from a variable. */
+const inlineConfig = (variable, mode) => ({ model, effort }) =>
+  model ? { env: { [variable]: JSON.stringify({ model, agent: { [mode]: { model, ...(effort ? { variant: effort } : {}) } } }) } } : {};
 
 export const HARNESSES = {
   claude: {
@@ -34,6 +55,7 @@ export const HARNESSES = {
     args: (cli) => ['--allowedTools', `Bash(${cli}:*)`],
     login: 'claude auth login',
     model: { flag: '--model', suggest: ['fable', 'opus', 'sonnet', 'haiku'] },
+    effort: { levels: L, flag: '--effort' },
   },
   codex: {
     glyph: 'Cx',
@@ -44,6 +66,7 @@ export const HARNESSES = {
     args: () => ['--sandbox', 'workspace-write', '--ask-for-approval', 'never', '-c', 'sandbox_workspace_write.network_access=true'],
     login: 'codex login',
     model: { flag: '--model' },
+    effort: { levels: ['minimal', ...L, 'ultra'], args: (level) => ['-c', `model_reasoning_effort=${level}`] },
   },
   opencode: {
     glyph: 'Oc',
@@ -51,7 +74,10 @@ export const HARNESSES = {
     bin: 'opencode',
     // Other shell commands ask first.
     files: (cli) => ({ 'opencode.json': json({ $schema: 'https://opencode.ai/config.json', permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
-    model: { flag: '--model', list: { args: ['models'], parse: lines }, hint: 'provider/model' },
+    // OpenCode 2 has no --model and reads the variable only in a server of its own.
+    model: { list: { args: ['models'], parse: lines }, hint: 'provider/model' },
+    effort: { levels: ['none', 'minimal', ...L], needsModel: true },
+    start: async (choice, { major }) => ({ ...inlineConfig('OPENCODE_CONFIG_CONTENT', 'build')(choice), args: choice.model && (await major()) >= 2 ? ['--standalone'] : [] }),
   },
   agy: {
     short: 'Antigravity', glyph: 'Ag',
@@ -61,21 +87,24 @@ export const HARNESSES = {
     args: (cli) => ['--settings', JSON.stringify({ permissions: { allow: [`command(${cli})`] } })],
     login: 'agy login',
     model: { flag: '--model', list: { args: ['models'], parse: tabbed } },
+    effort: { levels: ['none', ...L], flag: '--effort' },
   },
-  pi: { glyph: 'Pi', label: 'pi', bin: 'pi', model: { flag: '--model' } }, // no permission prompts
+  pi: { glyph: 'Pi', label: 'pi', bin: 'pi', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', ...L], flag: '--thinking' } }, // no permission prompts
   copilot: {
     short: 'Copilot', glyph: 'Co',
     label: 'GitHub Copilot CLI',
     bin: 'copilot',
     args: (cli) => ['--allow-tool', `shell(${cli}:*)`],
-    model: { flag: '--model' },
+    model: { flag: '--model', suggest: ['auto'] },
+    effort: { levels: L, flag: '--effort' },
   },
   cursor: {
     short: 'Cursor', glyph: 'Cu',
     label: 'Cursor CLI',
     bin: 'cursor-agent',
     files: (cli) => ({ '.cursor/cli.json': json({ permissions: { allow: [`Shell(${cli})`, 'Shell(vicar)'], deny: [] } }) }),
-    model: { flag: '--model' },
+    model: { flag: '--model', list: { args: ['models'], parse: dashed }, hint: IN_NAME },
+    effort: null,
   },
   qwen: {
     glyph: 'Qw',
@@ -83,6 +112,7 @@ export const HARNESSES = {
     bin: 'qwen',
     args: (cli) => ['--allowed-tools', `Bash(${cli})`, `Bash(${cli} *)`],
     model: { flag: '--model' },
+    effort: { levels: L, command: (level) => `/effort ${level}` },
   },
   amp: {
     glyph: 'Am',
@@ -93,47 +123,61 @@ export const HARNESSES = {
         'amp.permissions': [cli, `${cli} *`].map((cmd) => ({ tool: 'Bash', matches: { cmd }, action: 'allow' })),
       }),
     }),
+    model: { flag: '--model', hint: 'provider/model' },
+    effort: { levels: ['none', 'minimal', ...L], flag: '--effort' },
   },
   droid: {
     short: 'Droid', glyph: 'Dr',
     label: 'Factory Droid',
     bin: 'droid',
     files: (cli) => ({ '.factory/settings.json': json({ commandAllowlist: [cli] }) }),
+    model: {},
+    effort: { levels: ['off', 'none', 'minimal', ...L] },
+    // Its options for these only work in `droid exec`; a session takes them from a settings file.
+    start: async ({ model, effort }, { file }) => (model || effort ? { args: ['--settings', await file('droid', json({ ...(model ? { model } : {}), ...(effort ? { reasoningEffort: effort } : {}) }))] } : {}),
   },
   kilo: {
     short: 'Kilo', glyph: 'Kl',
     label: 'Kilo CLI',
     bin: 'kilo',
     files: (cli) => ({ '.kilo/kilo.json': json({ permission: { bash: { '*': 'ask', [cli]: 'allow', [`${cli} *`]: 'allow' } } }) }),
-    model: { flag: '--model', list: { args: ['models'], parse: lines }, hint: 'provider/model' },
+    model: { list: { args: ['models'], parse: lines }, hint: 'provider/model' },
+    effort: { levels: ['none', 'minimal', ...L], needsModel: true },
+    start: inlineConfig('KILO_CONFIG_CONTENT', 'code'),
   },
   letta: {
     glyph: 'Le',
     label: 'Letta Code',
     bin: 'letta',
     files: (cli) => ({ '.letta/settings.json': json({ permissions: { allow: [`Bash(${cli}:*)`] } }) }),
+    model: { flag: '--model', hint: IN_NAME },
+    effort: null,
   },
   qodercli: {
     short: 'Qoder', glyph: 'Qo',
     label: 'Qoder CLI',
     bin: 'qodercli',
     files: (cli) => ({ '.qoder/settings.json': json({ permissions: { allow: [`Bash(${cli})`, `Bash(${cli}:*)`] } }) }),
+    model: { flag: '--model', suggest: ['auto', 'ultimate', 'performance', 'efficient'] },
+    effort: { levels: L, flag: '--reasoning-effort' },
   },
   devin: {
     short: 'Devin', glyph: 'Dv',
     label: 'Devin CLI',
     bin: 'devin',
     files: (cli) => ({ '.devin/config.json': json({ permissions: { allow: [`Exec(${cli})`] } }) }),
+    model: { flag: '--model', suggest: ['opus', 'sonnet', 'swe', 'gpt', 'codex', 'gemini'] },
+    effort: null,
   },
-  hermes: { short: 'Hermes', glyph: 'He', label: 'Hermes Agent', bin: 'hermes' }, // only asks for dangerous commands
-  kimi: { glyph: 'Ki', label: 'Kimi Code', bin: 'kimi' },
-  kiro: { short: 'Kiro', glyph: 'Kr', label: 'Kiro CLI', bin: 'kiro-cli' },
-  grok: { short: 'Grok', glyph: 'Gk', label: 'Grok Build', bin: 'grok' },
-  cline: { short: 'Cline', glyph: 'Cn', label: 'Cline CLI', bin: 'cline' },
-  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp', model: { flag: '--model' } }, // no permission prompts
-  mastracode: { glyph: 'Ma', label: 'Mastra Code', bin: 'mastracode' },
-  maki: { glyph: 'Mk', label: 'Maki', bin: 'maki' },
-  muse: { glyph: 'Mu', label: 'Muse Code', bin: 'muse' },
+  hermes: { short: 'Hermes', glyph: 'He', label: 'Hermes Agent', bin: 'hermes', sub: 'chat', model: { flag: '--model', hint: 'provider/model' }, effort: { levels: ['none', 'minimal', ...L, 'ultra'], flag: '--reasoning' } }, // only asks for dangerous commands
+  kimi: { glyph: 'Ki', label: 'Kimi Code', bin: 'kimi', model: { flag: '--model' }, effort: { levels: L, env: 'KIMI_MODEL_THINKING_EFFORT' } },
+  kiro: { short: 'Kiro', glyph: 'Kr', label: 'Kiro CLI', bin: 'kiro-cli', sub: 'chat', model: { flag: '--model' }, effort: { levels: L, flag: '--effort' } },
+  grok: { short: 'Grok', glyph: 'Gk', label: 'Grok Build', bin: 'grok', model: { flag: '--model' }, effort: { levels: L, flag: '--effort' } },
+  cline: { short: 'Cline', glyph: 'Cn', label: 'Cline CLI', bin: 'cline', model: { flag: '--model' }, effort: { levels: ['none', 'low', 'medium', 'high', 'xhigh'], flag: '--thinking' } },
+  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'auto'], flag: '--thinking' } }, // no permission prompts
+  mastracode: { glyph: 'Ma', label: 'Mastra Code', bin: 'mastracode', model: { env: 'MASTRACODE_MODEL_ID', hint: 'provider/model' }, effort: { levels: ['off', ...L], command: (level) => `/think ${level}` } },
+  maki: { glyph: 'Mk', label: 'Maki', bin: 'maki', model: { flag: '--model', hint: 'provider/model' }, effort: { levels: ['off', 'adaptive', 'minimal', ...L], command: (level) => `/thinking ${level}` } },
+  muse: { glyph: 'Mu', label: 'Muse Code', bin: 'muse', model: { flag: '--model' }, effort: { levels: ['none', 'minimal', ...L, 'ultra'], flag: '--reasoning-effort' } },
 };
 
 /**
@@ -155,21 +199,65 @@ export function harnessBin(kind) {
   return HARNESSES[kind]?.bin ?? kind;
 }
 
-/**
- * Start options for the orchestrator agent: Vicar's defaults, the chosen model
- * and the user's extra arguments (last, so they win where an agent lets a
- * later option override an earlier one).
- */
-export function harnessArgs(kind, cli, extra = '', model = '') {
-  const flag = HARNESSES[kind]?.model?.flag;
-  return [...(HARNESSES[kind]?.args?.(cli) ?? []), ...(flag && model ? [flag, model] : []), ...splitArgs(extra)];
+/** Start options for the orchestrator agent: Vicar's own, then the user's extra arguments. */
+export function harnessArgs(kind, cli, extra = '') {
+  return [...(HARNESSES[kind]?.args?.(cli) ?? []), ...splitArgs(extra)];
 }
 
-/** Whether Vicar can choose this agent's model, and how to find the names. */
+/** What a model name may look like: it goes on a command line. */
+export const MODEL_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _.:/@#+=,()[\]-]{0,120}$/u;
+
+/** Throws when this agent cannot be started like that. */
+export function checkChoice(kind, { model, effort }) {
+  const h = HARNESSES[kind];
+  if (model && !MODEL_NAME.test(model)) throw new Error(`"${model}" is not a model name.`);
+  if (!effort) return;
+  if (!h.effort) throw new Error(`${h.label} has no separate effort level: it is part of the model's name.`);
+  if (!h.effort.levels.includes(effort)) throw new Error(`${h.label} does not know the effort level "${effort}". It takes: ${h.effort.levels.join(', ')}.`);
+  if (h.effort.needsModel && !model) throw new Error(`${h.label} takes an effort level only together with a model.`);
+}
+
+/**
+ * How to start an agent with a model and an effort level (either may be empty):
+ * arguments that go before any others, variables for its pane, and slash
+ * commands to type once it is ready.
+ * @param {() => object} getHost  the machine it starts on (hosts.js); only asked if needed, may throw
+ * @returns {Promise<{args: string[], env: object, commands: string[]}>}
+ */
+export async function startOptions(kind, { model = '', effort = '' }, getHost) {
+  const h = HARNESSES[kind];
+  const out = { args: [], env: {}, commands: [] };
+  if (!h || (!model && !effort)) return out;
+  if (h.start) {
+    const major = async () => {
+      try {
+        return Number(/(\d+)\.\d+/.exec(await getHost().runCommand(h.bin, ['--version'], { timeoutMs: 15000 }))?.[1] ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    return { ...out, ...(await h.start({ model, effort }, { major, file: (name, text) => getHost().keepFile(name, text) })) };
+  }
+  if (model) {
+    if (h.model.env) out.env[h.model.env] = model;
+    else out.args.push(h.model.flag, model);
+  }
+  if (effort && h.effort) {
+    const e = h.effort;
+    if (e.flag) out.args.push(e.flag, effort);
+    else if (e.args) out.args.push(...e.args(effort));
+    else if (e.env) out.env[e.env] = effort;
+    else out.commands.push(e.command(effort));
+  }
+  if (h.sub && out.args.length) out.args.unshift(h.sub);
+  return out;
+}
+
+/** What can be chosen for this agent, and how to find the names. */
 export function modelSupport(kind) {
-  const m = HARNESSES[kind]?.model;
+  const { model: m, effort: e } = HARNESSES[kind] ?? {};
   if (!m) return null;
-  return { flag: m.flag, canList: Boolean(m.list), suggest: (m.suggest ?? []).map((id) => ({ id })), hint: m.hint ?? null };
+  return { canList: Boolean(m.list), suggest: (m.suggest ?? []).map((id) => ({ id })), hint: m.hint ?? null, efforts: e?.levels ?? [], effortNeedsModel: Boolean(e?.needsModel) };
 }
 
 const modelCache = new Map(); // `${host.id}:${kind}` -> { at, models }

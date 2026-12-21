@@ -22,7 +22,7 @@ import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, listModels, modelSupport } from './orchestrator/harnesses.js';
+import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { Souffleur } from './souffleur/souffleur.js';
@@ -572,7 +572,7 @@ export async function createApp() {
 
   r.on('PUT', '/api/settings', (ctx) => {
     const patch = ctx.body ?? {};
-    const allowed = ['language', 'orchestrator', 'voice', 'notifications', 'memory', 'souffleur', 'ui', 'server'];
+    const allowed = ['language', 'orchestrator', 'sessions', 'voice', 'notifications', 'memory', 'souffleur', 'ui', 'server'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
     if (clean.language !== undefined) {
       if (!Object.hasOwn(LANGUAGES, clean.language)) throw httpError(400, 'Unknown language.');
@@ -595,6 +595,16 @@ export async function createApp() {
       if ([on, learning].some((v) => v !== undefined && typeof v !== 'boolean')) throw httpError(400, 'Expected true or false.');
       if (name !== undefined && !/^[a-z0-9][\w.:[\]-]{0,60}$/i.test(name)) throw httpError(400, tr('That is not a model name.'));
       clean.souffleur = Object.fromEntries(Object.entries({ orchestrator: on, learning, model: name }).filter(([, v]) => v !== undefined));
+    }
+    if (clean.sessions) {
+      const { agent, models = {}, efforts = {} } = clean.sessions;
+      if (agent && !isKnownKind(agent)) throw httpError(400, 'Unknown agent.');
+      for (const [kind, v] of [...Object.entries(models), ...Object.entries(efforts)]) {
+        if (!isKnownKind(kind) || typeof v !== 'string') throw httpError(400, 'Unknown agent.');
+      }
+      for (const m of Object.values(models)) if (m && !MODEL_NAME.test(m)) throw httpError(400, tr('That is not a model name.'));
+      for (const [kind, e] of Object.entries(efforts)) if (e && !modelSupport(kind).efforts.includes(e)) throw httpError(400, 'Unknown effort level.');
+      clean.sessions = { ...(agent !== undefined ? { agent: agent || '' } : {}), models, efforts };
     }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
@@ -851,6 +861,7 @@ export async function createApp() {
       used: used.get(kind) ?? 0,
       login: HARNESSES[kind]?.login ?? null,
       model: Boolean(modelSupport(kind)),
+      ...modelSupport(kind),
     }));
     return { machines, machine: { id: machine.id, label: machine.label }, kinds, error };
   });
@@ -864,7 +875,7 @@ export async function createApp() {
     const machine = fleet.get(ctx.query.get('machine') || LOCAL_ID);
     if (!machine) return { kind, supported: true, ...support, models: support.suggest, error: tr('That machine is not connected to Vicar.') };
     const { models, error } = await listModels(orchestrator.hostFor(machine), kind, { refresh: ctx.query.get('refresh') === '1' });
-    return { kind, supported: true, hint: support.hint, canList: support.canList, models, error };
+    return { kind, supported: true, ...support, models, error };
   });
 
   r.on('GET', '/api/voice', () => voiceStatus());

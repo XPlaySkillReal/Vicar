@@ -48,6 +48,14 @@ export const DEFAULT_SETTINGS = {
     language: 'English',
     confirmDangerous: true,
   },
+  sessions: {
+    // Agents the orchestrator starts for you, unless you name something else.
+    // agent = '' (the one that machine uses most) or a kind; per kind the model
+    // and effort level, missing or empty = the agent's own default.
+    agent: '',
+    models: {},
+    efforts: {},
+  },
   voice: {
     // ptt = push to talk, handsfree = continuous listening
     mode: 'ptt',

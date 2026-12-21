@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { HerdrError } from '../herdr/rpc.js';
 import { openPane, readPane } from '../herdr/pane.js';
 import { describeQuestion } from '../herdr/question.js';
-import { AGENT_KINDS, harnessLabel } from './harnesses.js';
+import { AGENT_KINDS, HARNESSES, checkChoice, detectHarnesses, harnessLabel, startOptions } from './harnesses.js';
 import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
 import { attachmentIds, withAttachments } from '../attachments.js';
@@ -146,6 +146,32 @@ async function deliverPrompt({ text, attach }, { tasks, attachments }, { machine
   return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
 }
 
+/** The agent for "default": the one set in the settings, else the one this machine uses most, else the first installed. */
+async function defaultKind(machine, settings, hostFor) {
+  const set = settings.get().sessions?.agent;
+  if (set) return set;
+  const counts = new Map();
+  for (const a of machine.snapshot.agents) if (AGENT_KINDS.includes(a.agent) && a.name !== 'vicar') counts.set(a.agent, (counts.get(a.agent) ?? 0) + 1);
+  const used = [...counts].sort((x, y) => y[1] - x[1])[0]?.[0];
+  if (used) return used;
+  const found = await Promise.resolve().then(() => detectHarnesses(hostFor(machine))).catch(() => null);
+  const kind = AGENT_KINDS.find((k) => found?.get(k)?.installed && found.get(k).signedIn !== false);
+  if (!kind) throw new Error(`No default agent is set and none was found on ${machine.label}. Ask the user which agent to start.`);
+  return kind;
+}
+
+/** What was named wins; the rest comes from the settings. A named model does not get the level meant for another one. */
+function chooseModel(kind, { model, effort, args }, settings) {
+  const named = { model: String(model ?? '').trim(), effort: String(effort ?? '').trim().toLowerCase() };
+  checkChoice(kind, { ...named, model: named.model || settings.get().sessions?.models?.[kind] });
+  const { models = {}, efforts = {} } = settings.get().sessions ?? {};
+  const inArgs = args.some((a) => /^(-m|--model)(=|$)/.test(a));
+  if (inArgs) return { model: '', effort: HARNESSES[kind].effort?.needsModel ? '' : named.effort };
+  const chosen = { model: named.model || models[kind] || '', effort: named.effort || (named.model ? '' : efforts[kind]) || '' };
+  if (HARNESSES[kind].effort?.needsModel && !chosen.model) chosen.effort = '';
+  return chosen;
+}
+
 // --- tool implementations ---------------------------------------------------
 
 const IMPL = {
@@ -205,13 +231,23 @@ const IMPL = {
     });
   },
 
-  async start_agent({ machine: machineRef, kind, cwd, name, prompt, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal }) {
+  async start_agent({ machine: machineRef, kind: wanted, cwd, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor }) {
     const machine = pickMachine(fleet, machineRef);
+    const kind = wanted === 'default' ? await defaultKind(machine, settings, hostFor) : wanted;
     if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
     if (!cwd || !(cwd.startsWith('/') || cwd.startsWith('~'))) throw new Error('cwd must be an absolute path or start with ~');
     const base = sanitizeName(name) ?? sanitizeName(`${kind}-${cwd.split('/').filter(Boolean).pop() ?? 'home'}`) ?? kind;
     const agentName = uniqueName(machine, base);
     if (!agentName) throw new Error('Could not find a free session name');
+    const choice = chooseModel(kind, { model, effort, args }, settings);
+    let start = { args: [], env: {}, commands: [] };
+    let note = '';
+    try {
+      start = await startOptions(kind, choice, () => hostFor(machine));
+    } catch (err) {
+      note = ` It runs with its own default model: the chosen one could not be set (${err.message}).`;
+    }
+    const env = Object.keys(start.env).length ? { env: start.env } : {};
     // With prompt rules on, the task is improved while the agent starts up.
     const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, signal }) : null;
 
@@ -219,22 +255,22 @@ const IMPL = {
     if (placement === 'new_tab') {
       const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === target || w.label?.toLowerCase() === String(target ?? '').toLowerCase());
       if (!ws) throw new Error(`Workspace "${target}" not found on ${machine.label}`);
-      const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: agentName, focus: false });
+      const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: agentName, focus: false, ...env });
       paneId = res.root_pane.pane_id;
     } else if (placement === 'split') {
       const { session: s } = fleet.resolve(target);
       if (s.machineId !== machine.id) throw new Error('Split target is on a different machine');
-      const res = await machine.call('pane.split', { target_pane_id: s.paneId, direction: 'right', cwd, focus: false });
+      const res = await machine.call('pane.split', { target_pane_id: s.paneId, direction: 'right', cwd, focus: false, ...env });
       paneId = res.pane.pane_id;
     } else {
       const label = cwd.split('/').filter(Boolean).pop() || agentName;
-      const res = await machine.call('workspace.create', { cwd, label, focus: false });
+      const res = await machine.call('workspace.create', { cwd, label, focus: false, ...env });
       paneId = res.root_pane.pane_id;
     }
 
     let ready;
     try {
-      await startInPane(machine, { name: agentName, kind, paneId, args });
+      await startInPane(machine, { name: agentName, kind, paneId, args: [...start.args, ...args] });
       // Started where the user asked: its "trust this folder?" question gets a yes.
       ready = await readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 });
     } catch (err) {
@@ -248,7 +284,12 @@ const IMPL = {
       const tail = await readTail(machine, paneId, 30);
       return `Started ${who} (session ${sessionId}) but it is waiting at a startup dialog before it can take prompts:\n${tail}\nAsk the user how to answer it.`;
     }
-    let out = `Started ${who} on ${machine.label} in ${cwd} (session ${sessionId}).`;
+    for (const text of start.commands) {
+      await sleep(1500); // see below
+      await machine.call('agent.prompt', { target: paneId, text }).catch((err) => (note += ` "${text}" did not work (${err.message}).`));
+    }
+    const how = note ? '' : [choice.model && `model ${choice.model}`, choice.effort && `effort ${choice.effort}`].filter(Boolean).join(', ');
+    let out = `Started ${who}${how ? ` (${how})` : ''} on ${machine.label} in ${cwd} (session ${sessionId}).${note}`;
     if (prompt?.trim()) {
       await sleep(1500); // a fresh agent can look idle a moment before its input box takes text
       const prepared = await preparing;

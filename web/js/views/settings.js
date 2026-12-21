@@ -8,6 +8,7 @@ import { getLanguage, LANGUAGES, tr } from '../i18n.js';
 const SECTIONS = [
   ['machines', 'Machines'],
   ['orchestrator', 'Orchestrator'],
+  ['sessions', 'New sessions'],
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
   ['phone', 'Phone app'],
@@ -29,6 +30,7 @@ const THEMES = [
 const USES = {
   machines: ['fleet', 'machines'],
   orchestrator: ['settings', 'orchestrator'],
+  sessions: ['settings'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices'],
@@ -611,6 +613,72 @@ class SettingsModal {
     }
   }
 
+  // ------------------------------------------------------------ new sessions
+  /** Which agent, model and effort level a session gets when you name none. */
+  render_sessions() {
+    const cfg = state.settings.sessions ?? { agent: '', models: {}, efforts: {} };
+    const machineId = state.settings.orchestrator.machine || 'local';
+    const info = this.agentInfo?.machineId === machineId ? this.agentInfo : null;
+    if (!info && !this.agentLoading) this.loadAgents(machineId);
+    const kinds = info?.kinds ?? [];
+    const save = (patch) => saveSettings({ sessions: patch }).then(() => this.renderSoon()).catch((err) => toastError(err));
+    const here = (k) => k.installed || k.used || k.kind === cfg.agent || cfg.models[k.kind] || cfg.efforts[k.kind];
+    const head = h(
+      'div.section',
+      h('h2', tr('New sessions')),
+      h('p', tr('What the orchestrator starts when you do not say which agent, model or effort level you want. What you name always wins.')),
+    );
+    if (!info) return [head, h('p.hint', tr('Checking which agents are installed…'))];
+    const row = (k) => {
+      const list = `models-${k.kind}`;
+      const models = h('datalist', { id: list }, k.suggest.map((m) => h('option', { value: m.id })));
+      let asked = false;
+      const load = async () => {
+        if (asked || !k.canList || !k.installed) return;
+        asked = true;
+        const res = await get(`/api/orchestrator/models?machine=${encodeURIComponent(machineId)}&kind=${encodeURIComponent(k.kind)}`).catch(() => null);
+        if (res) clear(models, res.models.map((m) => h('option', { value: m.id }, m.label && m.label !== m.id ? m.label : null)));
+      };
+      const model = h('input.input', {
+        value: cfg.models[k.kind] ?? '',
+        list,
+        placeholder: k.hint ? `${tr('The agent’s default')} (${k.hint})` : tr('The agent’s default'),
+        'aria-label': tr('Model for {agent}', { agent: k.label }),
+        onfocus: load,
+        onchange: (ev) => save({ models: { [k.kind]: ev.target.value.trim() } }),
+      });
+      const level = cfg.efforts[k.kind] ?? '';
+      const noModel = k.effortNeedsModel && !cfg.models[k.kind];
+      const effort = k.efforts.length
+        ? h(
+            'select.input',
+            { 'aria-label': tr('Effort level for {agent}', { agent: k.label }), disabled: noModel, title: noModel ? tr('Pick a model first.') : null, onchange: (ev) => save({ efforts: { [k.kind]: ev.target.value } }) },
+            [['', tr('Default level')], ...k.efforts.map((e) => [e, e])].map(([v, text]) => h('option', { value: v, selected: v === level }, text)),
+          )
+        : h('span.hint', tr('Level is part of the model name'));
+      return h('div.agent-row', h('strong', k.label), model, effort, models);
+    };
+    const others = kinds.filter((k) => !here(k));
+    return [
+      head,
+      info.error ? h('div.callout.bad', info.error) : null,
+      h(
+        'div.field',
+        { style: { maxWidth: '360px' } },
+        h('label', { for: 'default-agent' }, tr('Default agent')),
+        h(
+          'select.input#default-agent',
+          { onchange: (ev) => save({ agent: ev.target.value }) },
+          [['', tr('The one the machine uses most')], ...kinds.map((k) => [k.kind, k.installed ? k.label : `${k.label} (${tr('not found')})`])].map(([v, text]) => h('option', { value: v, selected: v === cfg.agent }, text)),
+        ),
+      ),
+      h('div.label', tr('Model and effort level per agent')),
+      kinds.filter(here).map(row),
+      others.length ? h('details.more', h('summary', tr('Other agents')), others.map(row)) : null,
+      h('p.hint', tr('Which levels work depends on the model. Sessions that already run keep theirs.')),
+    ];
+  }
+
   async loadAgents(machineId, refresh = false) {
     this.agentLoading = true;
     if (refresh) this.renderSoon();
@@ -621,7 +689,7 @@ class SettingsModal {
       this.agentInfo = { machineId, machines: this.agentInfo?.machines, kinds: [], error: err.message };
     } finally {
       this.agentLoading = false;
-      if (this.section === 'orchestrator') this.renderSoon();
+      if (this.section === 'orchestrator' || this.section === 'sessions') this.renderSoon();
     }
   }
 
