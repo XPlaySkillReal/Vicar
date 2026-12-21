@@ -567,3 +567,14 @@ test('the next question stays open while herdr briefly says "done"', async () =>
   assert.equal(res.status, 'blocked');
   assert.equal(questions.get('local/w1:p1').title, 'Welche Extras möchtest du?');
 });
+
+test('Claude Code: a question of several lines (with a bar beside it) is not taken for options', () => {
+  for (const [name, selected] of [['claude-multi-line', 0], ['claude-multi-line-submit', 5]]) {
+    const q = parseQuestion(read(name), read(name, 'ansi'));
+    assert.equal(q.title, 'Welches Studio-Mikrofon soll ich verbessern?');
+    assert.match(q.detail, /Geändert habe ich noch nichts\.$/);
+    assert.deepEqual(q.options.map((o) => o.label), ['„Studio Mikrofon“ am PC', 'Raummikrofon für Studio', 'Handy-App (Android)', 'Browser-Mikrofon', 'Type something else', 'Submit']);
+    assert.equal(q.selected, selected);
+    assert.equal(q.multi.submit.option, 5);
+  }
+});

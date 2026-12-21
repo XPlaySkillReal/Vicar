@@ -50,6 +50,11 @@ function unbox(line) {
     .replace(/\s+$/, '');
 }
 
+/** Where a line's left border stands, or -1. */
+function barOf(line) {
+  return BORDER.exec(line)?.[1].length ?? -1;
+}
+
 function indent(line) {
   return line.length - line.trimStart().length;
 }
@@ -190,11 +195,14 @@ function vertical(lines, last) {
       const ch = line[markerCol];
       return (ch === m[2] || UNSELECTED.has(ch)) && indent(line.slice(markerCol + 1)) + markerCol + 1 === col;
     };
-    const belongs = (line) => line.trim() && (isOption(line) || indent(line) > col);
+    // Claude Code draws a bar beside a question of several lines, right above
+    // the options and level with them: what is framed differently is not one.
+    const bar = barOf(lines.raw[i]);
+    const belongs = (k) => lines[k].trim() && barOf(lines.raw[k]) === bar && (isOption(lines[k]) || indent(lines[k]) > col);
     let start = i;
-    while (start > 0 && belongs(lines[start - 1])) start--;
+    while (start > 0 && belongs(start - 1)) start--;
     let end = i;
-    while (end < last && belongs(lines[end + 1])) end++;
+    while (end < last && belongs(end + 1)) end++;
     while (start < i && !isOption(lines[start])) start++; // a group starts with an option
 
     const options = [];

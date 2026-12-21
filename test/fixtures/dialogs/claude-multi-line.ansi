@@ -1,0 +1,44 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.354[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 with medium effort · Claude Pro[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m~/demo[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mTest only, no other work: call AskUserQuestion exactly [39m
+  [38;5;231mONCE with one multiSelect:true question, header [39m
+  [38;5;231m'Mikrofon', question text exactly: 'Welches [39m
+  [38;5;231mStudio-Mikrofon soll ich verbessern? Im Auftrag kam nur[39m
+  [38;5;231m„Studio-Mikrofon für die unteren …“ an. Geändert habe [39m
+  [38;5;231mich noch nichts.', options: '„Studio Mikrofon“ am PC', [39m
+  [38;5;231m'Raummikrofon für Studio', 'Handy-App (Android)', [39m
+  [38;5;231m'Browser-Mikrofon', each with a short description.[39m
+
+
+
+
+
+
+
+
+[49m──────────────────────────────────────────────────────────
+  [1mAsk [0m[38;5;248m· [39mMikrofon
+
+  [2m│ [0mWelches Studio-Mikrofon soll ich verbessern? Im
+  [2m│ [0mAuftrag kam nur „Studio-Mikrofon für die unteren …“
+  [2m│ [0man. Geändert habe ich noch nichts.
+  [38;5;153m❯ [38;5;248m1. [39m[ ] [38;5;153m„Studio Mikrofon“ am PC[39m
+           [38;5;248mDie Mikrofon-Eingabe am Rechner, über die[39m
+           [38;5;248mStudio direkt zuhört.[39m
+[38;5;248m    2. [39m[ ] Raummikrofon für Studio
+           [38;5;248mEin fest im Raum installiertes Mikrofon für[39m
+           [38;5;248mSprachbefehle aus der Entfernung.[39m
+[38;5;248m    3. [39m[ ] Handy-App (Android)
+           [38;5;248mDas Mikrofon der Studio-Handy-App auf[39m
+           [38;5;248mAndroid.[39m
+[38;5;248m    4. [39m[ ] Browser-Mikrofon
+           [38;5;248mDas Mikrofon, das Studio im Browser über die[39m
+[38;5;248m           Web-Oberfläche nutzt.[39m
+    [38;5;248m5. [39m[ ] [38;5;248mType something else[39m
+       [1mSubmit[0m
+
+  [38;5;248m↑/↓ to navigate[39m [38;5;248m· space to toggle · esc to cancel[39m

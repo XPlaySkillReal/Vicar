@@ -1,0 +1,44 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Pro
+ ▝▝   ▝▝   ~/demo
+
+
+❯ Test only, no other work: call AskUserQuestion exactly
+  ONCE with one multiSelect:true question, header
+  'Mikrofon', question text exactly: 'Welches
+  Studio-Mikrofon soll ich verbessern? Im Auftrag kam nur
+  „Studio-Mikrofon für die unteren …“ an. Geändert habe
+  ich noch nichts.', options: '„Studio Mikrofon“ am PC',
+  'Raummikrofon für Studio', 'Handy-App (Android)',
+  'Browser-Mikrofon', each with a short description.
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────
+  Ask · Mikrofon
+
+  │ Welches Studio-Mikrofon soll ich verbessern? Im
+  │ Auftrag kam nur „Studio-Mikrofon für die unteren …“
+  │ an. Geändert habe ich noch nichts.
+  ❯ 1. [ ] „Studio Mikrofon“ am PC
+           Die Mikrofon-Eingabe am Rechner, über die
+           Studio direkt zuhört.
+    2. [ ] Raummikrofon für Studio
+           Ein fest im Raum installiertes Mikrofon für
+           Sprachbefehle aus der Entfernung.
+    3. [ ] Handy-App (Android)
+           Das Mikrofon der Studio-Handy-App auf
+           Android.
+    4. [ ] Browser-Mikrofon
+           Das Mikrofon, das Studio im Browser über die
+           Web-Oberfläche nutzt.
+    5. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
