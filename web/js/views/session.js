@@ -7,6 +7,7 @@ import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, t
 import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
+import { AttachTray } from './attach.js';
 import { tr } from '../i18n.js';
 
 const VIEW_PREF = 'vicar.sessionView';
@@ -187,10 +188,14 @@ export class SessionView {
       h('span.hide-narrow', tr('When done')),
     );
     this.laterBox = h('div.later-list');
-    const compose = h(
-      'div.session-compose',
+    const compose = h('div.session-compose');
+    // Files go into the agent's folder; their paths go with the prompt.
+    this.tray = new AttachTray({ dropZone: compose, pasteTarget: this.box, onChange: () => this.stuck && this.toBottom() });
+    clear(
+      compose,
       this.laterBox,
-      h('div.row', { style: { alignItems: 'flex-end' } }, h('div.grow', this.box), this.laterBtn, this.sendBtn),
+      this.tray.el,
+      h('div.row', { style: { alignItems: 'flex-end' } }, this.tray.button, h('div.grow', this.box), this.laterBtn, this.sendBtn),
       h(
         'div.keys',
         h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, tr('Keys')),
@@ -200,6 +205,7 @@ export class SessionView {
     this.askBox = h('div.session-ask');
     this.usageStrip = usageStrip(() => this.session);
     this.el = h('section.session-view', topbar, this.usageStrip, this.termWrap, this.askBox, compose);
+    this.tray.bindDrop(this.termWrap); // dropping a file on the conversation works too
 
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
@@ -244,6 +250,7 @@ export class SessionView {
 
   destroy() {
     this.usageStrip.dispose();
+    this.tray.dispose();
     clearTimeout(this.moreTimer);
     clearTimeout(this.lessTimer);
     this.resizeObs.disconnect();
@@ -344,6 +351,7 @@ export class SessionView {
       if (!first || this.screenAnsi || this.history) this.redraw();
     }
     this.laterBtn.hidden = !(s.agent && (s.status === 'working' || s.status === 'blocked'));
+    this.tray.button.hidden = !s.agent; // a shell would run the file paths as commands
     this.el.classList.toggle('offline', s.machine.status !== 'online');
   }
 
@@ -508,10 +516,14 @@ export class SessionView {
 
   async send() {
     const text = this.box.value;
-    if (!text.trim()) return;
+    if (!text.trim() && !this.tray.hasFiles()) return;
     this.sendBtn.disabled = true;
     try {
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/prompt`, { text });
+      await this.tray.settled();
+      const attachments = this.tray.ids();
+      if (!text.trim() && !attachments.length) return;
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/prompt`, { text, attachments });
+      this.tray.clear();
       this.agentPages = 0;
       this.latestBtn.hidden = true;
       this.stuck = true;
@@ -545,10 +557,14 @@ export class SessionView {
 
   async sendLater() {
     const text = this.box.value;
-    if (!text.trim()) return this.box.focus();
+    if (!text.trim() && !this.tray.hasFiles()) return this.box.focus();
     this.laterBtn.disabled = true;
     try {
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/later`, { text });
+      await this.tray.settled();
+      const attachments = this.tray.ids();
+      if (!text.trim() && !attachments.length) return;
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/later`, { text, attachments });
+      this.tray.clear();
       this.box.value = '';
       this.box.style.height = '44px';
     } catch (err) {

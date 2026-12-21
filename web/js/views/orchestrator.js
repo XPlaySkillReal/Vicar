@@ -3,6 +3,7 @@ import { post } from '../api.js';
 import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
 import { questionCard } from './question-card.js';
 import { openUsage, usageOverview } from './usage.js';
+import { AttachTray, sentFiles } from './attach.js';
 import { saveSettings } from '../main.js';
 import { tr } from '../i18n.js';
 
@@ -89,6 +90,8 @@ export class OrchestratorView {
         }
       },
     });
+    // Files wait on the server for your next message, typed or spoken.
+    this.tray = new AttachTray({ to: 'orchestrator', pasteTarget: this.input });
     this.modeSeg = h('div.segmented');
     this.speakerBtn = h('button.icon-btn', { onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
     this.hushBtn = h('button.btn.small.ghost.hidden', { onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
@@ -100,7 +103,8 @@ export class OrchestratorView {
         h(
           'div.dock-right',
           this.liveLine,
-          h('div.composer', this.input, h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send'))),
+          this.tray.el,
+          h('div.composer', this.tray.button, this.input, h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send'))),
           h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, h('span.grow'), h('span.kbd-hint', tr('Hold Space to talk · Esc to stop'))),
         ),
       ),
@@ -109,7 +113,9 @@ export class OrchestratorView {
     this.side = h('aside.side-col');
     // Narrow screens (phones) have no side column: who waits shows above the conversation.
     this.strip = h('nav.attn-strip', { 'aria-label': tr('Needs you'), hidden: true });
-    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', h('div.conv-col', this.strip, this.scroller, dock), this.side));
+    const conv = h('div.conv-col', this.strip, this.scroller, dock);
+    this.tray.bindDrop(conv);
+    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', conv, this.side));
     this.bindTalk();
 
     this.unsubs.push(
@@ -144,17 +150,22 @@ export class OrchestratorView {
   }
 
   destroy() {
+    this.tray.dispose();
     this.unsubs.forEach((u) => u());
     if (this.voice.phase === 'listening' && !this.voice.continuous) this.voice.cancel();
   }
 
-  send() {
+  async send() {
     const text = this.input.value.trim();
-    if (!text) return;
+    if (!text && !this.tray.hasFiles()) return;
     this.voice.speaker.ensure();
     this.voice.hush();
-    this.ctx.socket.send({ type: 'say', text });
     this.input.value = '';
+    // The files are on the server once uploaded; the message takes them along.
+    await this.tray.settled();
+    this.tray.dropFailed();
+    if (!text && !this.tray.hasFiles()) return;
+    this.ctx.socket.send({ type: 'say', text });
   }
 
   // ---- talk button: hold to talk, or tap to start/stop ----
@@ -288,7 +299,7 @@ export class OrchestratorView {
   entryEl(e) {
     let el;
     if (e.role === 'user') {
-      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You')), h('div.text', e.text));
+      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You')), e.text ? h('div.text', e.text) : null, sentFiles(e.attachments));
     } else if (e.role === 'event') {
       el = h('div.entry.event', e.text);
     } else if (e.role === 'system') {

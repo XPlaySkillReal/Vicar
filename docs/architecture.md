@@ -109,6 +109,15 @@ Vicar reads the agents' usage limits the way it reads everything else, from what
 - **On request**, from the agent's own usage view: `/usage` in Claude Code and Antigravity CLI, `/status` in Codex (`USAGE_VIEWS`). *Check* in the web UI, or `vicar usage <session> --check` when you ask the orchestrator, types the command into a session that is idle and whose input line is empty (or shows only its grey placeholder, read from the ANSI colors), reads the 5-hour, weekly and other windows with their resets, and closes the view again with Esc. Never on a timer: it types into your session, and some agents' terms do not allow scripted quota polling. Status changes in the seconds around it are Vicar's doing and are not reported. The orchestrator's own agent is read between its turns.
 - The web UI shows them in a strip under a session's header (its context and its login's limits), in the orchestrator's side column, and in one overview (*Limits*). The orchestrator's snapshot lists them ("Usage limits: Claude Code on dev: Session 60% used, resets 4:40pm; …"), with reset times as clock times so the snapshot stays the same between turns.
 
+## Attachments
+
+Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents the only way they can: as a file on their machine whose path is in the prompt (`src/attachments.js`).
+
+- **Adding them:** the paperclip next to a composer, dropping files on the session or the conversation, or pasting a screenshot. Each file uploads at once (`POST /api/attachments?name=…`, the body is the file, at most 25 MB and 10 per message) and Vicar keeps it for a week in `data/attachments/<id>/`. Only pictures (PNG, JPEG, GIF, WebP) are ever served back inline, for the previews; anything else only as a download.
+- **To an agent:** with the prompt, Vicar copies the files into the agent's working folder, under `.vicar/attachments/<id>-<name>`, and adds "Attached files:" with their paths. The working folder, because agents read it without asking (Claude Code asks before reading anything outside it); a `.gitignore` containing `*` keeps the folder out of the project's git, and files older than a week there are removed with the next delivery. On this computer Vicar writes the files itself; on other machines a short `sh` script over the machine's SSH connection does, with the file on stdin. If the folder is unknown or not writable: `~/.cache/vicar/.vicar/attachments/`. Plain shells get no attachments: the lines would run as commands. *Send when done* copies the files at once and lets the prompt wait.
+- **To the orchestrator:** the files wait on the server for your next message, typed or spoken, so every open page shows them. With that message Vicar copies them into the orchestrator agent's own folder and tells it their names, attachment ids and paths; it may open them (its one exception to using only `vicar`) and hands them to an agent with `vicar send <session> "<prompt>" --attach <id,...>`.
+- **Phone app:** Android web views open no file picker of their own, so the app answers the page's file input with the system picker (`file_picker`); iOS web views have one.
+
 ## Voice
 
 - **In:** an AudioWorklet downsamples the microphone to 16 kHz mono float32 and streams 100 ms chunks over the WebSocket. The server passes them to a child process (`voice/kroko-worker.js`) that runs the Kroko model with sherpa-onnx and answers with partial and final transcripts. The child keeps native inference off the web server's event loop and apart from the ONNX Runtime that Kokoro uses. Push-to-talk ends the stream with 1.6 s of padding so the streaming model emits the last word; hands-free submits on Kroko's own endpointing (0.9 s of trailing silence).
@@ -146,6 +155,7 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 | `tls/` | self-signed certificate |
 | `run/` | SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<key>`: `de`, `de-accurate`, …), Kokoro cache, Piper voices (`piper/`) |
+| `attachments/` | files attached to prompts, one folder per file (`data`, `meta.json`), kept for a week |
 | `devices.json` | paired phones: name, notification switches, SHA-256 of each token, the vault key sealed with the phone's own key |
 
 The orchestrator agent's folder is `~/.cache/vicar/brain` on the machine it runs on (`VICAR_BRAIN_DIR` overrides it locally).

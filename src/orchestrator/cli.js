@@ -13,7 +13,14 @@ const COMMANDS = {
   },
   machines: { tool: 'list_machines', usage: 'machines', help: 'Connected machines.' },
   read: { tool: 'read_session', pos: ['session'], flags: { lines: 'lines:int' }, usage: 'read <session> [--lines N]', help: 'Recent output of a session (default 80 lines).' },
-  send: { tool: 'send_prompt', pos: ['session'], rest: 'text', usage: 'send <session> "<prompt>"', help: 'Give an agent a task. It works in the background; Vicar tells you when it is done.' },
+  send: {
+    tool: 'send_prompt',
+    pos: ['session'],
+    rest: 'text',
+    flags: { attach: 'attach' },
+    usage: 'send <session> "<prompt>" [--attach <attachment id,...>]',
+    help: 'Give an agent a task. It works in the background; Vicar tells you when it is done. --attach copies files the user attached into its folder and names them in the prompt.',
+  },
   start: {
     tool: 'start_agent',
     pos: ['kind', 'cwd'],

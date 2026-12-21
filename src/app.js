@@ -1,5 +1,6 @@
 // Wires everything together and serves the web app + JSON API.
 
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
@@ -13,6 +14,7 @@ import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
 import { Questions } from './herdr/questions.js';
 import { Later } from './herdr/later.js';
+import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './herdr/usage.js';
 import { lastReply } from './herdr/reply.js';
 import { readPane } from './herdr/pane.js';
@@ -55,6 +57,7 @@ export async function createApp() {
   const questions = new Questions({ fleet });
   const usage = new Usage({ fleet });
   // "Send when done": prompts that wait for an agent's turn to end.
+  const attachments = new Attachments();
   const later = new Later({
     fleet,
     send: async (session, text) => {
@@ -63,7 +66,7 @@ export async function createApp() {
       else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
@@ -453,7 +456,19 @@ export async function createApp() {
     const agent = machine.snapshot.agents.find((a) => a.pane_id === paneId);
     const pane = machine.snapshot.panes.find((p) => p.pane_id === paneId);
     if (!pane && !agent) throw httpError(404, tr('Session not found.'));
-    return { machine, paneId, agent };
+    return { machine, paneId, agent, pane };
+  }
+
+  /**
+   * Your text plus the files you attached, copied into the agent's folder.
+   * Only for agents: in a plain shell the lines would run as commands.
+   */
+  async function promptWithFiles(sessionId, text, ids) {
+    const { machine, agent, pane } = findSession(sessionId);
+    if (!ids.length) return String(text ?? '');
+    if (!agent) throw httpError(400, tr('Files can only be attached for agents, not for a plain shell.'));
+    const dir = agent.foreground_cwd ?? agent.cwd ?? pane?.foreground_cwd ?? pane?.cwd ?? null;
+    return withAttachments(text, await attachments.deliver(ids, { machine, dir }));
   }
 
   // --- routes -----------------------------------------------------------------
@@ -666,8 +681,9 @@ export async function createApp() {
   // Direct session control from the UI (no orchestrator involved)
   r.on('POST', '/api/sessions/:id/prompt', async (ctx) => {
     const { machine, paneId, agent } = findSession(ctx.params.id);
-    const text = String(ctx.body.text ?? '');
-    if (!text.trim()) throw httpError(400, tr('Empty message.'));
+    const ids = attachmentIds(ctx.body.attachments);
+    if (!String(ctx.body.text ?? '').trim() && !ids.length) throw httpError(400, tr('Empty message.'));
+    const text = await promptWithFiles(ctx.params.id, ctx.body.text, ids);
     if (agent && ctx.body.raw !== true) {
       await machine.call('agent.prompt', { target: paneId, text });
     } else {
@@ -675,12 +691,53 @@ export async function createApp() {
     }
     return { ok: true };
   });
-  r.on('POST', '/api/sessions/:id/later', (ctx) => {
+  r.on('POST', '/api/sessions/:id/later', async (ctx) => {
+    const ids = attachmentIds(ctx.body?.attachments);
+    // The files go over now; the prompt naming them waits.
+    const text = ids.length ? await promptWithFiles(ctx.params.id, ctx.body?.text, ids) : ctx.body?.text;
     try {
-      return { item: later.add(ctx.params.id, ctx.body?.text) };
+      return { item: later.add(ctx.params.id, text) };
     } catch (err) {
       throw httpError(400, err.message);
     }
+  });
+
+  // Attachments: upload first (the body is the file), then name them in a prompt.
+  // `?to=orchestrator` adds the file to your next message to the orchestrator.
+  r.on(
+    'POST',
+    '/api/attachments',
+    async (ctx) => {
+      const meta = await attachments.receive(ctx.req, { name: ctx.query.get('name'), type: ctx.req.headers['content-type'] });
+      if (ctx.query.get('to') === 'orchestrator') {
+        try {
+          orchestrator.attach(meta);
+        } catch (err) {
+          attachments.remove(meta.id);
+          throw httpError(400, err.message);
+        }
+      }
+      return meta;
+    },
+    { rawBody: true },
+  );
+  r.on('GET', '/api/attachments/:id', (ctx) => {
+    const meta = attachments.get(ctx.params.id);
+    if (!meta) throw httpError(404, tr('That file is no longer there.'));
+    const inline = IMAGE_TYPES.has(meta.type);
+    ctx.raw = true;
+    ctx.res.writeHead(200, {
+      'content-type': inline ? meta.type : 'application/octet-stream',
+      'content-length': meta.size,
+      'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+      'cache-control': 'private, max-age=86400',
+    });
+    fs.createReadStream(attachments.file(meta.id)).pipe(ctx.res);
+  });
+  r.on('DELETE', '/api/attachments/:id', (ctx) => {
+    orchestrator.detach(ctx.params.id);
+    attachments.remove(ctx.params.id);
+    return { ok: true };
   });
   r.on('DELETE', '/api/later/:id', (ctx) => {
     if (!later.cancel(ctx.params.id)) throw httpError(404, tr('That message was already sent.'));
@@ -854,7 +911,7 @@ export async function createApp() {
     if (route.auth && !ctx.authed) return sendJson(res, 401, { error: tr('Sign in first.') });
     try {
       ctx.params = route.params;
-      if (req.method !== 'GET') ctx.body = await readJsonBody(req);
+      if (req.method !== 'GET' && !route.rawBody) ctx.body = await readJsonBody(req);
       const out = await route.handler(ctx);
       if (!ctx.raw) sendJson(res, 200, out ?? { ok: true });
     } catch (err) {

@@ -16,6 +16,7 @@ import { LOCAL_ID } from '../herdr/fleet.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
+import { MAX_FILES } from '../attachments.js';
 
 const log = logger('orchestrator');
 const TRANSCRIPT_MAX = 200;
@@ -23,7 +24,7 @@ const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -31,6 +32,8 @@ export class Orchestrator extends EventEmitter {
     this.memory = memory;
     this.questions = questions;
     this.usage = usage;
+    this.attachments = attachments;
+    this.pending = []; // files attached to your next message: [{id, name, type, size}]
     this.runner = new ToolRunner({
       fleet,
       tasks,
@@ -38,6 +41,7 @@ export class Orchestrator extends EventEmitter {
       memory,
       questions,
       usage,
+      attachments,
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.bridge = new ToolBridge({ cli: (argv, stdin) => this.runCliCommand(argv, stdin) });
@@ -136,10 +140,23 @@ export class Orchestrator extends EventEmitter {
 
   // --- input ----------------------------------------------------------------
 
+  /** A file for your next message, typed or spoken. */
+  attach(meta) {
+    if (this.pending.length >= MAX_FILES) throw new Error(tr('At most {n} files per message.', { n: MAX_FILES }));
+    this.pending.push({ id: meta.id, name: meta.name, type: meta.type, size: meta.size });
+    this.emitState();
+  }
+
+  detach(id) {
+    const before = this.pending.length;
+    this.pending = this.pending.filter((a) => a.id !== id);
+    if (this.pending.length !== before) this.emitState();
+  }
+
   /** Something the user said or typed. */
   say(text, { source = 'text' } = {}) {
     const t = String(text ?? '').trim();
-    if (!t) return;
+    if (!t && !this.pending.length) return;
     // A pending confirmation takes a spoken yes/no first.
     const pending = [...this.confirms.values()].at(-1);
     // In the app's language, or the one you speak.
@@ -155,7 +172,9 @@ export class Orchestrator extends EventEmitter {
     }
     // The user comes first: stop a background job.
     if (this.current?.item.kind === 'maintenance') this.current.abort.abort();
-    this.queue.push({ kind: 'user', text: t, source });
+    const attachments = this.pending.splice(0);
+    this.queue.push({ kind: 'user', text: t, source, attachments });
+    if (attachments.length) this.emitState();
     this.pump();
   }
 
@@ -250,19 +269,20 @@ export class Orchestrator extends EventEmitter {
 
   // --- a single turn --------------------------------------------------------
 
-  buildContent(item) {
+  buildContent(item, files = '') {
     if (this.brain.turnCount() === 0) this.lastContext = null;
     const ctx = fleetContext(this.fleet, this.questions, this.usage);
     const context = ctx === this.lastContext ? null : ctx;
     this.lastContext = ctx;
     const memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
-    let content = userTurn({ text: item.text, context, kind: item.kind });
+    const text = files ? `${item.text || '(no text, only the files below)'}\n\n${files}` : item.text;
+    let content = userTurn({ text, context, kind: item.kind });
     if (memoryBlock) content = `${memoryBlock}\n\n${content}`;
     return content;
   }
 
   async runTurn(item) {
-    if (item.kind === 'user') this.addEntry({ role: 'user', text: item.text, source: item.source });
+    if (item.kind === 'user') this.addEntry({ role: 'user', text: item.text, source: item.source, ...(item.attachments?.length ? { attachments: item.attachments } : {}) });
     else this.addEntry({ role: 'event', text: item.label ?? item.text.replace(/^\[Vicar event\]\s*/gm, '') });
     const entry = this.addEntry({ role: 'assistant', text: '', tools: [], state: 'streaming' });
     const abort = new AbortController();
@@ -298,7 +318,7 @@ export class Orchestrator extends EventEmitter {
     try {
       this.brainStarting = !this.brain.state;
       if (this.brainStarting) this.emitState();
-      const content = this.buildContent(item);
+      const content = this.buildContent(item, await this.placeFiles(item));
       await this.brain.turn({ content, emit, signal: abort.signal });
       this.brainError = null;
       entry.state = 'done';
@@ -428,6 +448,32 @@ export class Orchestrator extends EventEmitter {
     this.emit('confirm.done', { id, approved: Boolean(approved) });
   }
 
+  /**
+   * Copy the files of a message into the agent's own folder (it reads them
+   * there without asking) and say where they are and how to pass them on.
+   */
+  async placeFiles(item) {
+    const files = item.attachments ?? [];
+    if (!files.length || !this.attachments) return '';
+    const ids = files.map((a) => a.id);
+    try {
+      const st = await this.brain.ensure();
+      const machine = this.fleet.get(st.machineId);
+      const placed = await this.attachments.deliver(ids, { machine, dir: st.dir });
+      return [
+        '[Vicar] The user attached these files (open them to see what they show):',
+        ...placed.map((p) => `- ${p.name} (attachment ${p.id}): ${p.path}`),
+        'To give one to an agent: vicar send <session> "<prompt>" --attach <attachment id>',
+      ].join('\n');
+    } catch (err) {
+      log.warn(`attachments for the orchestrator: ${err.message}`);
+      return [
+        `[Vicar] The user attached ${files.map((f) => f.name).join(', ')}, but Vicar could not copy them to you (${err.message}).`,
+        `You can still give them to an agent: vicar send <session> "<prompt>" --attach ${ids.join(',')}`,
+      ].join('\n');
+    }
+  }
+
   // --- transcript & state ---------------------------------------------------
 
   addEntry(partial) {
@@ -454,6 +500,7 @@ export class Orchestrator extends EventEmitter {
       brainModel: this.brain.state?.model || null,
       brainWaiting: this.brainWaiting,
       confirms: [...this.confirms.values()].map(({ id, title, detail }) => ({ id, title, detail })),
+      attachments: this.pending,
     };
   }
 }

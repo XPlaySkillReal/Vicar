@@ -9,6 +9,7 @@ import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, harnessLabel } from './harnesses.js';
 import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
+import { attachmentIds, withAttachments } from '../attachments.js';
 
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
 
@@ -159,11 +160,20 @@ const IMPL = {
     return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}`;
   },
 
-  async send_prompt({ session, text }, { fleet, tasks }) {
+  async send_prompt({ session, text, attach }, { fleet, tasks, attachments }) {
     const { machine, session: s } = fleet.resolve(session);
     if (!text?.trim()) throw new Error('Prompt text is empty');
+    const ids = attachmentIds(attach);
+    let prompt = text;
+    let files = '';
+    if (ids.length) {
+      if (!attachments) throw new Error('Attachments are not available here.');
+      const placed = await attachments.deliver(ids, { machine, dir: s.cwd });
+      prompt = withAttachments(text, placed);
+      files = ` with ${placed.map((p) => p.name).join(', ')} (copied to ${placed.map((p) => p.path).join(', ')})`;
+    }
     try {
-      await machine.call('agent.prompt', { target: s.paneId, text });
+      await machine.call('agent.prompt', { target: s.paneId, text: prompt });
     } catch (err) {
       if (err instanceof HerdrError && err.code === 'agent_blocked') {
         const tail = await readTail(machine, s.paneId, 30);
@@ -172,7 +182,7 @@ const IMPL = {
       throw err;
     }
     const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
-    return `Sent to ${labelOf(s)}. Task ${task.id} is running in the background.`;
+    return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
   },
 
   async start_agent({ machine: machineRef, kind, cwd, name, prompt, placement = 'new_workspace', target, args = [] }, { fleet, tasks }) {

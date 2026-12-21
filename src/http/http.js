@@ -8,7 +8,8 @@ export class Router {
     this.routes = [];
   }
 
-  on(method, pattern, handler, { auth = true } = {}) {
+  /** `rawBody`: the handler reads the request itself (uploads); no JSON parsing. */
+  on(method, pattern, handler, { auth = true, rawBody = false } = {}) {
     const keys = [];
     const re = new RegExp(
       '^' +
@@ -18,7 +19,7 @@ export class Router {
         }) +
         '$',
     );
-    this.routes.push({ method, re, keys, handler, auth });
+    this.routes.push({ method, re, keys, handler, auth, rawBody });
   }
 
   match(method, pathname) {
@@ -72,7 +73,7 @@ export function sendJson(res, status, body) {
 
 export const SECURITY_HEADERS = {
   'content-security-policy':
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',

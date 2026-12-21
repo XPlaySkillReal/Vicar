@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -86,8 +87,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final ua = await web.getUserAgent();
     await web.setUserAgent('${ua ?? ''} VicarApp/1.0 (${Platform.isIOS ? 'ios' : 'android'})');
     if (web.platform is AndroidWebViewController) {
+      final android = web.platform as AndroidWebViewController;
       // Vicar speaks its replies without a tap first.
-      await (web.platform as AndroidWebViewController).setMediaPlaybackRequiresUserGesture(false);
+      await android.setMediaPlaybackRequiresUserGesture(false);
+      // Attaching files: Android web views open no picker of their own (iOS does).
+      await android.setOnShowFileSelector(_pickFiles);
     }
     await web.setNavigationDelegate(
       NavigationDelegate(
@@ -101,6 +105,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final open = await NativeBridge.instance.takeOpen();
     await web.loadRequest(proxy.entry(open ?? ''));
     setState(() => _web = web);
+  }
+
+  /// The system picker for a page's file input; the web view reads the files it returns.
+  Future<List<String>> _pickFiles(FileSelectorParams params) async {
+    try {
+      final files = await FilePicker.pickFiles();
+      final uris = files.map((f) => f.uri.toString()).toList();
+      return params.mode == FileSelectorMode.openMultiple ? uris : uris.take(1).toList();
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// False (and the "no longer paired" screen) when Vicar no longer knows this phone.
