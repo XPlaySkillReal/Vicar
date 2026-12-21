@@ -1,0 +1,210 @@
+// Usage limits as the agents show them, the passive hints on their screens,
+// reading the limits from an idle session, and the orchestrator's reports.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { tempDir } from './helpers.js';
+
+const { parseLimits, parseHints, inputEmpty, Usage } = await import('../src/herdr/usage.js');
+const { lastReply } = await import('../src/herdr/reply.js');
+const { Settings } = await import('../src/config.js');
+const { parseCli } = await import('../src/orchestrator/cli.js');
+const { primer, instructions } = await import('../src/orchestrator/prompt.js');
+
+const FIX = new URL('./fixtures/', import.meta.url);
+const read = (name, ext = 'txt') => fs.readFileSync(new URL(`usage/${name}.${ext}`, FIX), 'utf8');
+const NOW = Date.parse('2026-12-21T15:00:00Z');
+
+test("Claude Code's /usage: the 5-hour session and the week, with their resets", () => {
+  const got = parseLimits(read('claude-usage'), NOW);
+  assert.deepEqual(got.limits, [
+    { window: '5h', scope: null, label: 'Session', used: 60, resets: '4:40pm', resetsAt: null },
+    { window: 'week', scope: 'all models', label: 'Week (all models)', used: 32, resets: 'Dec 27, 10pm', resetsAt: null },
+  ]);
+});
+
+test("Antigravity CLI's /usage: what is left of the week, per model group", () => {
+  const got = parseLimits(read('agy-usage'), NOW);
+  assert.equal(got.plan, 'Antigravity Starter Quota');
+  assert.equal(got.limits.length, 1);
+  const [week] = got.limits;
+  assert.deepEqual({ ...week, resetsAt: undefined }, { window: 'week', scope: 'Gemini', label: 'Weekly limit', used: 17.1, resets: null, resetsAt: undefined });
+  assert.equal(week.resetsAt, NOW + ((24 + 18) * 60 + 11) * 60000);
+});
+
+test("Codex's /status card (its documented layout): limits left, the context line is not a limit", () => {
+  const card = [
+    '╭──────────────────────────────────────────────────────────────────────────╮',
+    '│  >_ OpenAI Codex (v0.144.5)                                              │',
+    '│  Model:            gpt-5.5 (reasoning medium)                            │',
+    '│  Account:          user@example.com (Plus)                               │',
+    '│  Context window:   100% left (0 used / 258K)                             │',
+    '│  5h limit:         [████████████████████] 97% left (resets 00:08 on 27 Aug) │',
+    '│  Weekly limit:     [███████████████████░] 98% left (resets 04:02 on 2 Sep)  │',
+    '╰──────────────────────────────────────────────────────────────────────────╯',
+  ].join('\n');
+  assert.deepEqual(parseLimits(card, NOW).limits, [
+    { window: '5h', scope: null, label: '5h limit', used: 3, resets: '00:08 on 27 Aug', resetsAt: null },
+    { window: 'week', scope: null, label: 'Weekly limit', used: 2, resets: '04:02 on 2 Sep', resetsAt: null },
+  ]);
+});
+
+test('screens that are not a usage view have no limits', () => {
+  const dirs = ['chat', 'dialogs'];
+  for (const dir of dirs) {
+    for (const f of fs.readdirSync(new URL(`${dir}/`, FIX)).filter((f) => f.endsWith('.txt'))) {
+      assert.equal(parseLimits(fs.readFileSync(new URL(`${dir}/${f}`, FIX), 'utf8')), null, `${dir}/${f}`);
+    }
+  }
+  assert.equal(parseLimits(read('claude-idle')), null);
+});
+
+test('the context and limit warnings an agent shows at the bottom of its screen', () => {
+  assert.deepEqual(parseHints('● Done.\n\n›\n  82% context left · ? for shortcuts'), { context: { used: 18 }, warning: null });
+  assert.deepEqual(parseHints('● Done.\n❯ \n  ⏵⏵ auto mode on · 12% until auto-compact'), { context: { used: 88 }, warning: null });
+  assert.deepEqual(parseHints('┃ hi\n  ▣  Build · MiMo  17.7K (9%)  ctrl+p commands'), { context: { used: 9 }, warning: null });
+  assert.equal(parseHints('● Working on it\n  ⎿  5-hour limit reached ∙ resets 3pm\n❯ ').warning, '5-hour limit reached ∙ resets 3pm');
+  assert.equal(parseHints("⚠ Heads up, you've used over 75% of your 5h limit. Run /status for a breakdown.\n› ").warning, "Heads up, you've used over 75% of your 5h limit. Run /status for a breakdown.");
+  // An agent writing about rate limits higher up is not a warning.
+  const talk = ['● The API returns "rate limit reached" when you call it too often; I added a retry.', ...Array(14).fill('  more of the answer'), '❯ '];
+  assert.equal(parseHints(talk.join('\n')).warning, null);
+});
+
+test('the input line: empty, or only a grey placeholder, else Vicar types nothing', () => {
+  assert.equal(inputEmpty(read('claude-idle'), read('claude-idle', 'ansi')), true);
+  assert.equal(inputEmpty(read('agy-idle'), read('agy-idle', 'ansi')), true);
+  assert.equal(inputEmpty(read('claude-typed'), read('claude-typed', 'ansi')), false);
+  assert.equal(inputEmpty(read('agy-typed'), read('agy-typed', 'ansi')), false);
+  assert.equal(inputEmpty('x\n› Explain this codebase\n', 'x\n\x1b[1m›\x1b[0m \x1b[2mExplain this codebase\x1b[0m\n'), true);
+  assert.equal(inputEmpty('nothing like an input line here', ''), null);
+});
+
+/** A pane that shows `screens[name]` and moves between them on input. */
+function fakePane(start, onInput) {
+  const calls = [];
+  let shown = start;
+  const machine = {
+    id: 'local',
+    label: 'dev',
+    calls,
+    show: (name) => (shown = name),
+    async call(method, params) {
+      calls.push([method, params.text ?? params.keys?.join(' ') ?? params.format ?? '']);
+      if (method === 'pane.read') return { read: { text: read(shown, params.format === 'ansi' ? 'ansi' : 'txt') } };
+      if (method === 'agent.get') return { agent: { agent_status: 'idle' } };
+      onInput(method, params, machine);
+      return {};
+    },
+  };
+  return machine;
+}
+
+test('checking: /usage typed into an idle session, the limits read, the view closed again', async () => {
+  const usage = new Usage({ fleet: null, now: () => NOW });
+  const machine = fakePane('claude-idle', (method, params, m) => {
+    if (method === 'agent.send_keys' && params.keys[0] === 'enter') m.show('claude-usage');
+    if (method === 'agent.send_keys' && params.keys[0] === 'esc') m.show('claude-idle');
+  });
+  const session = { id: 'local/w1:p1', machineId: 'local', machine: 'dev', agent: 'claude', status: 'idle' };
+  const acc = await usage.check({ machine, paneId: 'w1:p1', session });
+  assert.equal(acc.limits.length, 2);
+  assert.equal(acc.at, NOW);
+  const input = machine.calls.filter(([m]) => m !== 'pane.read' && m !== 'agent.get');
+  assert.deepEqual(input, [
+    ['pane.send_input', '/usage'],
+    ['agent.send_keys', 'enter'],
+    ['agent.send_keys', 'esc'],
+  ]);
+  assert.match(usage.summary(), /Claude Code on dev: Session 60% used, resets 4:40pm; Week \(all models\) 32% used, resets Dec 27, 10pm/);
+  assert.equal(usage.list().accounts[0].key, 'local/claude');
+  // Status changes right after it are Vicar's doing, not a turn to report.
+  assert.equal(usage.touched('local/w1:p1'), true);
+  assert.equal(usage.touched('local/w9:p9'), false);
+});
+
+test('checking refuses a busy session and an input box with your text in it', async () => {
+  const usage = new Usage({ fleet: null, now: () => NOW });
+  const machine = fakePane('claude-typed', () => {});
+  const session = { id: 'local/w1:p1', machineId: 'local', machine: 'dev', agent: 'claude', status: 'idle' };
+  await assert.rejects(usage.check({ machine, paneId: 'w1:p1', session }), /Something is typed in its input box/);
+  await assert.rejects(usage.check({ machine, paneId: 'w1:p1', session: { ...session, status: 'working' } }), /is busy/);
+  await assert.rejects(usage.check({ machine, paneId: 'w1:p1', session: { ...session, agent: 'pi' } }), /does not show its usage limits/);
+  assert.deepEqual(
+    machine.calls.filter(([m]) => m === 'pane.send_input' || m === 'agent.send_keys'),
+    [],
+  );
+});
+
+test('what screens show passively: contexts, a usage view you opened yourself, a warning once', () => {
+  const usage = new Usage({ fleet: null, now: () => NOW });
+  const session = { id: 'local/w1:p1', machineId: 'local', machine: 'dev', agent: 'claude', status: 'idle' };
+  const warnings = [];
+  usage.on('warning', (w) => warnings.push(w.text));
+  usage.observe(session, read('claude-usage', 'ansi'));
+  assert.equal(usage.list().accounts[0].limits.length, 2);
+  const limitHit = '● Working\n  ⎿  Usage limit reached ∙ resets 4:40pm\n❯ \n  95% context used';
+  usage.observe(session, limitHit);
+  usage.observe(session, '❯ ');
+  usage.observe(session, limitHit);
+  assert.deepEqual(warnings, ['Usage limit reached ∙ resets 4:40pm']);
+  assert.equal(usage.list().contexts['local/w1:p1'].used, 95);
+  assert.match(usage.summary(), /local\/w1:p1: context 95% full/);
+});
+
+test("an agent's last reply, after the last prompt, for the orchestrator's report", () => {
+  const screen = fs.readFileSync(new URL('chat/agy.txt', FIX), 'utf8');
+  const { text } = lastReply(screen, 'agy');
+  assert.match(text, /^Laut README\.md handelt es sich bei Demo/);
+  assert.ok(!/^>/m.test(text), 'no prompt in it');
+  assert.ok(lastReply(screen, 'agy', { max: 80 }).text.length <= 82);
+});
+
+test('settings: summaries became reports, and the orchestrator reports every agent unless turned off', async () => {
+  const dir = await tempDir();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ notifications: { announceDone: true, summarize: 'tasks' } }));
+  assert.deepEqual(new Settings(file).get().notifications, { announceDone: true, announceBlocked: true, report: 'all' });
+  fs.writeFileSync(file, JSON.stringify({ notifications: { summarize: 'off' } }));
+  assert.equal(new Settings(file).get().notifications.report, 'off');
+  fs.writeFileSync(file, JSON.stringify({}));
+  assert.equal(new Settings(file).get().notifications.report, 'all');
+});
+
+test('the orchestrator: `vicar usage`, thinking along, and new instructions after an update', () => {
+  assert.deepEqual(parseCli(['usage']).args, {});
+  assert.deepEqual(parseCli(['usage', 'local/w1:p2', '--check']), { command: 'usage', tool: 'usage_limits', special: undefined, args: { session: 'local/w1:p2', check: true } });
+  const text = instructions({ cli: 'vicar' });
+  assert.match(text, /## Thinking along/);
+  assert.match(text, /You are the only one the user talks to/);
+  assert.match(text, /usage <session> --check/);
+  assert.match(primer('/x', { adopted: true }), /Vicar was updated: read AGENTS\.md/);
+  assert.doesNotMatch(primer('/x'), /updated/);
+});
+
+test('events wait while the orchestrator is busy, come together, and drop out when answered meanwhile', async () => {
+  const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
+  const settings = { get: () => ({ language: 'en', orchestrator: {} }) };
+  const o = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  const seen = [];
+  const shown = [];
+  o.runTurn = async (item) => {
+    seen.push(item.text);
+    shown.push(item.label);
+  };
+  let open = true;
+  o.busy = true; // a turn is running
+  o.notify('[Vicar event] Claude asks: create zahl.txt?', { valid: () => open });
+  o.notify('[Vicar event] Antigravity finished. Its last reply: <<<…>>> Report and think along.', { label: 'Antigravity is done.' });
+  open = false; // the orchestrator answered it within its turn
+  o.busy = false;
+  await o.pump();
+  assert.deepEqual(seen, ['[Vicar event] Antigravity finished. Its last reply: <<<…>>> Report and think along.']);
+  assert.deepEqual(shown, ['Antigravity is done.'], 'the conversation shows one line, not the instructions');
+  // Nothing left that matters: no turn at all.
+  o.notify('[Vicar event] Claude asks again?', { valid: () => false });
+  await o.pump();
+  assert.equal(seen.length, 1);
+  o.stop();
+});

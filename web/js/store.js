@@ -13,6 +13,7 @@ export const state = {
   tasks: [],
   questions: [], // agents waiting for an answer (see questions.js on the server)
   later: [], // prompts waiting for an agent to finish (later.js on the server)
+  usage: null, // usage limits and contexts the agents show (usage.js on the server)
   devices: [], // phones with the Vicar app
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   voice: null,

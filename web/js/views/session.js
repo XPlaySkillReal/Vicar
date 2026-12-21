@@ -6,6 +6,7 @@ import { blockEl } from '../chat-view.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
+import { usageStrip } from './usage.js';
 import { tr } from '../i18n.js';
 
 const VIEW_PREF = 'vicar.sessionView';
@@ -197,7 +198,8 @@ export class SessionView {
       ),
     );
     this.askBox = h('div.session-ask');
-    this.el = h('section.session-view', topbar, this.termWrap, this.askBox, compose);
+    this.usageStrip = usageStrip(() => this.session);
+    this.el = h('section.session-view', topbar, this.usageStrip, this.termWrap, this.askBox, compose);
 
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
@@ -241,6 +243,7 @@ export class SessionView {
   }
 
   destroy() {
+    this.usageStrip.dispose();
     clearTimeout(this.moreTimer);
     clearTimeout(this.lessTimer);
     this.resizeObs.disconnect();

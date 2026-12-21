@@ -75,9 +75,10 @@ export const DEFAULT_SETTINGS = {
   notifications: {
     announceDone: true,
     announceBlocked: true,
-    // tasks = let the orchestrator summarize results of tasks it dispatched;
-    // all = summarize every finished agent; off = short spoken notice only
-    summarize: 'tasks',
+    // Who tells you what the agents did and ask: the orchestrator, so you
+    // talk only to it (all = every agent; tasks = only tasks it handed out),
+    // or off = a short notice, no model involved.
+    report: 'all',
   },
   memory: {
     enabled: true,
@@ -124,6 +125,13 @@ export function readJson(file, fallback) {
 
 /** Settings from older versions. */
 function migrate(saved) {
+  // `summarize` became `report`, and the orchestrator reports every agent
+  // unless reports were turned off.
+  const n = saved?.notifications;
+  if (isObject(n) && 'summarize' in n) {
+    const { summarize, ...rest } = n;
+    saved = { ...saved, notifications: { report: summarize === 'off' ? 'off' : 'all', ...rest } };
+  }
   // The voice engine was named after its English model.
   if (saved?.voice?.tts?.engine === 'kokoro') saved = { ...saved, voice: { ...saved.voice, tts: { ...saved.voice.tts, engine: 'server' } } };
   // The orchestrator used to talk to agents through adapters and APIs.

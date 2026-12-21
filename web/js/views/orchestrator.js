@@ -2,6 +2,7 @@ import { h, clear, icon, timeAgo } from '../dom.js';
 import { post } from '../api.js';
 import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
 import { questionCard } from './question-card.js';
+import { openUsage, usageOverview } from './usage.js';
 import { saveSettings } from '../main.js';
 import { tr } from '../i18n.js';
 
@@ -22,6 +23,7 @@ const TOOL_LABELS = {
   recall: 'Recalled',
   forget: 'Forgot',
   list_tasks: 'Checked tasks',
+  usage_limits: 'Looked at usage limits',
 };
 
 function toolLabel(t) {
@@ -48,6 +50,7 @@ export class OrchestratorView {
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       h('div.grow', h('h1', 'Orchestrator'), this.sub),
       this.stopBtn,
+      h('button.btn.small.ghost', { title: tr('All usage limits'), onclick: () => openUsage() }, icon('gauge'), h('span.hide-narrow', tr('Limits'))),
       (this.termBtn = h(
         'button.btn.small.ghost.hidden',
         { title: tr('The orchestrator agent’s own terminal'), onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
@@ -115,7 +118,7 @@ export class OrchestratorView {
         this.renderState();
         this.renderConfirms();
       }),
-      on(['fleet', 'tasks', 'questions'], () => this.renderSide()),
+      on(['fleet', 'tasks', 'questions', 'usage'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
       on('voicelevel', (level) => this.talk.style.setProperty('--level', String(level))),
@@ -402,6 +405,8 @@ export class OrchestratorView {
             ),
           )
         : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, tr('Nothing is waiting for you.')),
+      h('div.panel-title.row', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('All'))),
+      usageOverview({ compact: true }),
       h('div.panel-title', tr('Delegated tasks')),
       tasks.length
         ? tasks.map((t) =>

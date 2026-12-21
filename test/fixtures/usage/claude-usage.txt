@@ -1,0 +1,35 @@
+ ▝▝   ▝▝   ~/demo/cl1
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Current session
+  ██████████████████████████████          ┃          60% used
+  Resets 4:40pm (Etc/UTC) · 4h 5m of 5h
+
+  Current week (all models)
+  █████┃██████████                                   32% used
+  Resets Dec 27, 10pm (Etc/UTC) · day 1 of 7
+
+  What's contributing to your usage?
+  Approximate · sessions on this computer only
+
+  Last 24h · shares overlap
+
+  83%  Start fresh when you switch tasks · run /clear
+  16%  Turn off skills you don't use · 11k tokens per request
+
+  MCP servers             % of usage
+  notes-mcp                       2%
+
+  Usage credits
+  Usage credits are off · /usage-credits to turn them on
+
+  Session
+  Estimated cost:         $0.0000
+  Total duration (API):   0s
+  Total duration (wall):  38s
+  Total code changes:     0 lines added, 0 lines removed
+  Usage:                  0 input, 0 output, 0 cache read, 0 cache write
+
+  ←/→ to switch · f to fix 1 of 2 · d to show day · w to show week · esc to close

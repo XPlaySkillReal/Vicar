@@ -121,7 +121,12 @@ export class HerdrBrain {
     let paneId;
     if (adopt) {
       paneId = own.pane_id;
-      if (this.state?.paneId !== paneId) this.turns = 0;
+      if (this.state?.paneId !== paneId) {
+        this.turns = 0;
+        // Picked up from an earlier run of Vicar: its instructions may be new.
+        this.adopted = true;
+        this.primed = false;
+      }
       if (this.langKey !== langKey) this.primed = false;
       log.info(`using the running ${harnessLabel(kind)} on ${machine.label} (${paneId})`);
     } else {
@@ -132,6 +137,7 @@ export class HerdrBrain {
       paneId = await this.startAgent(machine, kind, dir, cli, cfg.args, model);
       this.turns = 0;
       this.primed = false;
+      this.adopted = false;
       log.info(`started ${harnessLabel(kind)} on ${machine.label} (${paneId})`);
     }
     this.state = { machineId: machine.id, paneId, kind, dir, cli, model };
@@ -238,7 +244,7 @@ export class HerdrBrain {
     }
     if (status === 'blocked') throw new Error(tr(BLOCKED_TEXT));
     const before = quiet ? '' : await this.read(machine, st.paneId);
-    const text = this.primed ? content : `${primer(st.dir)}\n\n${content}`;
+    const text = this.primed ? content : `${primer(st.dir, { adopted: this.adopted })}\n\n${content}`;
     this.current = { emit, said: false };
     const onAbort = () => machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -246,6 +252,7 @@ export class HerdrBrain {
     try {
       const res = await promptAgent(machine, st.paneId, text, { wait: { timeout_ms: TURN_MS }, timeoutMs: TURN_MS + 15000 });
       this.primed = true;
+      this.adopted = false;
       this.turns += 1;
       let status = res?.agent?.agent_status;
       // The agent stopped at a question of its own (permission to run

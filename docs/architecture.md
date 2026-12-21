@@ -78,7 +78,7 @@ herdr reports *that* an agent needs attention (status `blocked`, from its screen
 
 Some dialogs never turn the agent `blocked` in herdr (Antigravity's file edit approval leaves it `done`). So when an agent turns `done` or `idle`, Vicar looks at its screen first: a dialog at the bottom, drawn like one (options, a highlight and key hints under them), makes `Machine.markDialog` report the agent as blocked until herdr's status moves on or the dialog is gone from the screen.
 
-Open questions go to the UI (`questions` messages, part of `/api/bootstrap`), into the orchestrator's snapshot ("Waiting for an answer: …, Options: 1) … 2) …") and, for tracked tasks, into a `[Vicar event]`, so the orchestrator does not need to read the screen. Agents that were already waiting when Vicar started are picked up from the fleet snapshot without an announcement.
+Open questions go to the UI (`questions` messages, part of `/api/bootstrap`), into the orchestrator's snapshot ("Waiting for an answer: …, Options: 1) … 2) …") and into a `[Vicar event]` (see *Reports*), so the orchestrator does not need to read the screen. Agents that were already waiting when Vicar started are picked up from the fleet snapshot without an announcement.
 
 An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) re-reads the screen, checks that the options are still the ones the user saw, presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. An option that is a text field while highlighted (Claude Code's "Type something else" and "Tell Claude what to change", marked `free`) takes your own words (`text`, `vicar answer <session> <n> --text "…"`): they are typed once the highlight is there, and Enter follows only when they show up in place of the option. Where several options can be ticked, `pick` (`vicar answer <session> --pick "1 3"`) moves to each box that has to change, presses the agent's toggle key, checks that the box flipped, and then sends the lot the agent's way. Afterwards the status is checked again; a follow-up dialog (the next question, the review) becomes the new question.
 
@@ -88,7 +88,26 @@ The orchestrator's own pane is not one of your sessions, but its questions work 
 
 ## Tasks
 
-When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). Status events move it through sent → working → done or blocked. Finishing a tracked task triggers a short orchestrator turn that reads the session and reports the result. Untracked agents get a template notice without a model call, unless you choose otherwise in *Settings → Notifications*.
+When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). Status events move it through sent → working → done or blocked.
+
+## Reports
+
+The orchestrator is the one you talk to: it tells you what the agents did and ask, and you answer it (*Settings → Notifications → Who tells you*: every agent, the default; only tasks it handed out; or short notices without a model).
+
+- **An agent finished** (`working` → `done`, or `idle` when its pane was in view in herdr): Vicar reads the end of its terminal and takes its last reply from it the way the chat view lays it out (`herdr/reply.js`, at most 1500 characters). The `[Vicar event]` carries the task, if Vicar handed it out, and that reply, so the orchestrator reports without reading the session.
+- **An agent asks** (see *Questions*), or **shows a limit warning** ("Usage limit reached · resets 4pm", see *Usage limits*).
+- Events that arrive while the orchestrator is busy go into one turn. When their turn comes, those that no longer matter are dropped: a question answered meanwhile, an agent the orchestrator already waited for or read in its own turn. In the conversation each event is one line ("Claude Code on dev is done."); the instructions to the agent are not shown. Elsewhere in the web UI, the orchestrator's report comes as a toast with a way to open the conversation; on the phone as a "Vicar answered" notification.
+- Its standing instructions (*Thinking along* in `prompt.js`) make it judge a result against the task, relay what an agent asks with a recommendation, start the next step of something you already asked for (and propose anything new or hard to undo first), say plainly what went wrong, and mention once what you would want to know (a limit almost used up, two agents on the same files).
+- If the orchestrator's agent cannot run (not installed, signed out), plain notices take over.
+- After an update, an orchestrator agent Vicar picks up from an earlier run is told once to read `AGENTS.md` again, since its instructions may have changed.
+
+## Usage limits
+
+Vicar reads the agents' usage limits the way it reads everything else, from what they show in their terminals (`herdr/usage.js`); no API, no tokens. Limits belong to a login and are kept per machine and agent kind; how full the context window is belongs to a session.
+
+- **Passively**, from screens Vicar reads anyway (a session someone watches, an agent that just finished): the context window (Claude Code's "% until auto-compact", Codex's "% context left", OpenCode's and pi's footers), limit warnings in the last lines, and a usage view you opened in the terminal yourself (Claude Code and Antigravity CLI, whose view covers the screen while it is open).
+- **On request**, from the agent's own usage view: `/usage` in Claude Code and Antigravity CLI, `/status` in Codex (`USAGE_VIEWS`). *Check* in the web UI, or `vicar usage <session> --check` when you ask the orchestrator, types the command into a session that is idle and whose input line is empty (or shows only its grey placeholder, read from the ANSI colors), reads the 5-hour, weekly and other windows with their resets, and closes the view again with Esc. Never on a timer: it types into your session, and some agents' terms do not allow scripted quota polling. Status changes in the seconds around it are Vicar's doing and are not reported. The orchestrator's own agent is read between its turns.
+- The web UI shows them in a strip under a session's header (its context and its login's limits), in the orchestrator's side column, and in one overview (*Limits*). The orchestrator's snapshot lists them ("Usage limits: Claude Code on dev: Session 60% used, resets 4:40pm; …"), with reset times as clock times so the snapshot stays the same between turns.
 
 ## Voice
 

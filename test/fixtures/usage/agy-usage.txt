@@ -1,0 +1,39 @@
+user@dev:~/demo/ag1# agy
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       user@example.com (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (High)
+   ▄▀▀    ▀▀▄     ~/demo/ag1
+  ▄▀▀      ▀▀▄
+
+⚠ Warning
+  ⎿  "Gemini 3.8 Flash (High)" is no longer available. Using "Gemini Helium (High)".
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+└ Models & Quota
+
+  Account: user@example.com
+
+GEMINI MODELS
+  Models within this group: Gemini Helium, Gemini Hydrogen
+
+  Weekly Limit Remaining
+    [█████████████████████████████████████████░░░░░░░░░] 82.92%
+    Refreshes in 1d 18h 11m
+
+PLAN  Antigravity Starter Quota
+  Free users and Google AI Plus users receive the minimum base limits on
+  Antigravity. You can upgrade to Google AI Pro or above to receive higher rate
+  limits.
+  Upgrade your plan:
+  https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_usage
+
+  │Within each group, models share a weekly limit. Quota is consumed
+  │proportionally to the cost of the tokens. Thus, limits will last longer with
+  │shorter tasks or using more cost-effective models. Your weekly limit is tied
+  │directly to your individual tier.
+
+  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close
+                                                                                            auto · Gemini Helium · high

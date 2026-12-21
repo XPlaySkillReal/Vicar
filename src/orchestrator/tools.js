@@ -34,6 +34,7 @@ const RULES = {
   remember: { required: ['kind'] },
   recall: { required: ['query'] },
   forget: { required: ['query'] },
+  usage_limits: { required: [] },
 };
 
 // --- helpers ----------------------------------------------------------------
@@ -46,7 +47,7 @@ function sessionLine(s) {
   return parts.join(' | ');
 }
 
-export function fleetContext(fleet, questions) {
+export function fleetContext(fleet, questions, usage = null) {
   const machines = fleet.list().map((m) => `${m.label} [${m.id}] ${m.status}${m.error ? ` (${m.error})` : ''}`);
   const sessions = fleet.sessions();
   const lines = [`Machines: ${machines.join('; ') || 'none'}`];
@@ -62,6 +63,8 @@ export function fleetContext(fleet, questions) {
     lines.push('Waiting for an answer:');
     for (const q of open.slice(0, 8)) lines.push(`- ${q.sessionId} (${q.label}): ${describeQuestion(q).replace(/\n/g, ' | ')}`);
   }
+  const limits = usage?.summary();
+  if (limits) lines.push(limits);
   return lines.join('\n');
 }
 
@@ -327,6 +330,19 @@ const IMPL = {
     const res = memory.forget(query);
     if (res.error) throw new Error(res.error);
     return `Archived: ${res.item.text ?? res.item.title}`;
+  },
+
+  async usage_limits({ session, check }, { fleet, usage }) {
+    if (!usage) throw new Error('Usage limits are not available here.');
+    if (check) {
+      if (!session) throw new Error('--check needs the session to read, e.g. usage local/w1:p2 --check.');
+      const { session: s, machine } = fleet.resolve(session);
+      await usage.check({ machine, paneId: s.paneId, session: s });
+    }
+    return (
+      usage.summary() ||
+      'Nothing known yet. Vicar reads limits when an agent shows them. If the user asks, read them with: usage <session> --check (an idle session of that agent).'
+    );
   },
 
   async list_tasks(_args, { tasks }) {

@@ -111,7 +111,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'orchestrator', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -194,6 +194,11 @@ function handleMessage(msg) {
       const e = state.transcript.find((x) => x.id === msg.data.id);
       if (e) Object.assign(e, { state: msg.data.state, error: msg.data.error, text: msg.data.text });
       emit('transcript', { op: 'done', id: msg.data.id, entry: e });
+      // Vicar reports on its own (an agent finished, asks, hit a limit):
+      // seen wherever you are, not only in the conversation.
+      if (msg.data.kind === 'event' && msg.data.state === 'done' && msg.data.text?.trim() && state.view.kind !== 'orchestrator') {
+        toast(msg.data.text.trim(), { kicker: 'Vicar', action: { label: tr('Open'), run: () => navigate('#/') }, timeout: 15000 });
+      }
       break;
     }
     case 'confirm.request':
@@ -215,6 +220,9 @@ function handleMessage(msg) {
       break;
     case 'later':
       set('later', msg.later);
+      break;
+    case 'usage':
+      set('usage', msg.usage);
       break;
     case 'settings':
       if (msg.settings.language !== getLanguage()) return location.reload();

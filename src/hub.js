@@ -119,6 +119,8 @@ export class Hub {
         // Only news is sent, errors included; the scrollback only when it changed.
         const last = w.last;
         if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more || next.prompts?.length !== last.prompts?.length || next.prompts?.at(-1) !== last.prompts?.at(-1)) {
+          // What the screen tells about usage (context, limit warnings).
+          if (mode === 'screen' && !next.error && next.text !== last?.text) this.onScreen?.(sessionId, next.text);
           w.last = next;
           const msg = screenMessage(w, !last || next.history !== last.history);
           for (const c of w.clients) c.send(msg);

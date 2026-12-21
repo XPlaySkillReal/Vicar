@@ -989,15 +989,15 @@ class SettingsModal {
     return [
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceBlocked, onchange: (ev) => save({ announceBlocked: ev.target.checked }) }), tr('Tell me when an agent needs my input')),
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceDone, onchange: (ev) => save({ announceDone: ev.target.checked }) }), tr('Tell me when an agent finishes')),
-      h('div.field', { style: { marginTop: '16px' } }, h('label', tr('Spoken summaries')),
+      h('div.field', { style: { marginTop: '16px' } }, h('label', tr('Who tells you')),
         h(
           'div.choice-list',
           [
-            ['tasks', 'For tasks I gave through Vicar', 'Vicar reads the result and tells you what came out. Recommended.'],
-            ['all', 'For every agent', 'Uses more tokens: one short orchestrator turn per finished agent.'],
-            ['off', 'Never', 'Only a short notice, no model involved.'],
+            ['all', 'Vicar, for every agent', 'Vicar reads what each agent did or asks, tells you, and thinks along: what came out, what went wrong, what comes next. You only talk to Vicar. Recommended.'],
+            ['tasks', 'Vicar, for tasks I gave through Vicar', 'Agents you started yourself only get a short notice. Uses fewer tokens.'],
+            ['off', 'Only short notices', 'No model involved: "Claude is done", and questions read out as they are.'],
           ].map(([id, t, d]) =>
-            h('button.choice' + (n.summarize === id ? '.on' : ''), { type: 'button', onclick: () => save({ summarize: id }) }, h('input', { type: 'radio', checked: n.summarize === id, tabindex: -1, 'aria-hidden': 'true' }), h('div', h('div.t', tr(t)), h('div.d', tr(d)))),
+            h('button.choice' + (n.report === id ? '.on' : ''), { type: 'button', onclick: () => save({ report: id }) }, h('input', { type: 'radio', checked: n.report === id, tabindex: -1, 'aria-hidden': 'true' }), h('div', h('div.t', tr(t)), h('div.d', tr(d)))),
           ),
         ),
       ),

@@ -1,0 +1,35 @@
+[0m[38;2;215;119;87m [0m[38;2;104;66;53m▝▝[0m[38;2;215;119;87m   [0m[38;2;104;66;53m▝▝[0m[38;2;215;119;87m   [0m[38;2;85;85;85m~/demo/cl1[0m
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [0m[1mSettings [0m Status   Config  [0m[1m[38;2;0;0;0m[48;2;177;185;249m Usage   [0mStats
+
+  [0m[1mCurrent session[0m
+  [0m[38;2;177;185;249m[48;2;80;83;112m██████████████████████████████          [0m[38;2;255;255;255m[48;2;80;83;112m┃[0m[38;2;177;185;249m[48;2;80;83;112m          [0m60% used
+  [0m[38;2;168;168;168mResets 4:40pm (Etc/UTC) · 4h 5m of 5h[0m
+
+  [0m[1mCurrent week (all models)[0m
+  [0m[38;2;177;185;249m[48;2;80;83;112m█████[0m[38;2;0;0;0m[48;2;177;185;249m┃[0m[38;2;177;185;249m[48;2;80;83;112m██████████                                   [0m32% used
+  [0m[38;2;168;168;168mResets Dec 27, 10pm (Etc/UTC) · day 1 of 7[0m
+
+  [0m[1mWhat's contributing to your usage?[0m
+  [0m[38;2;168;168;168mApproximate · sessions on this computer only[0m
+
+  [0m[38;2;168;168;168mLast 24h · shares overlap[0m
+
+  83%  Start fresh when you switch tasks[0m[38;2;168;168;168m · run /clear[0m
+  16%  Turn off skills you don't use[0m[38;2;168;168;168m · 11k tokens per request[0m
+
+  MCP servers             [0m[38;2;168;168;168m% of usage[0m
+  [0m[38;2;168;168;168mnotes-mcp[0m                       [0m[38;2;168;168;168m2%[0m
+
+  [0m[1mUsage credits[0m
+  [0m[38;2;168;168;168mUsage credits are off · /usage-credits to turn them on[0m
+
+  [0m[1mSession[0m
+  [0m[1mEstimated cost:[0m         $0.0000
+  [0m[1mTotal duration (API):   [0m0s
+  [0m[1mTotal duration (wall):  [0m38s
+  [0m[1mTotal code changes:     [0m0 lines added, 0 lines removed
+  [0m[1mUsage:                  [0m0 input, 0 output, 0 cache read, 0 cache write
+
+  [0m[38;2;168;168;168m←/→ to switch · f to fix 1 of 2 · d to show day · w to show week · esc to close[0m

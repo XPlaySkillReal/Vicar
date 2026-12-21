@@ -23,19 +23,21 @@ const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
     this.tasks = tasks;
     this.memory = memory;
     this.questions = questions;
+    this.usage = usage;
     this.runner = new ToolRunner({
       fleet,
       tasks,
       settings,
       memory,
       questions,
+      usage,
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.bridge = new ToolBridge({ cli: (argv, stdin) => this.runCliCommand(argv, stdin) });
@@ -55,12 +57,19 @@ export class Orchestrator extends EventEmitter {
     this.lastStart = { at: 0, key: '' };
     this.queue = [];
     this.busy = false;
+    this.holding = false; // Vicar itself uses the agent's pane (reading its usage view)
     this.current = null; // { entry, abort, item }
     this.currentEmit = null;
     this.job = null; // background job waiting for `vicar submit`
     this.transcript = [];
     this.confirms = new Map();
     this.lastContext = null;
+    this.looked = new Map(); // session id -> when the agent last read or waited on it
+  }
+
+  /** When the orchestrator itself last read (or waited on) a session. */
+  lookedAt(sessionId) {
+    return this.looked.get(sessionId) ?? 0;
   }
 
   async start() {
@@ -150,11 +159,16 @@ export class Orchestrator extends EventEmitter {
     this.pump();
   }
 
-  /** A fleet event the orchestrator should look at and report on. */
-  notify(text) {
+  /**
+   * A fleet event the orchestrator should look at and report on. Events that
+   * come in while it is busy are reported together; `valid` says whether one
+   * still matters when its turn comes (a question answered meanwhile does not).
+   */
+  notify(text, { valid = null, label = null } = {}) {
+    const part = { text, valid, label };
     const last = this.queue.at(-1);
-    if (last?.kind === 'event') last.text += `\n${text}`;
-    else this.queue.push({ kind: 'event', text });
+    if (last?.kind === 'event') last.parts.push(part);
+    else this.queue.push({ kind: 'event', parts: [part] });
     this.pump();
   }
 
@@ -183,9 +197,44 @@ export class Orchestrator extends EventEmitter {
     this.emitState();
   }
 
+  /**
+   * Whether the orchestrator can report events now. When its agent cannot
+   * start (not installed, signed out), plain notices take over.
+   */
+  canReport() {
+    return Boolean(this.brain.state) || this.brainStarting || !this.brainError;
+  }
+
+  /** Read the usage limits of the orchestrator's own agent, between turns. */
+  async checkUsage(usage) {
+    const st = this.brain.state;
+    const sessionId = this.brain.sessionId();
+    if (!st || !sessionId) throw new Error(tr('The orchestrator is not running yet.'));
+    if (this.busy || this.holding) throw new Error(tr('Vicar is answering right now. Try again in a moment.'));
+    const machine = this.fleet.get(st.machineId);
+    if (!machine || machine.status !== 'online') throw new Error(tr('That machine is not connected.'));
+    this.holding = true;
+    try {
+      const session = { id: sessionId, machineId: machine.id, machine: machine.label, agent: st.kind, status: 'idle' };
+      return await usage.check({ machine, paneId: st.paneId, session });
+    } finally {
+      this.holding = false;
+      if (this.queue.length) setImmediate(() => this.pump());
+    }
+  }
+
   async pump() {
-    if (this.busy) return;
-    const item = this.queue.shift();
+    if (this.busy || this.holding) return;
+    let item = this.queue.shift();
+    // Events that no longer matter are dropped before they cost a turn.
+    while (item?.kind === 'event') {
+      const parts = item.parts.filter((p) => !p.valid || p.valid());
+      item.text = parts.map((p) => p.text).join('\n');
+      // What you see of it in the conversation: one line per event.
+      item.label = parts.map((p) => p.label ?? p.text.replace(/^\[Vicar event\]\s*/gm, '')).join('\n');
+      if (item.text) break;
+      item = this.queue.shift();
+    }
     if (!item) return;
     this.busy = true;
     this.emitState();
@@ -203,7 +252,7 @@ export class Orchestrator extends EventEmitter {
 
   buildContent(item) {
     if (this.brain.turnCount() === 0) this.lastContext = null;
-    const ctx = fleetContext(this.fleet, this.questions);
+    const ctx = fleetContext(this.fleet, this.questions, this.usage);
     const context = ctx === this.lastContext ? null : ctx;
     this.lastContext = ctx;
     const memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
@@ -214,7 +263,7 @@ export class Orchestrator extends EventEmitter {
 
   async runTurn(item) {
     if (item.kind === 'user') this.addEntry({ role: 'user', text: item.text, source: item.source });
-    else this.addEntry({ role: 'event', text: item.text.replace(/^\[Vicar event\]\s*/gm, '') });
+    else this.addEntry({ role: 'event', text: item.label ?? item.text.replace(/^\[Vicar event\]\s*/gm, '') });
     const entry = this.addEntry({ role: 'assistant', text: '', tools: [], state: 'streaming' });
     const abort = new AbortController();
     this.current = { entry, abort, item };
@@ -325,6 +374,14 @@ export class Orchestrator extends EventEmitter {
     emit({ type: 'tool_start', id, name, input: args });
     const res = await this.runner.run(name, args, { turnKind: this.current?.item.kind });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
+    // It has seen how that agent ended: a "finished" event about it can go.
+    if (res.ok && (name === 'read_session' || name === 'wait_for_session') && args?.session) {
+      try {
+        this.looked.set(this.fleet.resolve(String(args.session)).session.id, Date.now());
+      } catch {
+        /* gone meanwhile */
+      }
+    }
     return res;
   }
 

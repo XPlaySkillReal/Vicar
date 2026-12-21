@@ -13,6 +13,9 @@ import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
 import { Questions } from './herdr/questions.js';
 import { Later } from './herdr/later.js';
+import { Usage } from './herdr/usage.js';
+import { lastReply } from './herdr/reply.js';
+import { readPane } from './herdr/pane.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
@@ -50,6 +53,7 @@ export async function createApp() {
   const tasks = new Tasks();
   const memory = new Memory({ settings, fleet });
   const questions = new Questions({ fleet });
+  const usage = new Usage({ fleet });
   // "Send when done": prompts that wait for an agent's turn to end.
   const later = new Later({
     fleet,
@@ -59,9 +63,13 @@ export async function createApp() {
       else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
+  hub.onScreen = (sessionId, text) => {
+    const session = fleet.sessions().find((s) => s.id === sessionId);
+    if (session) usage.observe(session, text);
+  };
   const kroko = new KrokoService({ settings });
   const tts = new TtsService({ settings });
   settings.onChange(() => tts.ensureGermanVoice());
@@ -117,12 +125,19 @@ export async function createApp() {
     lastNotice.set(key, Date.now());
     return false;
   }
-  const shouldSummarize = ({ summarize }, task) => summarize === 'all' || (summarize === 'tasks' && Boolean(task));
+  // Whether the orchestrator reports this (it is the one you talk to), or a
+  // plain notice does: when reports are off for it, or the orchestrator
+  // cannot run right now.
+  const shouldReport = ({ report }, task) => (report === 'all' || (report === 'tasks' && Boolean(task))) && orchestrator.canReport();
   questions.on('change', () => hub.broadcast({ type: 'questions', questions: questions.list() }));
+  usage.on('change', () => hub.broadcast({ type: 'usage', usage: usage.list() }));
   later.on('change', (items) => hub.broadcast({ type: 'later', later: items }));
   fleet.on('agent-status', ({ session, from, to }) => {
-    const task = tasks.onAgentStatus(session.id, to);
+    // Vicar's own look at its usage view, not a turn of the agent: shown, not reported.
+    const ours = usage.touched(session.id) && to !== 'blocked';
+    const task = ours ? null : tasks.onAgentStatus(session.id, to);
     hub.broadcast({ type: 'agent-status', session, from, to, task });
+    if (ours) return;
     phones.agentStatus(session, from, to, task);
     if (from === 'blocked' && to !== 'blocked') questions.clear(session.id);
     if (to === 'blocked') {
@@ -131,16 +146,51 @@ export async function createApp() {
     }
     if (noticedRecently(`${session.id}:${to}`)) return;
     const n = settings.get().notifications;
-    const label = `${session.agent ?? 'agent'}${session.name ? ` ${session.name}` : ''}`;
+    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
     const where = tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace });
-    if (from === 'working' && (to === 'done' || (to === 'idle' && task)) && n.announceDone) {
-      if (shouldSummarize(n, task)) {
-        const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 200) }) : tr('its work');
-        orchestrator.notify(`[Vicar event] ${tr('{where} finished {what}. Read the session and report the outcome in one or two sentences.', { where, what })}`);
-      } else {
+    // A turn ended: "done", or "idle" when its pane was in view in herdr.
+    if (from === 'working' && (to === 'done' || to === 'idle') && n.announceDone) {
+      if (shouldReport(n, task)) {
+        reportDone(session, task, where, label).catch((err) => log.warn(`reporting on ${session.id} failed: ${err.message}`));
+      } else if (to === 'done' || task) {
         notice(tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
+  });
+
+  /**
+   * An agent finished: the orchestrator gets what it was asked and what it
+   * answered, and reports to you (thinking along, see prompt.js).
+   */
+  async function reportDone(session, task, where, label) {
+    const endedAt = Date.now();
+    const { machine, paneId } = fleet.locate(session.id);
+    let reply = { text: '', tools: 0 };
+    if (machine) {
+      const screen = await readPane(machine, paneId, { source: 'recent_unwrapped', lines: 200 });
+      usage.observe(session, screen);
+      reply = lastReply(screen, session.agent ?? '', { prompts: machine.promptsFor?.(paneId) ?? [] });
+    }
+    const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
+    const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
+    if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
+    else lines.push(tr('Vicar could not read its reply; read the session if you need it.'));
+    lines.push(tr('Report to the user and think along.'));
+    // Already seen by the orchestrator in its own turn (it waited for this agent,
+    // and herdr may say so a moment before or after): no second report.
+    orchestrator.notify(lines.join('\n'), {
+      valid: () => orchestrator.lookedAt(session.id) < endedAt - 3000,
+      label: tr('{label} on {machine} is done.', { label, machine: session.machine }),
+    });
+  }
+
+  // A limit warning on an agent's screen ("Usage limit reached · resets 4pm").
+  usage.on('warning', ({ session, text }) => {
+    const n = settings.get().notifications;
+    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
+    const at = { label, machine: session.machine, id: session.id, text };
+    if (shouldReport(n, true)) orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`, { label: tr('{label} on {machine}: {text}', at) });
+    else notice(tr('{label} on {machine}: {text}', at), { level: 'warn' });
   });
 
   function whereIs(session) {
@@ -196,13 +246,18 @@ export async function createApp() {
     if (noticedRecently(`${session.id}:blocked:${question.title}`)) return;
     const n = settings.get().notifications;
     if (!n.announceBlocked) return;
-    if (shouldSummarize(n, task)) {
+    if (shouldReport(n, task)) {
       const at = { label, machine: session.machine, id: session.id };
       const ask = question.options.length
         ? tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with: answer {id} <option number>.', at) +
           (question.multi ? ` ${tr('Several can be ticked: answer {id} --pick "<numbers>".', at)}` : '')
         : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
-      orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`);
+      // Answered before the orchestrator gets to it (by you, or by itself): nothing to report.
+      const valid = () => questions.get(session.id)?.title === question.title;
+      orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`, {
+        valid,
+        label: tr('{label} on {machine} asks: {title}', { ...at, title: question.title }),
+      });
     } else {
       notice(spokenQuestion(label, question), { level: 'warn' });
     }
@@ -380,6 +435,7 @@ export async function createApp() {
       unlocked: vault.unlocked,
       tasks: tasks.recent(),
       questions: questions.list(),
+      usage: usage.list(),
       later: later.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
@@ -460,6 +516,19 @@ export async function createApp() {
       return { ok: true, answered: res.answered, status: res.status };
     } catch (err) {
       throw httpError(409, err.message);
+    }
+  });
+
+  // Read an agent's usage limits from its own usage view (on request only).
+  r.on('POST', '/api/usage/check', async (ctx) => {
+    const { session, orchestrator: own } = ctx.body ?? {};
+    try {
+      if (own) return { account: await orchestrator.checkUsage(usage) };
+      if (typeof session !== 'string') throw httpError(400, 'session is required');
+      const { session: s, machine } = fleet.resolve(session);
+      return { account: await usage.check({ machine, paneId: s.paneId, session: s }) };
+    } catch (err) {
+      throw err.status ? err : httpError(409, err.message);
     }
   });
 

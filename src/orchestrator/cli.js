@@ -45,6 +45,13 @@ const COMMANDS = {
   recall: { tool: 'recall', rest: 'query', usage: 'recall "<query or id>"', help: 'Search your memory; get playbook steps by id.' },
   forget: { tool: 'forget', rest: 'query', usage: 'forget "<query or id>"', help: 'Archive a memory item that is wrong.' },
   tasks: { tool: 'list_tasks', usage: 'tasks', help: 'Tasks you handed to agents and their state.' },
+  usage: {
+    tool: 'usage_limits',
+    pos: ['session'],
+    flags: { check: 'check:bool' },
+    usage: 'usage [<session> --check]',
+    help: "Usage limits of the agents' accounts (5-hour, weekly) and full context windows. --check opens that agent's usage view to read them now: only when the user asks, and only on an idle session.",
+  },
   submit: { special: 'submit', rest: 'text', hidden: true, usage: 'submit -', help: 'Return the result of a [Vicar maintenance] job.' },
 };
 
