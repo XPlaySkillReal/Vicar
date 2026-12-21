@@ -254,6 +254,18 @@ function userText(text) {
   return [block('❯ ', t)];
 }
 
+/**
+ * What another Claude session sent this one, the way Claude Code shows it. It
+ * comes as a hidden entry, or attached to a turn that was already running.
+ */
+function peerBlock(entry) {
+  const text = entry.type === 'attachment' ? entry.attachment?.type === 'queued_command' && entry.attachment.prompt : entry.isMeta && entry.message?.content;
+  const m = /<cross-session-message\b([^>]*)>\n?([\s\S]*?)\n?<\/cross-session-message>/.exec(partsText(text || ''));
+  if (!m || !m[2].trim()) return null;
+  const name = /\bfrom-name="([^"]*)"/.exec(m[1])?.[1] || 'Claude';
+  return { ...block('› ', `Message from @${name}: ${m[2].trim()}`), key: lineKey(m[2].trim().split('\n')[0]) };
+}
+
 function relPath(p, cwd) {
   const s = String(p ?? '');
   return cwd && s.startsWith(cwd + '/') ? s.slice(cwd.length + 1) : s;
@@ -338,6 +350,8 @@ export function entryBlocks(entry, tools = new Map()) {
     return entry.subtype === 'compact_boundary' ? [{ key: '', lines: ['── Conversation compacted ──'] }] : [];
   }
   const content = entry.message?.content;
+  const peer = peerBlock(entry);
+  if (peer) return [peer];
   if (entry.type === 'user') {
     if (entry.isMeta || entry.isCompactSummary || entry.isVisibleInTranscriptOnly) return [];
     if (typeof content === 'string') return userText(content);
@@ -374,17 +388,18 @@ export function entryBlocks(entry, tools = new Map()) {
 }
 
 /**
- * Index of the block the screen starts with: its first prompt (❯) or
- * message (●) line that matches one, searched from the end. Below the
+ * Index of the block the screen starts with: its first prompt (❯),
+ * message (●) or message from another session (›) that matches one, searched from the end. Below the
  * input box's rule nothing is conversation. All of them when none matches.
  */
 export function blocksAbove(blocks, screen) {
   for (const raw of String(screen).split('\n')) {
     const line = raw.trimEnd();
     if (/^\s*─{10,}/.test(line)) break;
-    const m = /^([❯●])\s+(.+)$/.exec(line);
+    const m = /^([❯●›])\s+(.+)$/.exec(line);
     if (!m) continue;
-    const key = lineKey(m[2]);
+    // Claude Code shortens the other session's name, so only its words count.
+    const key = lineKey(m[1] === '›' ? m[2].replace(/^Message from @.+?:\s+/, '') : m[2]);
     if (key.length < 6) continue;
     for (let i = blocks.length - 1; i >= 0; i--) {
       const k = blocks[i].key;

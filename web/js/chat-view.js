@@ -13,6 +13,8 @@ export function blockEl(b) {
   switch (b.kind) {
     case 'user':
       return h('div.cv-user', h('div.cv-bubble' + (b.shell ? '.shell' : ''), b.shell ? h('span.cv-bang', '!') : null, inline(b.text)));
+    case 'peer':
+      return h('div.cv-peer', h('div.cv-peer-head', icon('conductor'), tr('From the session “{name}”', { name: b.from })), h('div', inline(b.text)));
     case 'text':
       return h('div.cv-text', markdown(b.text));
     case 'tool':

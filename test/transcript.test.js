@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
 import { Transcript, blocksAbove, entryBlocks, transcriptRef } from '../src/herdr/transcript.js';
+import { parseChat } from '../web/js/chat-parse.js';
 import { Hub } from '../src/hub.js';
 
 const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
@@ -219,4 +220,21 @@ test("Claude's own questions: nothing while open, then the answers", () => {
   assert.deepEqual(run(result("The user doesn't want to proceed with this tool use.", 'User rejected tool use', true)), ["● Declined to answer Claude's questions:", '  ⎿  · Welche Farbe? (Rot / Blau)']);
   assert.match(run(result('No response after 60s', { questions, answers: {}, afkTimeoutMs: 60000 })).join('\n'), /Claude asked:[^]*No response after 60s/);
   assert.deepEqual(run(result('InputValidationError: …', 'Error', true)), [], 'Claude asks again by itself');
+});
+
+test('a message from another Claude session shows as such, never as a prompt of yours', () => {
+  const tagged = (body) => `<cross-session-message from="uds:/run/x.sock" from-name="shop-build-server" from-mode="auto">\n${body}\n</cross-session-message>`;
+  const idle = { type: 'user', isMeta: true, message: { role: 'user', content: `Another Claude session sent a message:\n${tagged('No tests are running here.\n\nGo ahead.')}\n\nThis came from another Claude session.` } };
+  const busy = { type: 'attachment', attachment: { type: 'queued_command', prompt: tagged('The build is finished, restart whenever you like.') } };
+  const blocks = [...entryBlocks({ type: 'user', message: { content: 'build it' } }), ...entryBlocks(idle), ...entryBlocks(busy)];
+  assert.deepEqual(blocks.slice(1).map((b) => b.lines[0]), ['› Message from @shop-build-server: No tests are running here.', '› Message from @shop-build-server: The build is finished, restart whenever you like.']);
+  // Other hidden entries, such as a subagent's report, stay hidden.
+  assert.deepEqual(entryBlocks({ type: 'user', isMeta: true, message: { content: 'Another Claude session sent a message:\n<agent-message from="a1">\nreport\n</agent-message>' } }), []);
+  // On the screen the name is cut off, and still nothing appears twice.
+  assert.equal(blocksAbove(blocks, '› Message from @shop-bu…: The build is finished, restart\n  whenever you like. (ctrl+o to expand)'), 2);
+  const { blocks: shown } = parseChat({ history: blocks.map((b) => b.lines.join('\n')).join('\n\n'), source: 'transcript', agent: 'claude' });
+  assert.deepEqual(shown.map((b) => b.kind), ['user', 'peer', 'peer']);
+  assert.deepEqual([shown[1].from, shown[1].text], ['shop-build-server', 'No tests are running here.\n\nGo ahead.']);
+  const screen = parseChat({ screen: '● Asking the others.\n\n› Message from @shop-bu…: The build is finished, restart whenever\n  you like. (ctrl+o to expand)\n\n● Good, I start now.', agent: 'claude' }).blocks;
+  assert.deepEqual(screen.map((b) => [b.kind, b.text]), [['text', 'Asking the others.'], ['peer', 'The build is finished, restart whenever you like.'], ['text', 'Good, I start now.']]);
 });

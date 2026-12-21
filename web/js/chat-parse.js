@@ -19,6 +19,8 @@ const BOX_BOTTOM = /^\s*╰/;
 const AGENT = /^[●⏺•◦✦⛬◆⬢○◉]\s(.*)$/;
 // ❯ (Claude Code), › (Codex), > (Gemini-style agents, only with text after it).
 const USER = /^(?:[❯›]|>(?=\s+\S))(?:\s+(.*))?$/;
+// What another Claude session sent this one, by itself (Claude Code: "› Message from @name: …").
+const PEER = /^Message from @(.+?):\s+([\s\S]*)$/;
 const MENU_ITEM = /^\d+[.)]\s/;
 const SHELL_IN = /^!\s(.+)$/;
 // Claude's spinner line, while working ("✻ Frosting… (5m 54s)") and after ("✻ Worked for 2m 3s").
@@ -170,7 +172,7 @@ export function chromeStart(lines, agent = '') {
   const filled = [];
   for (let i = lines.length - 1; i >= 0 && filled.length < 6; i--) if (lines[i].trim()) filled.push(i);
   for (const i of filled) {
-    if (/^›(\s|$)/.test(lines[i])) return backToBlank(lines, i);
+    if (/^›(?:\s|$)(?!Message from @)/.test(lines[i])) return backToBlank(lines, i);
     if (OC_FAMILY.has(agent) && OC_BAR.test(lines[i])) {
       let j = i;
       while (j > 0 && OC_BAR.test(lines[j - 1])) j--;
@@ -311,7 +313,7 @@ export function parseLines(lines, { markdown = false, agent = '', prompts = [] }
       cur = { kind: 'agent', head: m[1], mark: line.trimStart()[0], lines: [], out: null };
     } else if (indent <= 1 && (m = USER.exec(line.trimStart())) && !MENU_ITEM.test(m[1] ?? '')) {
       close();
-      cur = { kind: 'user', lines: [m[1] ?? ''] };
+      cur = { kind: 'user', mark: line.trimStart()[0], lines: [m[1] ?? ''] };
     } else if (!indent && (m = SHELL_IN.exec(line))) {
       close();
       cur = { kind: 'user', shell: true, lines: [m[1]] };
@@ -458,6 +460,8 @@ function finish(cur, markdown) {
     const text = (markdown ? lines : reflow(lines)).join('\n');
     // A slash command's answer comes right under it.
     const out = cur.out?.length ? [toolBlock('', '', cur.out)] : [];
+    const peer = cur.mark === '›' && PEER.exec(text);
+    if (peer) return [block({ kind: 'peer', from: peer[1], text: peer[2].replace(/\s*\(ctrl\+o to\s+expand\)\s*$/, '') }), ...out];
     return [block({ kind: 'user', text, shell: Boolean(cur.shell) }), ...out];
   }
   // An agent block: a tool call, a status line or text.

@@ -1,5 +1,6 @@
 // What an agent said at the end of its turn, read from its terminal the way
-// the chat view lays it out: the text after the last prompt. The orchestrator
+// the chat view lays it out: the text after the last prompt
+// (or message from another session). The orchestrator
 // gets it with the "finished" event, so it can report without reading the
 // session itself.
 
@@ -12,7 +13,7 @@ import { parseChat } from '../../web/js/chat-parse.js';
  */
 export function lastReply(screen, agent = '', { max = 1500, prompts = [] } = {}) {
   const { blocks } = parseChat({ screen, agent, prompts });
-  const after = blocks.slice(blocks.findLastIndex((b) => b.kind === 'user') + 1);
+  const after = blocks.slice(blocks.findLastIndex((b) => b.kind === 'user' || b.kind === 'peer') + 1);
   let text = after
     .filter((b) => b.kind === 'text')
     .map((b) => b.text.trim())

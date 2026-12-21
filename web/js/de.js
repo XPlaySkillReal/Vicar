@@ -493,6 +493,7 @@ export default {
   "The voice is downloading right now.": "Die Stimme wird gerade heruntergeladen.",
   "Recommended": "Empfohlen",
   "Goes on without an answer in {n} s": "Macht in {n} s ohne Antwort weiter",
+  "From the session “{name}”": "Von der Sitzung „{name}“",
   "Questions answered": "Fragen beantwortet",
   "Questions declined": "Fragen abgelehnt",
   "Questions left open": "Fragen offen geblieben",
