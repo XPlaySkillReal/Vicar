@@ -92,3 +92,22 @@ test('SSH transport: host key trust, key and password auth, herdr over streamloc
     await herdr.close();
   }
 });
+
+test('SSH transport: a connection reset during the handshake is one rejected connect, not a crash', async () => {
+  // ssh2 reports this twice ("read ECONNRESET", then "Connection lost before
+  // handshake"); the second error once had no listener and ended the process.
+  const srv = net.createServer((s) => setTimeout(() => s.resetAndDestroy(), 100)).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  try {
+    const t = new SshTransport({ host: '127.0.0.1', port: srv.address().port, username: 'x', auth: { type: 'password', password: 'y' } });
+    await assert.rejects(t.connect(), /ECONNRESET|Connection lost/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(uncaught, []);
+  } finally {
+    process.off('uncaughtException', onUncaught);
+    srv.close();
+  }
+});

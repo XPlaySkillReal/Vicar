@@ -197,15 +197,23 @@ export class SshTransport extends EventEmitter {
         });
       }
 
+      let settled = false;
       client.once('ready', () => {
+        settled = true;
         this.client = client;
         client.on('close', () => {
-          this.client = null;
+          if (this.client === client) this.client = null;
           this.emit('close');
         });
         resolve();
       });
-      client.once('error', (err) => {
+      // Always listened to: ssh2 can report one failure twice ("read
+      // ECONNRESET", then "Connection lost before handshake"), and an error
+      // nobody listens to ends the whole process. After the connection is up,
+      // 'close' follows and the machine reconnects.
+      client.on('error', (err) => {
+        if (settled) return;
+        settled = true;
         if (hostKeyError) return reject(hostKeyError);
         const msg = err.level === 'client-authentication' ? 'SSH authentication failed (check user and credentials)' : err.message;
         reject(new Error(msg));
