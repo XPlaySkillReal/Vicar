@@ -640,7 +640,10 @@ class SettingsModal {
     for (const k of sttModels) if (k.endsWith('-accurate')) modelNames[k] = tr('{language} (accurate)', { language: langNames[k.slice(0, -9)] ?? k });
     const hasAccurate = sttModels.includes(`${v.stt.language}-accurate`);
     const needed = (key) => (sttInstalled.includes(key) ? '' : ` (${tr('download needed')})`);
-    const german = getLanguage() === 'de';
+    // The language Vicar speaks: its own setting, else the app's.
+    const reply = String(state.settings.orchestrator?.language ?? '').trim().toLowerCase();
+    const spoken = v.tts.language === 'en' || v.tts.language === 'de' ? v.tts.language : /^(german|deutsch)\b/.test(reply) ? 'de' : /^english\b/.test(reply) ? 'en' : getLanguage();
+    const german = spoken === 'de';
     const g = st.tts.german ?? { voices: [] };
     const ttsState = st.tts.error ? h('span.badge.bad', tr('unavailable')) : st.tts.ready ? h('span.badge.ok', tr('ready')) : st.tts.loading ? h('span.badge.warn', tr('loading…')) : null;
     const host = st.stt.host ? tr('on {machine}', { machine: st.stt.host }) : tr('on this machine');
@@ -715,6 +718,18 @@ class SettingsModal {
       ),
       h(
         'div.grid2',
+        h(
+          'div.field',
+          h('label', tr('Answers in')),
+          h(
+            'select.input',
+            { onchange: (ev) => save({ tts: { language: ev.target.value } }) },
+            h('option', { value: '', selected: !v.tts.language }, tr('The app’s language ({language})', { language: LANGUAGES[getLanguage()]?.name ?? getLanguage() })),
+            h('option', { value: 'en', selected: v.tts.language === 'en' }, 'English'),
+            h('option', { value: 'de', selected: v.tts.language === 'de' }, 'Deutsch'),
+          ),
+          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Piper (Thorsten or Kerstin) for German.')),
+        ),
         h(
           'div.field',
           h('label', tr('Voice engine')),

@@ -230,3 +230,123 @@ test('tool kinds', () => {
   );
   assert.equal(chromeStart(['● hi', 'plain']), 2);
 });
+
+const chat = (name) => fs.readFileSync(new URL(`./fixtures/chat/${name}`, import.meta.url), 'utf8');
+const shape = (blocks) => plain(blocks).map((b) => [b.kind, b.kind === 'tool' ? `${b.name} ${b.arg}`.trim() : b.text]);
+
+test('Antigravity (real screen): the prompt under its rule, thoughts, tool lines, unmarked answer, input area', () => {
+  const screen = chat('agy.txt');
+  const { blocks, chrome } = parseChat({ screen, agent: 'agy' });
+  assert.deepEqual(shape(blocks).slice(1, 9).map(([k, t]) => [k, t.slice(0, 40)]), [
+    ['divider', ''],
+    ['user', 'Lies README.md und math.js und erkläre i'],
+    ['status', 'Thought for 14.8s'],
+    ['tool', 'Explored 2 files (README.md, math.js)'],
+    ['tool', 'Ran ls -la'],
+    ['tool', 'Explored 1 file (notes.json)'],
+    ['tool', 'Called 1 MCP tool (docs/search)'],
+    ['text', 'Laut README.md handelt es sich bei Demo '],
+  ]);
+  assert.equal(blocks[0].kind, 'raw', 'the logo');
+  assert.match(blocks[8].text, /\n• Dokumentation/, 'its list stays a list');
+  assert.match(blocks[8].text, /\n```\ntotal 12\n[^`]+README\.md\n```$/, 'the command output it shows is code');
+  assert.deepEqual(screen.split('\n').slice(chrome).filter((l) => l.trim()).map((l) => l.trim()[0]), ['─', '>', '─', '?']);
+});
+
+test('OpenCode (real screens): ┃ prompt, thoughts, → ✱ tools, a ┃ command with output, meta line, input area', () => {
+  const top = parseChat({ screen: chat('opencode-top.txt'), agent: 'opencode' });
+  assert.deepEqual(shape(top.blocks).slice(0, 7).map(([k, t]) => [k, t.split('\n')[0].slice(0, 30)]), [
+    ['user', 'Lies README.md und math.js und'],
+    ['status', 'Thought: 1.2s'],
+    ['tool', 'Read README.md'],
+    ['tool', 'Glob "math.js" (1 match)'],
+    ['status', 'Thought: 341ms'],
+    ['tool', 'Read math.js'],
+    ['tool', '$ ls -la'],
+  ]);
+  assert.deepEqual([top.blocks[2].tool, top.blocks[3].tool, top.blocks[6].tool], ['read', 'search', 'shell']);
+  assert.match(top.blocks[6].out, /^total 12\n/);
+  // Cut off above: the rest of the command's output is not taken for a prompt.
+  const bottom = parseChat({ screen: chat('opencode-bottom.txt'), agent: 'opencode' });
+  assert.deepEqual(shape(bottom.blocks).map(([k]) => k), ['tool', 'status', 'text', 'status']);
+  assert.equal(bottom.blocks[3].text, 'Build · MiMo-V2.6-Flash Free · 18.1s');
+  for (const r of [top, bottom]) assert.match(chat('opencode-top.txt').split('\n')[r.chrome] ?? '', /^\s*(┃|$)/);
+  // Kilo is built on OpenCode and draws the same.
+  assert.deepEqual(shape(parseChat({ screen: chat('opencode-top.txt'), agent: 'kilo' }).blocks), shape(top.blocks));
+});
+
+test('Gemini-style agents: > prompts, ✦ answers, tool boxes, a spinner, the input box', () => {
+  const screen = `> Lies die README
+
+✦ Ich lese zuerst die Datei.
+
+╭──────────────────────────────────────────╮
+│ ✓  ReadFile README.md                    │
+│                                          │
+│    # Demo                                │
+│    A tiny demo project.                  │
+╰──────────────────────────────────────────╯
+
+╭──────────────────────────────────────────╮
+│ ✗  Shell npm test                        │
+│    npm ERR! missing script: test         │
+╰──────────────────────────────────────────╯
+
+✦ Das Projekt ist ein kleines Demo:
+  - eine Funktion
+  - keine Tests
+
+⠏ Thinking about the answer (esc to cancel, 3s)
+
+╭──────────────────────────────────────────╮
+│ >   Type your message or @path/to/file   │
+╰──────────────────────────────────────────╯
+~/demo            no sandbox            model (99% context left)`;
+  const { blocks, chrome } = parseChat({ screen, agent: 'qwen' });
+  assert.deepEqual(shape(blocks), [
+    ['user', 'Lies die README'],
+    ['text', 'Ich lese zuerst die Datei.'],
+    ['tool', 'ReadFile README.md'],
+    ['tool', 'Shell npm test'],
+    ['text', 'Das Projekt ist ein kleines Demo:\n- eine Funktion\n- keine Tests'],
+    ['status', 'Thinking about the answer'],
+  ]);
+  assert.deepEqual([blocks[2].tool, blocks[2].out, blocks[3].error], ['read', '# Demo\nA tiny demo project.', true]);
+  assert.match(screen.split('\n').slice(chrome).find((l) => l.trim()), /^╭/);
+});
+
+test('other marks: ⛬ answers, a bare footer; unmarked agents get their prompts from what Vicar sent', () => {
+  const droid = parseChat({ screen: '> fix the build\n\n⛬ I will check the config first.\n\n⛬ Edit src/app.js\n  ⎿  +2 -1\n\n  shift+tab to cycle modes · ? for help', agent: 'droid' });
+  assert.deepEqual(shape(droid.blocks), [
+    ['user', 'fix the build'],
+    ['text', 'I will check the config first.'],
+    ['tool', 'Edit src/app.js'],
+  ]);
+  assert.match(droid.blocks.length && '  shift+tab to cycle modes · ? for help', /shift\+tab/);
+  assert.equal(droid.chrome, 6, 'from the blank line above the keys');
+
+  // An agent that draws prompts without any mark (or framed): found by its text.
+  const prompt = 'Lies die README und fasse sie in zwei Sätzen zusammen, bitte ohne Aufzählung';
+  const screen = ` Lies die README und fasse sie in zwei Sätzen
+ zusammen, bitte ohne Aufzählung
+
+ read README.md
+
+ Das ist ein kleines Demo-Projekt mit einer einzigen Funktion. Mehr steht nicht in der README.`;
+  const { blocks } = parseChat({ screen, agent: 'pi', prompts: ['something else', prompt] });
+  assert.deepEqual(shape(blocks).map(([k, t]) => [k, t.slice(0, 30)]), [
+    ['user', 'Lies die README und fasse sie '],
+    ['text', 'read README.md\n\nDas ist ein kl'],
+  ]);
+  assert.equal(blocks[0].text, prompt, 'the prompt as it was sent');
+  // Without it the same lines are just text, nothing is lost.
+  assert.equal(parseChat({ screen, agent: 'pi' }).blocks[0].kind, 'text');
+});
+
+test('prose without marks is text, output and tables are not', async () => {
+  const { isProse } = await import('../web/js/chat-parse.js');
+  assert.equal(isProse(['Das ist ein ganz normaler Satz mit Wörtern.', 'Und noch einer.']), true);
+  assert.equal(isProse(['total 12', 'drwxr-xr-x 2 root root 100 Dec 21 03:04 .']), false);
+  assert.equal(isProse(['name      size', 'app.js    12']), false);
+  assert.equal(isProse(['const a = 1;']), false);
+});

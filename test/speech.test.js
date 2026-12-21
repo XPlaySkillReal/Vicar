@@ -34,3 +34,14 @@ test('microphone audio is taken at any byte offset', () => {
   voice.feed(client, packet.subarray(3));
   assert.deepEqual(got, [[0.5, -0.25]]);
 });
+
+test('the spoken language: its own setting, else the reply language, else the app', async () => {
+  const { spokenLanguage } = await import('../src/voice/tts.js');
+  const s = (tts, orchestrator, language) => ({ language, orchestrator: { language: orchestrator }, voice: { tts: { language: tts } } });
+  assert.equal(spokenLanguage(s('de', 'English', 'en')), 'de', 'German answers with the app in English');
+  assert.equal(spokenLanguage(s('', 'German', 'en')), 'de');
+  assert.equal(spokenLanguage(s('', 'Deutsch, bitte kurz', 'en')), 'de');
+  assert.equal(spokenLanguage(s('', 'English', 'de')), 'en');
+  assert.equal(spokenLanguage(s('', 'French', 'de')), 'de');
+  assert.equal(spokenLanguage(s(undefined, undefined, undefined)), 'en');
+});

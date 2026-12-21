@@ -133,7 +133,9 @@ export class Orchestrator extends EventEmitter {
     if (!t) return;
     // A pending confirmation takes a spoken yes/no first.
     const pending = [...this.confirms.values()].at(-1);
-    const answer = pending && confirmationAnswer(t, this.settings.get().language);
+    // In the app's language, or the one you speak.
+    const s = this.settings.get();
+    const answer = pending && (confirmationAnswer(t, s.language) ?? confirmationAnswer(t, s.voice?.stt?.language));
     if (answer) {
       this.resolveConfirm(pending.id, answer === 'yes');
       if (answer !== 'unclear') {

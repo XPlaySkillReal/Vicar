@@ -359,6 +359,7 @@ export class SessionView {
     if (history !== this.history) this.moreAsked = false;
     this.history = history;
     this.screenAnsi = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
+    this.prompts = msg.prompts ?? [];
     this.redraw();
   }
 
@@ -392,10 +393,11 @@ export class SessionView {
       this.chatSig = null;
     }
     const plain = stripAnsi(this.screenAnsi);
-    const sig = `${this.source}\u0000${this.history}\u0000${plain}`;
+    const prompts = this.prompts ?? [];
+    const sig = `${this.source}\u0000${prompts.length}\u0000${prompts.at(-1)}\u0000${this.history}\u0000${plain}`;
     if (sig === this.chatSig) return;
     this.chatSig = sig;
-    const { blocks, chrome } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent });
+    const { blocks, chrome } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent, prompts });
     const keys = blocks.map((b) => b.key);
     const anchor = this.stuck ? null : firstVisibleChild(this.chatList, this.term);
     const anchorTop = anchor?.getBoundingClientRect().top;

@@ -264,7 +264,7 @@ function handleMessage(msg) {
       voice.onError(msg.message);
       break;
     case 'speak':
-      voice.speaker.speakText(msg.text, document.documentElement.lang);
+      voice.speaker.speakText(msg.text, msg.lang || document.documentElement.lang);
       break;
     case 'tts.stop':
       voice.speaker.stop();

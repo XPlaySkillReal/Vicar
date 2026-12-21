@@ -65,6 +65,9 @@ export const DEFAULT_SETTINGS = {
       engine: 'server',
       voice: 'af_heart', // English (Kokoro)
       voiceDe: 'thorsten-medium', // German (Piper), downloaded on request
+      // The language Vicar speaks (and the orchestrator answers) in:
+      // '' = the app's language, or 'en' / 'de' on its own.
+      language: '',
       speed: 1.05,
       dtype: 'fp32', // fp32 is ~2.5x faster than q8 on x86 CPUs, q8 uses less RAM
     },

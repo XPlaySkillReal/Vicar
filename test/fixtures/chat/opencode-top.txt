@@ -1,0 +1,39 @@
+  ┃  Lies README.md und math.js und erkläre in zwei kurzen Absätzen mit einer Liste, was das Projekt macht.
+  ┃  Führe dann "ls -la" aus.
+  ┃
+
+     + Thought: 1.2s
+
+     → Read README.md
+     ✱ Glob "math.js" (1 match)
+
+     + Thought: 341ms
+
+     → Read math.js
+
+  ┃
+  ┃  $ ls -la
+  ┃
+  ┃  total 12
+  ┃  drwxr-xr-x 2 root root 100 Dec 21 03:04 .
+  ┃  drwxr-xr-x 3 root root  60 Dec 21 03:04 ..
+  ┃  -rw-r--r-- 1 root root  36 Dec 21 03:04 math.js
+  ┃  -rw-r--r-- 1 root root  34 Dec 21 03:04 package.json
+  ┃  -rw-r--r-- 1 root root  29 Dec 21 03:04 README.md
+  ┃
+
+     + Thought: 634ms
+
+     Das Projekt ist ein winziges Demo-Projekt („A tiny demo project") mit einem einzigen JavaScript-Modul.
+     Es enthält kaum mehr als ein Grundgerüst:
+
+     - README.md – kurze Projektbeschreibung
+     - math.js – exportiert eine einzige Funktion add(a, b), die zwei Zahlen addiert
+     - package.json – Node-Paketdefinition
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · MiMo-V2.6-Flash Free OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /home/me/demo                               17.2K (9%)  ctrl+p commands

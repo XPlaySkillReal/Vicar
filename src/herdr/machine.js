@@ -15,6 +15,7 @@ const STRUCTURE_EVENTS = [
 ];
 
 const EMPTY_SNAPSHOT = () => ({ workspaces: [], tabs: [], panes: [], agents: [] });
+const PROMPTS_KEPT = 30;
 
 export class Machine extends EventEmitter {
   /**
@@ -33,6 +34,7 @@ export class Machine extends EventEmitter {
     this.errorCode = null;
     this.info = {};
     this.snapshot = EMPTY_SNAPSHOT();
+    this.prompts = new Map(); // paneId -> what Vicar sent it, newest last
     this.stopped = true;
     this.transport = null;
     this.subs = [];
@@ -137,7 +139,25 @@ export class Machine extends EventEmitter {
 
   async call(method, params = {}, opts) {
     if (!this.transport) throw new Error(`${this.label} is not connected`);
+    // Noted first: a prompt that waits for the turn returns only after it.
+    if (method === 'agent.prompt' && typeof params.text === 'string') this.notePrompt(params.target, params.text);
     return herdrRequest(() => this.transport.open(), method, params, opts);
+  }
+
+  /**
+   * What Vicar sent an agent, newest last: the session view finds these on
+   * the screen and shows them as your messages, whatever the agent draws.
+   */
+  notePrompt(paneId, text) {
+    if (!paneId || !text.trim()) return;
+    const list = this.prompts.get(paneId) ?? [];
+    if (list.at(-1) !== text) list.push(text);
+    if (list.length > PROMPTS_KEPT) list.shift();
+    this.prompts.set(paneId, list);
+  }
+
+  promptsFor(paneId) {
+    return this.prompts.get(paneId) ?? [];
   }
 
   scheduleRefresh() {

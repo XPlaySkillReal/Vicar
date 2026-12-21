@@ -455,8 +455,15 @@ export async function createApp() {
       if (!Object.hasOwn(LANGUAGES, clean.language)) throw httpError(400, 'Unknown language.');
       // The mode sets what is listened for and what the agent answers in; both
       // can still be changed on their own.
-      clean.voice = deepMerge({ stt: { language: clean.language } }, clean.voice ?? {});
+      clean.voice = deepMerge({ stt: { language: clean.language }, tts: { language: '' } }, clean.voice ?? {});
       clean.orchestrator = deepMerge({ language: LANGUAGES[clean.language].agent }, clean.orchestrator ?? {});
+    }
+    const spoken = clean.voice?.tts?.language;
+    if (spoken !== undefined) {
+      if (spoken !== '' && !Object.hasOwn(LANGUAGES, spoken)) throw httpError(400, 'Unknown language.');
+      // What Vicar speaks is what the orchestrator answers in.
+      const lang = spoken || clean.language || settings.get().language;
+      if (LANGUAGES[lang]) clean.orchestrator = deepMerge({ language: LANGUAGES[lang].agent }, clean.orchestrator ?? {});
     }
     const model = clean.voice?.stt?.model;
     if (model !== undefined && !KROKO_VARIANTS.includes(model)) throw httpError(400, 'Unknown speech model.');
@@ -467,7 +474,7 @@ export async function createApp() {
     }
     // Free what is no longer used (another precision, engine or language) and
     // load what now is.
-    if (clean.voice?.tts?.dtype || clean.voice?.tts?.voiceDe || clean.voice?.tts?.engine || clean.language) tts.unload();
+    if (clean.voice?.tts?.dtype || clean.voice?.tts?.voiceDe || clean.voice?.tts?.engine || spoken !== undefined || clean.language) tts.unload();
     if (clean.voice?.tts || clean.language) voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });

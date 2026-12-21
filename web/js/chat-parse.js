@@ -3,21 +3,31 @@
 // prompts, answers, tool calls with their output, status lines. Pure
 // functions, no DOM: the session view renders the blocks (chat-view.js).
 //
-// What is recognized: Claude Code (● ❯ ⎿ and its spinner line), Codex (• › └)
-// and OpenCode (┃ prompts, $ commands). Anything else stays as it was, in a
-// plain monospace block, so nothing is lost.
+// It knows the marks most agents draw rather than each agent: ● • ✦ ⛬ and
+// the like before a message or a tool call, ❯ › > before a prompt, ⎿ └ before
+// a tool's output, rounded boxes around tool calls (Gemini-style), spinner
+// lines, and the input area at the bottom. Some agents need a little more:
+// Claude Code (its folded tool runs), Codex, OpenCode and Kilo (┃ blocks,
+// → ✱ tool lines). Prompts sent through Vicar are recognized by their text,
+// however an agent draws them. Plain prose without marks becomes text;
+// anything else stays as it was, in a monospace block, so nothing is lost.
 
 const RULE = /^\s*[─━]{12,}\s*$/;
 const TITLED_RULE = /^\s*[─━]+\s+(\S.*?)\s+[─━]{3,}\s*$/;
 const BOX_TOP = /^\s*╭/;
 const BOX_BOTTOM = /^\s*╰/;
-const AGENT = /^[●⏺•◦]\s(.*)$/;
-const USER = /^[❯›](?:\s(.*))?$/;
+const AGENT = /^[●⏺•◦✦⛬◆⬢○◉]\s(.*)$/;
+// ❯ (Claude Code), › (Codex), > (Gemini-style agents, only with text after it).
+const USER = /^(?:[❯›]|>(?=\s+\S))(?:\s+(.*))?$/;
 const MENU_ITEM = /^\d+[.)]\s/;
 const SHELL_IN = /^!\s(.+)$/;
 // Claude's spinner line, while working ("✻ Frosting… (5m 54s)") and after ("✻ Worked for 2m 3s").
 const SPINNER = /^[✻✶✳✢✽✺❋*·]\s+(\p{Lu}[\p{L}'’-]*(?:…|\.\.\.| for \d).*)$/u;
-const RESULT = /^(\s{0,4})([⎿└])[\s\u00a0]*(.*)$/;
+const RESULT = /^(\s{0,4})([⎿└↳])[\s\u00a0]*(.*)$/;
+// Any agent's spinner, or a line telling how to stop the work.
+const BUSY = /^\s{0,2}(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷⠁⠂⠄⡀⢀⠠⠐⠈◐◓◑◒]\s+(\S.*)|(\S.*\b(?:esc|ctrl\+c) to (?:cancel|interrupt|stop)\b.*))$/i;
+// Where the agent explains its keys: the last lines of its input area.
+const FOOTER = /\? for (?:shortcuts|help)|\bshift\+tab\b|\bctrl\+[a-z] (?:to |commands|for )|context left|% context|\btab (?:agents|to)\b|\bfor shortcuts\b|accept edits|auto-accept|\bno sandbox\b/i;
 const OC_BAR = /^\s{0,3}┃(.*)$/;
 // Block art (Claude Code's logo at the start): kept as it is.
 const ART = /[▐▛▜▌▝▘▀▄█░▒▓]{2}/;
@@ -26,18 +36,22 @@ const ART = /[▐▛▜▌▝▘▀▄█░▒▓]{2}/;
 const SUMMARY =
   /^(?:Read|Reading|Searched|Searching|Ran|Running|Listed|Listing|Wrote|Writing|Edited|Editing|Updated|Fetched|Fetching|Created)\b[^.!?]*?(?:\b\d+\s+(?:files?|patterns?|shell commands?|commands?|director(?:y|ies)|lines?|URLs?|pages?|searches|queries|tools?|agents?)\b|ctrl\+o to expand)/i;
 const CLAUDE_TOOL = /^([A-Z][\w]*(?: [A-Z][\w]*)*|[\w.@/-]+ - [\w.@/-]+ \(MCP\))\((.*)$/s;
-const CODEX_TOOL = /^(Ran|Running|Explored|Exploring|Edited|Editing|Added|Deleted|Called|Calling|Read|Listed|Searched|Search|List|Viewed|Waited|Waiting|Updated Plan|Updated)\b\s*(.*)$/s;
+// A tool call told by its verb or name, the way most agents write it:
+// "Ran npm test", "Explored 2 files (…)", "ReadFile src/app.js".
+const VERB_TOOL =
+  /^(Ran|Running|Explored|Exploring|Edited|Editing|Added|Deleted|Called|Calling|Read|Reading|Listed|Listing|Searched|Searching|Search|List|Viewed|Waited|Waiting|Updated Plan|Updated|Wrote|Writing|Created|Creating|Fetched|Fetching|Executed|Executing|Applied|Patched|Shell|Bash|Edit|Write|Glob|Grep|Fetch|ReadFile|WriteFile|ReadFolder|ReadManyFiles|FindFiles|SearchText|WebFetch|GoogleSearch|WebSearch|Task|TodoWrite|Todo)\b\s*(.*)$/s;
+const THOUGHT = /^(?:Thought|Thinking|Reasoned|Reasoning)\b/;
 const CODEX_STATUS = /^(?:Working|Thinking)\b.*(?:esc to interrupt|\(\d+[smh])/;
 
 const TOOL_KIND = [
-  [/^(Bash|Shell|Ran|Running|BashOutput|KillShell|Run)\b|^\$/, 'shell'],
-  [/^(Update Todos|Updated Plan|TodoWrite|Plan)\b/, 'todo'],
-  [/^(Update|Edit|Edited|Editing|MultiEdit|Write|Wrote|Writing|Added|Deleted|Create|Created|NotebookEdit)\b/, 'edit'],
-  [/^(Search|Searched|Searching|Grep|Glob|Explored|Exploring|Find)\b/, 'search'],
-  [/^(Read|Reading|Listed|Listing|List|View|Viewed|NotebookRead)\b/, 'read'],
-  [/^(Fetch|Fetched|Fetching|Web ?Search|WebFetch)\b/, 'web'],
-  [/^(Agent|Task)\b/, 'agent'],
-  [/\(MCP\)$/, 'mcp'],
+  [/^(Bash|Shell|Ran|Running|BashOutput|KillShell|Run|Execute[ds]?|Executing)\b|^\$/i, 'shell'],
+  [/^(Update Todos|Updated Plan|TodoWrite|Todo|Plan)\b/i, 'todo'],
+  [/^(Update|Edit|Edited|Editing|MultiEdit|Write|Wrote|Writing|WriteFile|Added|Deleted|Create|Created|Creating|NotebookEdit|Applied|Patch|Patched)\b|^←/i, 'edit'],
+  [/^(Search|Searched|Searching|Grep|Glob|Explored|Exploring|Find|FindFiles|SearchText)\b|^✱/i, 'search'],
+  [/^(Read|Reading|ReadFile|ReadFolder|ReadManyFiles|Listed|Listing|List|View|Viewed|NotebookRead)\b|^→/i, 'read'],
+  [/^(Fetch|Fetched|Fetching|Web ?Search|WebFetch|GoogleSearch)\b|^%/i, 'web'],
+  [/^(Agent|Task)\b/i, 'agent'],
+  [/\(MCP\)$|^Called\b.*\bMCP\b|^Calling\b/i, 'mcp'],
 ];
 
 export function toolKind(name) {
@@ -52,24 +66,26 @@ export function toolKind(name) {
  * @param {string} p.screen    the visible screen, plain text
  * @param {'transcript'|'terminal'} [p.source]
  * @param {string} [p.agent]   herdr's agent kind: claude, codex, opencode, …
+ * @param {string[]} [p.prompts] what Vicar sent this agent, to find on the screen
  * @returns {{blocks: object[], chrome: number}} `chrome`: the screen line where the input area starts
  */
-export function parseChat({ history = '', screen = '', source = 'terminal', agent = '' }) {
+export function parseChat({ history = '', screen = '', source = 'terminal', agent = '', prompts = [] }) {
   const screenLines = splitLines(screen);
   const chrome = chromeStart(screenLines, agent);
   const talk = screenLines.slice(0, chrome);
+  const opts = { agent, prompts };
   let blocks;
   if (source === 'transcript') {
     // Two sources: the transcript (markdown as written) and the screen below it.
-    const above = parseLines(splitLines(history), { markdown: true, agent });
-    const below = parseLines(talk, { agent });
+    const above = parseLines(splitLines(history), { ...opts, markdown: true });
+    const below = parseLines(talk, opts);
     // The screen may start in the middle of a message the transcript already has.
     const seen = above.slice(-3).map((b) => letters(blockText(b))).join(' ');
     while (below[0]?.cont && seen.includes(letters(blockText(below[0])).slice(-160))) below.shift();
     blocks = [...above, ...below];
   } else {
     // One terminal: what scrolled off continues on the screen.
-    blocks = parseLines([...splitLines(history), ...talk], { agent });
+    blocks = parseLines([...splitLines(history), ...talk], opts);
   }
   return { blocks, chrome };
 }
@@ -87,25 +103,43 @@ function splitLines(text) {
   return s ? s.split('\n') : [];
 }
 
+const OC_FAMILY = new Set(['opencode', 'kilo']);
+
 /**
- * Where the agent's own input area (and its dialogs) begins on the screen:
- * Claude Code draws a full-width rule above both; Codex (›) and OpenCode (┃)
- * end with their input line and a footer.
+ * Where the agent's own input area (and its dialogs) begins on the screen.
+ * Claude Code and Antigravity put the input line between two full-width
+ * rules, and a dialog under one; Gemini-style agents draw a box; Codex ends
+ * with its › line, OpenCode with a ┃ block; most end with a line of keys.
  */
 export function chromeStart(lines, agent = '') {
-  const rule = lines.findIndex((l) => RULE.test(l));
-  if (rule >= 0) return rule;
+  const rules = [];
+  lines.forEach((l, i) => RULE.test(l) && rules.push(i));
+  if (rules.length) {
+    const last = rules.at(-1);
+    const prev = rules.at(-2);
+    if (prev !== undefined && last - prev <= 10 && lines.slice(prev + 1, last).some((l) => /^\s*[❯>›]/.test(l))) return prev;
+    const after = lines.slice(last + 1);
+    if (after.length <= 30 && !after.some((l) => AGENT.test(l))) return last;
+  }
   const filled = [];
-  for (let i = lines.length - 1; i >= 0 && filled.length < 5; i--) if (lines[i].trim()) filled.push(i);
+  for (let i = lines.length - 1; i >= 0 && filled.length < 6; i--) if (lines[i].trim()) filled.push(i);
   for (const i of filled) {
     if (/^›(\s|$)/.test(lines[i])) return backToBlank(lines, i);
-    if (agent === 'opencode' && OC_BAR.test(lines[i])) {
+    if (OC_FAMILY.has(agent) && OC_BAR.test(lines[i])) {
       let j = i;
       while (j > 0 && OC_BAR.test(lines[j - 1])) j--;
       return backToBlank(lines, j);
     }
+    if (BOX_BOTTOM.test(lines[i])) {
+      let top = i;
+      while (top > 0 && !BOX_TOP.test(lines[top])) top--;
+      if (BOX_TOP.test(lines[top]) && i - top <= 8 && lines.slice(top, i).some((l) => /│\s*[>›❯*!]\s|│\s*>\s*$|Type your message/i.test(l))) return backToBlank(lines, top);
+    }
   }
-  return lines.length;
+  // At least the lines with the keys.
+  let k = lines.length;
+  while (k > 0 && (FOOTER.test(lines[k - 1]) || !lines[k - 1].trim()) && lines.length - k < 4) k--;
+  return k < lines.length && lines.slice(k).some((l) => FOOTER.test(l)) ? k : lines.length;
 }
 
 function backToBlank(lines, i) {
@@ -113,22 +147,78 @@ function backToBlank(lines, i) {
   return i;
 }
 
+/** What a line says without its marks and borders, letters and digits only. */
+function lineLetters(line) {
+  return letters(line.replace(/^[\s┃│▌▎|>›❯●•*+-]+/, '').replace(/[│┃]\s*$/, ''));
+}
+
+/**
+ * Where the prompts Vicar sent appear: start line -> { end, text }. A prompt
+ * is found by its text from its first line on, through as many lines as it
+ * fills, whatever marks or borders an agent puts around it.
+ */
+function findPrompts(lines, prompts) {
+  const found = new Map();
+  const known = new Map();
+  for (const p of prompts ?? []) {
+    const key = letters(p);
+    if (key.length < 4) continue;
+    const head = key.slice(0, 8);
+    if (!known.has(head)) known.set(head, []);
+    known.get(head).push({ key, text: String(p).trim() });
+  }
+  if (!known.size) return found;
+  for (let i = 0; i < lines.length; i++) {
+    const k = lineLetters(lines[i]);
+    if (k.length < 4) continue;
+    for (const p of known.get(k.slice(0, 8)) ?? []) {
+      if (!p.key.startsWith(k) || k.length < Math.min(10, p.key.length)) continue;
+      let acc = k;
+      let j = i + 1;
+      let end = j;
+      while (j < lines.length && acc.length < p.key.length) {
+        const n = lineLetters(lines[j]);
+        if (!n) {
+          // A blank line or a bare border inside the prompt.
+          j++;
+          continue;
+        }
+        if (!p.key.startsWith(acc + n)) break;
+        acc += n;
+        end = ++j;
+      }
+      found.set(i, { end, text: p.text });
+      i = end - 1;
+      break;
+    }
+  }
+  return found;
+}
+
 /** Blocks from terminal lines (or the transcript's text, with `markdown`). */
-export function parseLines(lines, { markdown = false, agent = '' } = {}) {
+export function parseLines(lines, { markdown = false, agent = '', prompts = [] } = {}) {
   const blocks = [];
-  const oc = agent === 'opencode';
+  const oc = OC_FAMILY.has(agent);
+  const sent = findPrompts(lines, prompts);
   let cur = null;
   let box = null;
   const close = () => {
     if (cur) blocks.push(...finish(cur, markdown));
     cur = null;
   };
-  for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '');
+  for (let i = 0; i < lines.length; i++) {
+    const p = !box && sent.get(i);
+    if (p) {
+      close();
+      blocks.push(block({ kind: 'user', text: p.text, shell: false }));
+      i = p.end - 1;
+      continue;
+    }
+    const line = lines[i].replace(/\s+$/, '');
     if (box) {
       box.lines.push(line);
       if (BOX_BOTTOM.test(line)) {
-        blocks.push(rawBlock(box.lines));
+        blocks.push(...boxBlocks(box.lines));
         box = null;
       }
       continue;
@@ -158,10 +248,10 @@ export function parseLines(lines, { markdown = false, agent = '' } = {}) {
     } else if (RULE.test(line)) {
       close();
       blocks.push(block({ kind: 'divider', text: '' }));
-    } else if (!indent && (m = AGENT.exec(line))) {
+    } else if (indent <= 1 && (m = AGENT.exec(line.trimStart()))) {
       close();
-      cur = { kind: 'agent', head: m[1], codex: /[•◦]/.test(line[0]), lines: [], out: null };
-    } else if (!indent && (m = USER.exec(line)) && !MENU_ITEM.test(m[1] ?? '')) {
+      cur = { kind: 'agent', head: m[1], mark: line.trimStart()[0], lines: [], out: null };
+    } else if (indent <= 1 && (m = USER.exec(line.trimStart())) && !MENU_ITEM.test(m[1] ?? '')) {
       close();
       cur = { kind: 'user', lines: [m[1] ?? ''] };
     } else if (!indent && (m = SHELL_IN.exec(line))) {
@@ -170,6 +260,9 @@ export function parseLines(lines, { markdown = false, agent = '' } = {}) {
     } else if (!indent && (m = SPINNER.exec(line))) {
       close();
       cur = { kind: 'status', head: m[1], lines: [], out: [] };
+    } else if ((m = BUSY.exec(line))) {
+      close();
+      blocks.push(block({ kind: 'status', text: (m[1] ?? m[2]).replace(/\s*\(?\s*(?:esc|ctrl\+c) to (?:cancel|interrupt|stop)\b[^)]*\)?/i, '').trim(), live: true, notes: [] }));
     } else if (oc && (m = OC_BAR.exec(line))) {
       if (cur?.kind !== 'ocbar') {
         close();
@@ -181,6 +274,10 @@ export function parseLines(lines, { markdown = false, agent = '' } = {}) {
       const t = m[1];
       if (t.startsWith('$ ')) cur = { kind: 'agent', head: null, oc: 'shell', arg: t.slice(2), lines: [], out: [] };
       else blocks.push(block({ kind: 'status', text: t.replace(/^[+▣]\s+/, ''), live: false, notes: [] }));
+    } else if (oc && (m = /^\s{2,8}([→←✱%⚙◈✎#⇣⇡])\s+(\S+)\s*(.*)$/.exec(line))) {
+      // OpenCode's tool lines: "→ Read README.md", "✱ Glob "*.js" (1 match)".
+      close();
+      blocks.push(toolBlock(m[2], m[3], null, { kind: toolKind(m[2]) === 'tool' ? toolKind(m[1]) : undefined }));
     } else if (cur && cur.kind !== 'raw' && cur.kind !== 'ocbar' && (m = RESULT.exec(line))) {
       cur.out = cur.out ?? [];
       cur.outIndent = m[0].length - m[3].length;
@@ -189,8 +286,8 @@ export function parseLines(lines, { markdown = false, agent = '' } = {}) {
       if (cur.out?.length) cur.out.push(line.slice(Math.min(indent, cur.outIndent ?? indent)));
       else cur.lines.push(line);
     } else if (!cur && indent > 0) {
-      // The rest of a message whose start scrolled away (or OpenCode's
-      // indented answers); deeper than a message is a tool's output.
+      // The rest of a message whose start scrolled away, or an agent that
+      // indents its answers without a mark; deeper than that is output.
       cur = indent >= 4 && !oc ? { kind: 'agent', head: null, lines: [], out: [line.trimStart()], outIndent: indent, cont: true } : { kind: 'agent', head: null, lines: [line], out: null, cont: !oc };
     } else if (cur?.kind === 'raw') {
       cur.lines.push(line);
@@ -199,9 +296,33 @@ export function parseLines(lines, { markdown = false, agent = '' } = {}) {
       cur = { kind: 'raw', lines: [line] };
     }
   }
-  if (box) blocks.push(rawBlock(box.lines));
+  if (box) blocks.push(...boxBlocks(box.lines));
   close();
   return blocks;
+}
+
+/**
+ * A rounded box: Gemini-style agents draw tool calls this way ("✓ ReadFile
+ * src/app.js" and the output below); a box with a "> " line is a prompt.
+ */
+function boxBlocks(lines) {
+  const inner = lines
+    .slice(1)
+    .filter((l) => !BOX_BOTTOM.test(l))
+    .map((l) => l.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, ''));
+  const body = trimBlank(dedent(inner));
+  const title = lines[0].replace(/^\s*╭[─━\s]*/, '').replace(/[─━\s]*╮\s*$/, '').trim();
+  const first = title || body[0]?.trim() || '';
+  const rest = trimBlank(dedent(title ? body : body.slice(1)));
+  const m = /^([✓✔✗✘⊷○◐●?x-]|\[[ x✓]\])\s+([A-Z]\w*)\s*(.*)$/.exec(first);
+  if (m) {
+    const tb = toolBlock(m[2], m[3], rest, { error: /[✗✘x]/.test(m[1]) || undefined, running: /[⊷○◐]/.test(m[1]) });
+    return [tb];
+  }
+  if (/^>\s+\S/.test(body[0]?.trim() ?? '') && !body.some((l) => MENU_ITEM.test(l.trim().replace(/^[>❯]\s*/, '')))) {
+    return [block({ kind: 'user', text: body.map((l) => l.replace(/^\s*>\s?/, '')).join('\n').trim(), shell: false })];
+  }
+  return [rawBlock(lines)];
 }
 
 function block(b) {
@@ -228,9 +349,36 @@ function dedent(lines) {
   return lines.map((l) => l.slice(Math.min(n, l.length - l.trimStart().length)));
 }
 
+/** Plain sentences, not output: no borders, no columns, mostly words. */
+export function isProse(lines) {
+  const t = lines.filter((l) => l.trim());
+  if (!t.length) return false;
+  const all = t.join(' ');
+  if (/[│┃┌┐└┘├┤┬┴┼╭╮╰╯║═▀▄█{};=<>$]|^\s*[#/]|\/\/|\(\)/.test(all)) return false;
+  if (t.some((l) => /\S {3,}\S/.test(l.trim()))) return false;
+  const words = (all.match(/[\p{L}\s]/gu) ?? []).length;
+  return words / all.length > 0.8 && /\p{L}{2,}\s+\p{L}{2,}\s+\p{L}{2,}/u.test(all);
+}
+
+/** Tool-call heads: "Bash(npm test)", "Read 2 files, ran 3 shell commands", "Ran npm test". */
+function toolHead(whole, cur) {
+  let m;
+  if (cur.mark !== '•' && cur.mark !== '◦' && (m = CLAUDE_TOOL.exec(whole))) return { name: m[1], arg: m[2].replace(/\)\s*$/, '') };
+  if (cur.mark !== '•' && cur.mark !== '◦' && SUMMARY.test(whole) && whole.length < 200) return { name: whole.replace(/\s*\(ctrl\+o to expand\)/, ''), arg: '', summary: true };
+  if ((m = VERB_TOOL.exec(whole)) && whole.length <= 160 && !/[.!?:]$/.test(whole)) {
+    let arg = m[2].replace(/\s*\(ctrl\+o to expand\)\s*$/, '').trim();
+    if (/^\(.*\)$/.test(arg) && !/\)\s*\(/.test(arg)) arg = arg.slice(1, -1);
+    return { name: m[1], arg };
+  }
+  return null;
+}
+
 /** A finished run of lines as blocks (a message can carry tool summaries inside). */
 function finish(cur, markdown) {
-  if (cur.kind === 'raw') return [rawBlock(cur.lines)];
+  if (cur.kind === 'raw') {
+    const lines = trimBlank(cur.lines);
+    return isProse(lines) ? textBlocks(lines, markdown) : [rawBlock(lines)];
+  }
   if (cur.kind === 'status') {
     const live = /…|\.\.\.|esc to interrupt/.test(cur.head);
     // Claude's tips under the spinner are noise; warnings are not.
@@ -238,9 +386,14 @@ function finish(cur, markdown) {
     return [block({ kind: 'status', text: cur.head.replace(/\s*\(esc to interrupt\)/, ''), live, notes })];
   }
   if (cur.kind === 'ocbar') {
-    const text = trimBlank(cur.lines).join('\n');
+    const lines = trimBlank(cur.lines);
+    const text = lines.join('\n');
     if (/Permission required|Allow once|Reject/.test(text)) return [rawBlock(cur.lines)];
-    return text.trim() ? [block({ kind: 'user', text })] : [];
+    // A command OpenCode ran: "$ ls -la" and its output in the same bar.
+    if (/^\$ /.test(lines[0] ?? '')) return [toolBlock('$', lines[0].slice(2), lines.slice(1), { kind: 'shell' })];
+    // Prompts are sentences; a bar of something else is output whose start scrolled away.
+    if (lines.length > 2 && !isProse(lines)) return [toolBlock('', '', lines)];
+    return text.trim() ? [block({ kind: 'user', text, shell: false })] : [];
   }
   if (cur.kind === 'user') {
     const lines = trimBlank([cur.lines[0], ...dedent(cur.lines.slice(1))]);
@@ -251,15 +404,19 @@ function finish(cur, markdown) {
   }
   // An agent block: a tool call, a status line or text.
   const body = dedent(cur.lines);
+  const codex = cur.mark === '•' || cur.mark === '◦';
   if (cur.oc === 'shell') return [toolBlock('$', cur.arg, cur.out)];
   if (cur.head !== null) {
     const head = cur.head;
     const blank = body.findIndex((l) => !l.trim());
     const firstPara = [head, ...(blank < 0 ? body : body.slice(0, blank))].map((l) => l.trim());
     const whole = cur.out ? [head, ...body].map((l) => l.trim()).filter(Boolean).join(' ') : firstPara.join(' ');
+    // What comes after a tool line and a blank line is the agent talking again.
+    const after = !cur.out && blank >= 0 ? textBlocks(trimBlank(body.slice(blank)), markdown) : [];
     let m;
-    if (cur.codex && CODEX_STATUS.test(head)) return [block({ kind: 'status', text: head.replace(/\s*[•·]?\s*esc to interrupt\)?/, ')').replace(/\(\)$/, '').trim(), live: true, notes: [] })];
-    if (!cur.codex && (m = /^Running\s+(.+)$/s.exec(whole)) && !SUMMARY.test(whole)) {
+    if (codex && CODEX_STATUS.test(head)) return [block({ kind: 'status', text: head.replace(/\s*[•·]?\s*esc to interrupt\)?/, ')').replace(/\(\)$/, '').trim(), live: true, notes: [] })];
+    if (THOUGHT.test(head) && firstPara.length === 1) return [block({ kind: 'status', text: head.replace(/\s*\(.*$/, ''), live: false, notes: [] }), ...after];
+    if (!codex && (m = /^Running\s+(.+)$/s.exec(whole)) && !SUMMARY.test(whole)) {
       // Claude Code's shell call while it runs; its output starts with the command again.
       const cmd = m[1].replace(/\s+/g, ' ').replace(/…$/, '');
       const out = (cur.out ?? []).slice();
@@ -269,20 +426,12 @@ function finish(cur, markdown) {
       }
       return [toolBlock('Running', m[1], out)];
     }
-    if (!cur.codex && /^\$ /.test(cur.out?.[0] ?? '')) {
+    if (!codex && /^\$ /.test(cur.out?.[0] ?? '')) {
       // Claude Code shows a running command by its description, the command below.
       return [toolBlock(whole.replace(/\s*·\s*\d+[smh](?: \d+[smh])?…?$/, ''), '', cur.out, { summary: true, kind: 'shell', running: /…$|· \d+[smh]/.test(whole) })];
     }
-    if ((m = CLAUDE_TOOL.exec(whole)) && (cur.out || body.every((l) => l.trim()) || !body.length)) {
-      const arg = m[2].replace(/\)\s*$/, '');
-      return [toolBlock(m[1], arg, cur.out)];
-    }
-    if (!cur.codex && SUMMARY.test(whole) && whole.length < 200 && (cur.out || !body.some((l) => !l.trim()))) {
-      return [toolBlock(whole.replace(/\s*\(ctrl\+o to expand\)/, ''), '', cur.out, { summary: true })];
-    }
-    if (cur.codex && (m = CODEX_TOOL.exec(whole)) && (cur.out || whole.length <= 100) && !/[.!?:]$/.test(whole)) {
-      return [toolBlock(m[1], m[2], cur.out)];
-    }
+    const tool = (cur.out || firstPara.length <= 3) && toolHead(whole, cur);
+    if (tool) return [toolBlock(tool.name, tool.arg, cur.out, { summary: tool.summary }), ...after];
   }
   const lines = cur.head === null ? body : [cur.head, ...body];
   const out = textBlocks(trimBlank(lines), markdown);
@@ -291,9 +440,9 @@ function finish(cur, markdown) {
   return out;
 }
 
-function toolBlock(name, arg, out, { summary = false, kind, running } = {}) {
+function toolBlock(name, arg, out, { summary = false, kind, running, error } = {}) {
   const lines = trimBlank(out ?? []);
-  const error = /^(Error|error:)/.test(lines[0] ?? '');
+  error ??= /^(Error|error:)/.test(lines[0] ?? '');
   running ??= /^Running\b/.test(name) || /…$/.test(name) || /^Running…|^Waiting…/.test(lines[0] ?? '');
   return block({ kind: 'tool', name, arg: String(arg ?? '').trim(), tool: kind ?? toolKind(name || 'tool'), out: lines.join('\n'), error, running, summary });
 }
@@ -313,6 +462,9 @@ function textBlocks(lines, markdown) {
     if (!markdown && para.length && para.length <= 3 && SUMMARY.test(joined) && joined.length < 200) {
       flushText();
       out.push(toolBlock(joined.replace(/\s*\(ctrl\+o to expand\)/, ''), '', null, { summary: true }));
+    } else if (!markdown && para.length && para.every((l) => /^ {2,}\S/.test(l)) && !para.some((l) => LIST_START.test(l)) && !isProse(para)) {
+      // Indented deeper than the message and not sentences: output or code it shows.
+      text.push('```', ...dedent(para), '```');
     } else {
       text.push(...para);
     }
@@ -344,8 +496,15 @@ export function reflow(lines) {
   const out = [];
   let lastLen = 0;
   let contentCol = 0;
+  let fence = false;
   for (const line of lines) {
     const trimmed = line.trim();
+    if (fence || trimmed.startsWith('```')) {
+      if (trimmed.startsWith('```')) fence = !fence;
+      out.push(line);
+      lastLen = width;
+      continue;
+    }
     const indent = line.length - line.trimStart().length;
     const prev = out.length ? out[out.length - 1] : null;
     const first = trimmed.split(/\s/)[0] ?? '';

@@ -31,6 +31,16 @@ export const KOKORO_VOICES = [
   { id: 'bm_fable', label: 'Fable (UK, male)' },
 ];
 
+/** 'en' or 'de': what Vicar speaks (and the orchestrator answers) in. */
+export function spokenLanguage(settings) {
+  const own = settings.voice?.tts?.language;
+  if (own === 'en' || own === 'de') return own;
+  const reply = String(settings.orchestrator?.language ?? '').trim().toLowerCase();
+  if (/^(german|deutsch)\b/.test(reply)) return 'de';
+  if (/^english\b/.test(reply)) return 'en';
+  return settings.language === 'de' ? 'de' : 'en';
+}
+
 export class TtsService extends EventEmitter {
   constructor({ settings }) {
     super();
@@ -53,8 +63,9 @@ export class TtsService extends EventEmitter {
     return this.settings.get().voice.tts;
   }
 
+  /** The language spoken: set in Settings → Voice, else the orchestrator's reply language, else the app's. */
   get language() {
-    return this.settings.get().language ?? 'en';
+    return spokenLanguage(this.settings.get());
   }
 
   get germanVoice() {

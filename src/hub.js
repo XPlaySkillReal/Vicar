@@ -118,7 +118,7 @@ export class Hub {
         w.running = false;
         // Only news is sent, errors included; the scrollback only when it changed.
         const last = w.last;
-        if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more) {
+        if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more || next.prompts?.length !== last.prompts?.length || next.prompts?.at(-1) !== last.prompts?.at(-1)) {
           w.last = next;
           const msg = screenMessage(w, !last || next.history !== last.history);
           for (const c of w.clients) c.send(msg);
@@ -176,6 +176,11 @@ export class Hub {
     if (!machine) throw new Error(tr('Machine is not connected'));
     const read = (params) => machine.call('pane.read', { pane_id: paneId, ...params }, { timeoutMs: 8000 }).then((r) => r.read?.text ?? '');
     const tx = this.transcriptFor(sessionId, machine, paneId);
+    const prompts = machine.promptsFor?.(paneId) ?? [];
+    return { ...(await this.readText(read, tx, mode, last, depth)), prompts };
+  }
+
+  async readText(read, tx, mode, last, depth) {
     if (mode === 'history') {
       if (tx && (await tx.refresh())) return { ...tx.render(tx.blocks.length, depth), source: 'transcript' };
       const text = await read({ source: 'recent_unwrapped', lines: depth, format: 'text' });
@@ -238,8 +243,8 @@ function lineCount(text) {
 
 /** What a browser gets: the scrollback only when it changed (or it is new). */
 function screenMessage(w, withHistory) {
-  const { text, error, history, more, source } = w.last;
-  const msg = { type: 'screen', session: w.sessionId, mode: w.mode, text, error, more: Boolean(more), source: source ?? 'terminal' };
+  const { text, error, history, more, source, prompts } = w.last;
+  const msg = { type: 'screen', session: w.sessionId, mode: w.mode, text, error, more: Boolean(more), source: source ?? 'terminal', prompts: prompts ?? [] };
   if (withHistory && history !== undefined) msg.history = history;
   return msg;
 }

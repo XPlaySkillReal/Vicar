@@ -3,6 +3,7 @@
 
 import { SentenceStream, speakable } from './speech.js';
 import { logger } from '../log.js';
+import { LANGUAGES } from '../../web/js/i18n.js';
 
 const log = logger('voice');
 
@@ -42,12 +43,17 @@ export class VoicePipeline {
     return engine === 'server' && !this.tts?.canSpeak() ? 'browser' : engine;
   }
 
+  /** The browser voice's language tag for what Vicar speaks. */
+  get locale() {
+    return LANGUAGES[this.tts?.language]?.locale;
+  }
+
   /** Queue one sentence for playback on every client with its speaker on. */
   speak(raw) {
     const text = speakable(raw);
     if (!text || this.engine === 'off') return;
     if (this.engine === 'browser') {
-      this.hub.broadcast({ type: 'speak', text }, { audio: true });
+      this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });
       return;
     }
     // Nobody would hear it: don't load the model or spend CPU on it.
@@ -62,7 +68,7 @@ export class VoicePipeline {
       } catch (err) {
         if (gen !== this.gen) return;
         log.warn(`TTS failed, falling back to browser speech: ${err.message}`);
-        this.hub.broadcast({ type: 'speak', text }, { audio: true });
+        this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });
       }
     });
   }

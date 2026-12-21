@@ -1,0 +1,40 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       me@example.com (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (High)
+   ▄▀▀    ▀▀▄     /home/me/demo
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Lies README.md und math.js und erkläre in zwei kurzen Absätzen mit einer Liste, was das Projekt macht.
+  Führe dann "ls -la" aus.
+
+○ Thought for 14.8s (Reading both files first, then listing the folder gives the full pictur...)
+● Explored 2 files (README.md, math.js)
+● Ran (ls -la)
+● Explored 1 file (notes.json)
+● Called 1 MCP tool (docs/search) (ctrl+o to expand)
+
+  Laut README.md handelt es sich bei Demo um ein sehr kleines Demo-Projekt ohne weitere Beschreibung oder
+  Funktionsumfang.
+
+  In math.js enthält der gelesene Code lediglich eine einzelne exportierte JavaScript-Funktion zur Addition
+  zweier Werte:
+
+  • Dokumentation (README.md): Beschreibt das Projekt als „A tiny demo project.“
+  • Mathematik-Modul (math.js): Exportiert add(a, b), das a + b zurückgibt.
+  • Weitere Datei im Ordner: package.json (wurde nicht gelesen).
+
+  Ausgabe von ls -la:
+
+    total 12
+    drwxr-xr-x 2 root root 100 Dec 21 03:04 .
+    drwxr-xr-x 3 root root  60 Dec 21 03:04 ..
+    -rw-r--r-- 1 root root  36 Dec 21 03:04 math.js
+    -rw-r--r-- 1 root root  34 Dec 21 03:04 package.json
+    -rw-r--r-- 1 root root  29 Dec 21 03:04 README.md
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                    auto · Gemini Helium · high
