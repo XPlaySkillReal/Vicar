@@ -19,6 +19,27 @@ function color256(n) {
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** The first `col` characters of a line, colors kept (escape sequences take no room). */
+export function cutAnsi(line, col) {
+  const esc = /\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/y;
+  let out = '';
+  let seen = 0;
+  let i = 0;
+  while (i < line.length && seen < col) {
+    esc.lastIndex = i;
+    const m = esc.exec(line);
+    if (m) {
+      out += m[0];
+      i += m[0].length;
+      continue;
+    }
+    out += line[i];
+    i += 1;
+    seen += 1;
+  }
+  return `${out.replace(/\s+$/, '')}\x1b[0m`;
+}
+
 export function ansiToHtml(input) {
   const text = String(input ?? '')
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // OSC

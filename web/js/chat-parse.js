@@ -70,7 +70,10 @@ export function toolKind(name) {
  * @returns {{blocks: object[], chrome: number}} `chrome`: the screen line where the input area starts
  */
 export function parseChat({ history = '', screen = '', source = 'terminal', agent = '', prompts = [] }) {
-  const screenLines = splitLines(screen);
+  let screenLines = splitLines(screen);
+  // A figure beside the input area is not part of anything said.
+  const side = sideColumn(screenLines);
+  if (side) screenLines = trimSide(screenLines, side);
   const chrome = chromeStart(screenLines, agent);
   const talk = screenLines.slice(0, chrome);
   const opts = { agent, prompts };
@@ -87,7 +90,50 @@ export function parseChat({ history = '', screen = '', source = 'terminal', agen
     // One terminal: what scrolled off continues on the screen.
     blocks = parseLines([...splitLines(history), ...talk], opts);
   }
-  return { blocks, chrome };
+  return { blocks, chrome, side };
+}
+
+// A rule of the input box, maybe with something right of it.
+const RULE_ROW = /^(\s*[─━]{12,})(?:\s+(\S.*?))?\s*$/;
+
+/**
+ * Claude Code's companion (/buddy): a small figure, its name below, in a
+ * column right of the input area. The input box's rules then end early and
+ * the figure's rows follow them; on the rows of the hint line, the input and
+ * the keys too. Returns { col, from, to } (rows from..to-1 carry it from
+ * column col on), or null.
+ */
+export function sideColumn(lines) {
+  const rows = [];
+  for (let i = Math.max(0, lines.length - 20); i < lines.length; i++) {
+    const m = RULE_ROW.exec(lines[i]);
+    if (m && !/[─━]{3,}/.test(m[2] ?? '')) rows.push({ i, col: m[1].length, side: m[2] ?? '' });
+  }
+  for (let r = rows.length - 1; r > 0; r--) {
+    const top = rows[r - 1];
+    const bottom = rows[r];
+    if (bottom.i - top.i > 10 || !lines.slice(top.i + 1, bottom.i).some((l) => /^\s*[❯>›]/.test(l))) continue;
+    const marked = [top, bottom].filter((x) => x.side);
+    if (!marked.length) return null; // a plain input box
+    const col = Math.min(...marked.map((x) => x.col));
+    // The hint line above the box shares the row; a taller figure, or what
+    // it says, reaches higher, apart from the conversation by a gap.
+    let from = Math.max(0, top.i - 1);
+    for (let n = 0; n < 4 && from > 0; n++) {
+      const l = lines[from - 1];
+      const left = l.slice(0, col);
+      const right = l.slice(col).trim();
+      if (!right || right.length > 48 || (left.trim() && !/\s{2,}$/.test(left))) break;
+      from -= 1;
+    }
+    return { col, from, to: lines.length };
+  }
+  return null;
+}
+
+/** The lines without what stands in that column. */
+export function trimSide(lines, side) {
+  return lines.map((l, i) => (i >= side.from && i < side.to ? l.slice(0, side.col).replace(/\s+$/, '') : l));
 }
 
 function letters(text) {
@@ -117,7 +163,7 @@ export function chromeStart(lines, agent = '') {
   if (rules.length) {
     const last = rules.at(-1);
     const prev = rules.at(-2);
-    if (prev !== undefined && last - prev <= 10 && lines.slice(prev + 1, last).some((l) => /^\s*[❯>›]/.test(l))) return prev;
+    if (prev !== undefined && last - prev <= 10 && lines.slice(prev + 1, last).some((l) => /^\s*[❯>›]/.test(l))) return hintLine(lines, prev, agent);
     const after = lines.slice(last + 1);
     if (after.length <= 30 && !after.some((l) => AGENT.test(l))) return last;
   }
@@ -140,6 +186,18 @@ export function chromeStart(lines, agent = '') {
   let k = lines.length;
   while (k > 0 && (FOOTER.test(lines[k - 1]) || !lines[k - 1].trim()) && lines.length - k < 4) k--;
   return k < lines.length && lines.slice(k).some((l) => FOOTER.test(l)) ? k : lines.length;
+}
+
+/**
+ * Claude Code keeps the line right above its input box for notices ("✔
+ * Update installed · /restart to apply"), right-aligned: part of the input
+ * area, not of the conversation. Other agents: only a line far to the right.
+ */
+function hintLine(lines, top, agent) {
+  const above = lines[top - 1];
+  if (!above?.trim()) return top;
+  const indent = above.length - above.trimStart().length;
+  return agent === 'claude' || indent >= 20 ? top - 1 : top;
 }
 
 function backToBlank(lines, i) {

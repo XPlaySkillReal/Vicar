@@ -1,6 +1,6 @@
 import { h, clear, icon } from '../dom.js';
 import { post, del } from '../api.js';
-import { ansiToHtml } from '../ansi.js';
+import { ansiToHtml, cutAnsi } from '../ansi.js';
 import { parseChat } from '../chat-parse.js';
 import { blockEl } from '../chat-view.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
@@ -408,7 +408,7 @@ export class SessionView {
     const sig = `${this.source}\u0000${prompts.length}\u0000${prompts.at(-1)}\u0000${this.history}\u0000${plain}`;
     if (sig === this.chatSig) return;
     this.chatSig = sig;
-    const { blocks, chrome } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent, prompts });
+    const { blocks, chrome, side } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent, prompts });
     const keys = blocks.map((b) => b.key);
     const anchor = this.stuck ? null : firstVisibleChild(this.chatList, this.term);
     const anchorTop = anchor?.getBoundingClientRect().top;
@@ -417,6 +417,8 @@ export class SessionView {
     // The input box: its rules and an empty prompt say nothing; a dialog or typed text does.
     const live = this.screenAnsi
       .split('\n')
+      // Without the figure beside the input area (Claude Code's /buddy).
+      .map((l, i) => (side && i >= side.from && i < side.to ? cutAnsi(l, side.col) : l))
       .slice(chrome)
       .filter((l) => {
         const t = stripAnsi(l).trim();

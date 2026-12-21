@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseChat, parseLines, chromeStart, reflow, markdownBlocks, inlineTokens, toolKind } from '../web/js/chat-parse.js';
+import { parseChat, parseLines, chromeStart, reflow, markdownBlocks, inlineTokens, toolKind, sideColumn, trimSide } from '../web/js/chat-parse.js';
+import { cutAnsi } from '../web/js/ansi.js';
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/dialogs/${name}`, import.meta.url), 'utf8');
 const plain = (blocks) => blocks.map(({ key, cont, ...b }) => b);
@@ -32,8 +33,10 @@ const CLAUDE_SCREEN = `● Ich schaue mir zuerst an, wie die
   ⏵⏵ auto mode on · esc to interrupt`;
 
 test('a Claude Code screen: text, folded tool runs, tools, the spinner, the input area apart', () => {
-  const { blocks, chrome } = parseChat({ screen: CLAUDE_SCREEN, agent: 'claude' });
-  assert.equal(chrome, CLAUDE_SCREEN.split('\n').findIndex((l) => l.startsWith('───')));
+  const { blocks, chrome, side } = parseChat({ screen: CLAUDE_SCREEN, agent: 'claude' });
+  // The input area starts with the notice line right above its box.
+  assert.equal(chrome, CLAUDE_SCREEN.split('\n').findIndex((l) => l.startsWith('───')) - 1);
+  assert.equal(side, null);
   assert.deepEqual(
     plain(blocks).map((b) => [b.kind, b.text ?? b.name]),
     [
@@ -49,8 +52,66 @@ test('a Claude Code screen: text, folded tool runs, tools, the spinner, the inpu
   assert.deepEqual([update.arg, update.tool, update.out], ['web/js/chat-parse.js', 'edit', 'Added 3 lines, removed 1 line']);
   // The command is not repeated as its own output.
   assert.deepEqual([running.arg, running.tool, running.running, running.out], ['herdr pane read --help 2>&1 | head -20', 'shell', true, '']);
-  // Tips are dropped, warnings kept.
-  assert.deepEqual([status.live, status.notes], [true, ['✘ Auto-update failed · Run claude…']]);
+  // Tips are dropped; the notice is the input area's.
+  assert.deepEqual([status.live, status.notes], [true, []]);
+});
+
+// Claude Code with its companion (/buddy): the figure and its name stand in a
+// column right of the input area, and the box's rules end where it begins.
+const W = 72;
+const RULE = '─'.repeat(W);
+const BUDDY_SCREEN = [
+  '● Fertig. Die Tests laufen durch, und der Fix ist committet. Als Nächstes könnte ich die',
+  '  Doku anpassen.',
+  '',
+  '✻ Brewed for 4s · done 21:15',
+  '✔ Update installed · /restart to apply'.padStart(W).padEnd(W + 4) + '.---.',
+  `${RULE}  .´◉ ω ◉\`.`,
+  '❯'.padEnd(W + 3) + '/_||.--.',
+  `${RULE}  |__|__|_(  )`,
+  '  ⏵⏵ auto mode on (shift+tab to cycle)'.padEnd(W + 4) + 'Pebble',
+].join('\n');
+
+test("Claude Code's companion beside the input area is neither a prompt nor part of the conversation", () => {
+  const { blocks, chrome, side } = parseChat({ screen: BUDDY_SCREEN, agent: 'claude' });
+  assert.deepEqual(side, { col: W, from: 4, to: 9 });
+  assert.equal(chrome, 4);
+  assert.deepEqual(
+    plain(blocks).map((b) => [b.kind, b.text]),
+    [
+      ['text', 'Fertig. Die Tests laufen durch, und der Fix ist committet. Als Nächstes könnte ich die Doku anpassen.'],
+      ['status', 'Brewed for 4s · done 21:15'],
+    ],
+  );
+  // What stays of the input area: the notice and the keys, no figure.
+  const rest = trimSide(BUDDY_SCREEN.split('\n'), side).slice(chrome);
+  assert.deepEqual(rest, ['✔ Update installed · /restart to apply'.padStart(W), RULE, '❯', RULE, '  ⏵⏵ auto mode on (shift+tab to cycle)']);
+  // The figure's colors are cut with it.
+  assert.equal(cutAnsi(`\x1b[2m${RULE}\x1b[0m  \x1b[33m.´◉ ω ◉\`.\x1b[0m`, W), `\x1b[2m${RULE}\x1b[0m`);
+
+  // A taller figure, or what it says, reaches above the hint line, apart from the conversation.
+  const tall = BUDDY_SCREEN.split('\n');
+  tall.splice(4, 0, ''.padEnd(W + 2) + '( nice! )');
+  const t = parseChat({ screen: tall.join('\n'), agent: 'claude' });
+  assert.equal(t.side.from, 4);
+  assert.ok(!JSON.stringify(t.blocks).includes('nice'));
+  // Text across the whole width right above it is not cut.
+  const wide = BUDDY_SCREEN.split('\n');
+  wide.splice(4, 0, 'Dieser Satz reicht über die ganze Breite des Terminals hinaus und weiter bis hinter die Figur.');
+  const w = parseChat({ screen: wide.join('\n'), agent: 'claude' });
+  assert.equal(w.side.from, 5);
+  assert.ok(JSON.stringify(w.blocks).includes('hinter die Figur'));
+  // Without the figure: nothing is cut.
+  assert.equal(sideColumn(trimSide(BUDDY_SCREEN.split('\n'), side)), null);
+});
+
+test('a notice above the input box: Claude Code\'s is the input area\'s, other agents keep their text', () => {
+  const screen = ['● Done.', '', '                                    ✔ Update installed · /restart to apply', RULE, '❯', RULE, '  ? for shortcuts'];
+  assert.equal(chromeStart(screen, 'claude'), 2);
+  assert.equal(chromeStart(screen, 'agy'), 2); // far to the right: a notice there too
+  const text = ['● Done.', 'Last line of an answer', RULE, '>', RULE, '? for shortcuts'];
+  assert.equal(chromeStart(text, 'agy'), 2);
+  assert.ok(JSON.stringify(parseChat({ screen: text.join('\n'), agent: 'agy' }).blocks).includes('Last line of an answer'));
 });
 
 test('prompts, slash commands with their answer, compaction, a finished turn and boxes', () => {
