@@ -132,6 +132,10 @@ test('each kind of content gets its own tag, word for word and only once', () =>
   assert.equal(assemble('You grade.', [], on('limit'), 'system'), `You grade.\n\n<instructions>\n${text('limit')}\n</instructions>`);
 });
 
+test('German words that start with an umlaut count as work', () => {
+  for (const t of ['Ändere die Farbe vom Knopf auf Blau', 'Bitte überarbeite die Startseite im Shop']) assert.equal(classify(t), 'task', t);
+});
+
 test('nudges, commands and tasks are told apart', () => {
   for (const t of ['run the tests again', 'continue', 'yes, go ahead', 'commit that please', 'mach weiter', 'lass die Tests nochmal laufen', 'stop']) assert.equal(classify(t), 'quick', t);
   for (const t of ['/clear', '/model opus', '!git status']) assert.equal(classify(t), 'command', t);
@@ -313,7 +317,46 @@ test('the model may leave a note out, but not one that is always included', asyn
   assert.deepEqual(store.dispatches()[0].notes.map((x) => x.title), ['Style']);
 });
 
+test('on: an unclear task is held back with a question, once', async () => {
+  const { send, store, souffleur } = setup();
+  plan({ answer: { question: 'Which of the two shops is meant?' } });
+  const res = await send(TASK);
+  assert.ok(res.ok, res.text);
+  assert.match(res.text, /NOT sent yet.*Which of the two shops is meant\?/);
+  assert.equal(prompts.length, 0);
+  assert.equal(calls()[0].input.may_ask, true);
+  const [held] = store.dispatches();
+  assert.deepEqual([held.mode, held.reason, held.sent, held.error], ['question', 'Which of the two shops is meant?', false, null]);
+  assert.equal(souffleur.publicState().fallback, null);
+
+  // With the answer it goes out, even if the model would like to ask more.
+  await send(`${TASK} It is the one in /srv/shop.`);
+  assert.equal(calls()[1].input.may_ask, false);
+  assert.equal(prompts.length, 1);
+  assert.equal(store.dispatches()[0].mode, 'enhanced');
+  await send(TASK);
+  assert.equal(calls()[2].input.may_ask, true);
+});
+
 // --- the workshop -------------------------------------------------------------------------
+
+test('the workshop asks what is unclear and works your answers in', async () => {
+  const { souffleur, store } = setup();
+  plan({ answer: { questions: [{ question: ' For whom? ', options: ['Children', 'Children', 'Adults'] }, { question: '', options: [] }] } });
+  const p = await souffleur.enhance({ text: 'write a story' });
+  assert.deepEqual(p.revisions[0].questions, [{ question: 'For whom?', options: ['Children', 'Adults'] }]);
+  assert.equal(calls()[0].input.asked, undefined);
+  await assert.rejects(souffleur.enhance({ promptId: p.id, answers: [{ question: 'For whom?', answer: ' ' }] }), /what should change/i);
+
+  plan({ answer: { questions: [] } });
+  await souffleur.enhance({ promptId: p.id, answers: [{ question: 'For whom?', answer: 'Children' }] });
+  const { input } = calls().at(-1);
+  assert.match(input.instruction, /For whom\?\n {2}Children/);
+  assert.deepEqual(input.asked, ['For whom?']);
+  assert.deepEqual(p.revisions[1].answers, [{ question: 'For whom?', answer: 'Children' }]);
+  assert.deepEqual(p.revisions[1].questions, []);
+  assert.equal(store.feedback().length, 0, 'an answer is no preference to learn from');
+});
 
 test('create, refine, edit, restore and branch keep every revision', async () => {
   const { souffleur, store } = setup();
@@ -323,7 +366,7 @@ test('create, refine, edit, restore and branch keep every revision', async () =>
   assert.deepEqual(p.tags, ['food', 'home']);
   assert.match(p.revisions[0].text, /^<context>\nKitchen:/);
   assert.equal(p.revisions[0].input, 'weekly meal planner');
-  assert.deepEqual(p.revisions[0].questions, ['q?']);
+  assert.deepEqual(p.revisions[0].questions, [{ question: 'q?', options: [] }]);
 
   await souffleur.enhance({ promptId: p.id, instruction: 'make it shorter' });
   assert.equal(calls().at(-1).input.instruction, 'make it shorter');

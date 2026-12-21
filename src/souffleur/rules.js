@@ -31,8 +31,9 @@ export function selectRules({ mode, target = 'auto' }) {
 
 // --- what kind of message is it ------------------------------------------------------
 
+// No \b: it does not see a word start before Ä or Ü.
 const WORK =
-  /\b(fix\w*|implement\w*|add|build|create|write|refactor\w*|rewrite|review\w*|debug\w*|investigate|analy[sz]e|migrate|design|optimi[sz]e|port|replace|remove|update|change|find out|behebe?|beheb|reparier\w*|korrigier\w*|implementier\w*|füge?|bau\w*|erstell\w*|schreib\w*|überarbeite\w*|prüf\w*|untersuch\w*|analysier\w*|ersetz\w*|entfern\w*|änder\w*|aktualisier\w*|entwirf|optimier\w*)\b/iu;
+  /(?<![\p{L}\p{N}_])(fix\w*|implement\w*|add|build|create|write|refactor\w*|rewrite|review\w*|debug\w*|investigate|analy[sz]e|migrate|design|optimi[sz]e|port|replace|remove|update|change|find out|behebe?|beheb|reparier\w*|korrigier\w*|implementier\w*|füge?|bau\w*|erstell\w*|schreib\w*|überarbeite\w*|prüf\w*|untersuch\w*|analysier\w*|ersetz\w*|entfern\w*|änder\w*|aktualisier\w*|entwirf|optimier\w*)(?![\p{L}\p{N}_])/iu;
 const AGAIN = /\b(again|once more|retry|continue|go on|go ahead|keep going|nochmals?|noch ?einmal|erneut|weiter|mach weiter|wiederhol\w*)\b/iu;
 
 /**
@@ -64,11 +65,15 @@ Keep the language of the text, its meaning, and every name, path, number, quote 
 
 const MANUAL = `${COMMON}
 
-This is the workshop: the user reads the result before using it. "raw_prompt" can be a rough idea, notes or a finished prompt; turn an idea into a prompt that says what the user wants. "target" says what the prompt is for ("auto": decide yourself; "system": a system prompt). With "current_prompt", change only what "instruction" asks for. Put what you had to assume in "assumptions", at most three questions whose answers would change the prompt in "questions", and separate stages in "stages" only if the work is clearly too much for one prompt. Leave these lists empty otherwise. "title" is a short name for the prompt.`;
+This is the workshop: the user reads the result before using it. "raw_prompt" can be a rough idea, notes or a finished prompt; turn an idea into a prompt that says what the user wants. "target" says what the prompt is for ("auto": decide yourself; "system": a system prompt). With "current_prompt", change only what "instruction" asks for. Always return a prompt that can be used as it is, also when something is open. Put what you had to assume in "assumptions" and separate stages in "stages" only if the work is clearly too much for one prompt. Leave these lists empty otherwise. "title" is a short name for the prompt.
+
+Ask the user in "questions" when something that matters is unclear or missing: the text can be read in different ways, or whoever runs the prompt would have to guess something that decides the result and only the user knows. At most three, the most important first, each one short, about one thing, in the language named by "reasons_in". Give two to four short likely answers in "options" if there are any, otherwise an empty list. If the prompt is clear, ask nothing: no questions about taste, details that can be looked up, or things the material already says. "asked" lists earlier questions, answered or left open on purpose: do not ask them again in any wording.`;
 
 const TASK = `${COMMON}
 
-This is a task an orchestrator is about to send to a Claude Code session working in "folder". Nobody reads your version before it goes out, so stay close to the original: correct what is unclear, keep it about as long as it is, and leave a good task unchanged.`;
+This is a task an orchestrator is about to send to a Claude Code session working in "folder". Nobody reads your version before it goes out, so stay close to the original: correct what is unclear, keep it about as long as it is, and leave a good task unchanged.
+
+"question" is normally an empty string. Only if "may_ask" is true, you can hold the task back with one short question to the user, in the language named by "reasons_in". Do that only if the task cannot be done sensibly without the answer: it is not said what should be done, or it can be read in ways that lead to quite different work, and neither the notes nor a look into the folder would settle it. Everything the session can find out or decide by itself is no reason to ask.`;
 
 const strings = { type: 'array', items: { type: 'string' } };
 const object = (properties) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
@@ -80,20 +85,20 @@ const BASE_SCHEMA = {
   learned_used: strings,
 };
 const SCHEMAS = {
-  manual: object({ ...BASE_SCHEMA, title: { type: 'string' }, assumptions: strings, questions: strings, stages: strings }),
-  task: object(BASE_SCHEMA),
+  manual: object({ ...BASE_SCHEMA, title: { type: 'string' }, assumptions: strings, questions: { type: 'array', items: object({ question: { type: 'string' }, options: strings }) }, stages: strings }),
+  task: object({ ...BASE_SCHEMA, question: { type: 'string' } }),
 };
 
 const LANGUAGE = { en: 'English', de: 'German' };
 
-export function buildRequest({ mode, target = 'auto', raw, current, instruction, notes = [], learned = [], folder }) {
+export function buildRequest({ mode, target = 'auto', raw, current, instruction, notes = [], learned = [], folder, asked = [], mayAsk = false }) {
   const { consider, skipped } = selectRules({ mode, target });
   const input = {
     reasons_in: LANGUAGE[getLanguage()],
     rules: consider.map((r) => ({ id: r.id, ...(r.text ? { adds: r.text } : { do: r.do }), when: r.when, skip: r.skip })),
     learned: learned.map((l) => ({ id: l.id, text: l.text })),
     notes: notes.map((n) => ({ id: n.id, title: n.title, text: n.text })),
-    ...(mode === 'task' ? { folder: folder ?? null } : { target }),
+    ...(mode === 'task' ? { folder: folder ?? null, may_ask: mayAsk } : { target, ...(asked.length ? { asked } : {}) }),
     ...(current ? { current_prompt: current, instruction } : { raw_prompt: raw }),
   };
   return { system: mode === 'task' ? TASK : MANUAL, schema: SCHEMAS[mode], input, consider, skipped };

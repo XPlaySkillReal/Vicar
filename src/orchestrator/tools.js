@@ -216,9 +216,13 @@ const IMPL = {
     if (!ctx.souffleur?.covers(s.agent)) return deliverPrompt(args, ctx, { machine, s });
     // Prompt rules are on: improve the text first, in order per session.
     return ctx.souffleur.inOrder(s.id, async () => {
-      const prepared = await ctx.souffleur.prepare({ text: args.text, cwd: s.cwd, signal: ctx.signal });
+      const prepared = await ctx.souffleur.prepare({ text: args.text, cwd: s.cwd, place: `${machine.id}:${s.cwd}`, signal: ctx.signal });
       if (ctx.signal?.aborted) throw new Error('The user stopped this before it was sent.');
       const session = { id: s.id, label: labelOf(s) };
+      if (prepared.mode === 'question') {
+        ctx.souffleur.finish(prepared, { session });
+        return ctx.souffleur.describe(prepared).trim();
+      }
       let out;
       try {
         out = await deliverPrompt(args, ctx, { machine, s, words: prepared.text });
@@ -249,7 +253,7 @@ const IMPL = {
     }
     const env = Object.keys(start.env).length ? { env: start.env } : {};
     // With prompt rules on, the task is improved while the agent starts up.
-    const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, signal }) : null;
+    const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, place: `${machine.id}:${cwd}`, signal }) : null;
 
     let paneId;
     if (placement === 'new_tab') {
@@ -295,6 +299,10 @@ const IMPL = {
       const prepared = await preparing;
       if (prepared && signal?.aborted) return `${out} The user stopped this before it got its task.`;
       const session = { id: sessionId, label: `${who} on ${machine.label}` };
+      if (prepared?.mode === 'question') {
+        souffleur.finish(prepared, { session });
+        return `${out} It is idle, without a task.${souffleur.describe(prepared)} Use send for that, do not start another session.`;
+      }
       try {
         // A short wait only to see the agent pick the task up.
         await promptAgent(machine, paneId, prepared?.text ?? prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });

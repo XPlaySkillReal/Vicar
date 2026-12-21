@@ -79,9 +79,9 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Choose the default** agent, model and effort level for new sessions under *Settings → New sessions*. It applies whenever you name none ("start Claude in the shop project"); "with Opus on high" wins for that session. This works for every supported agent; for Cursor, Devin and Letta the level is part of the model's name.
 
-**Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. Refine it by hand or by asking; every version stays in the library.
+**Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. If something important is unclear, it asks you, with answers to pick from. Refine the prompt by hand or by asking; every version stays in the library.
 
-- **The switch** next to *Souffleur* in the sidebar (and at the top of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so.
+- **The switch** next to *Souffleur* in the sidebar (and at the top of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so. A task that cannot be done sensibly without an answer from you is held back, and the orchestrator asks you first.
 - **Notes** about your projects and setup come along when a prompt is about them. Import and export as Markdown.
 - **Learned** rules are suggested from your edits, ratings and instructions, and used only once you approve them.
 - **Sent tasks** shows what the orchestrator wrote and what was sent, to compare, rate or correct.

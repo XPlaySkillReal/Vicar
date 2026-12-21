@@ -18,6 +18,7 @@ import { bad } from './store.js';
 const log = logger('souffleur');
 const MANUAL_MS = 150 * 1000;
 const LEARN_MS = 120 * 1000;
+const ASK_AGAIN_MS = 15 * 60 * 1000; // after a question, the next task there goes out without another
 const FAILS_BEFORE_PAUSE = 3;
 const PAUSE_MS = 5 * 60 * 1000;
 const MAX_TASK = 8000; // longer tasks are worked out already, and would take too long
@@ -38,6 +39,7 @@ export class Souffleur extends EventEmitter {
     this.engine = engine;
     this.memory = memory;
     this.fails = 0;
+    this.askedAt = new Map(); // place -> when a task was held back with a question
     this.pausedUntil = 0;
     this.fallback = null; // { ts, reason }: the last task went out as written
     this.lines = new Map(); // session id -> the send in progress
@@ -92,17 +94,18 @@ export class Souffleur extends EventEmitter {
   // --- the workshop --------------------------------------------------------------------------
 
   /** A new prompt from a rough idea, or the next revision of a saved one. */
-  async enhance({ text, target = 'auto', instruction, promptId, rev, notes: noteIds, tags }) {
+  async enhance({ text, target = 'auto', instruction, answers: given, promptId, rev, notes: noteIds, tags }) {
     if (!TARGETS.includes(target)) target = 'auto';
     const existing = promptId ? this.store.find('prompts', promptId) : null;
     const base = existing ? this.store.revision(existing, rev) : null;
     const input = existing ? null : this.store.text(text);
     const ask = existing ? String(instruction ?? '').trim() : null;
-    if (existing && !ask) throw bad(tr('Say what should change.'));
+    const answers = existing ? cleanAnswers(given) : [];
+    if (existing && !ask && !answers.length) throw bad(tr('Say what should change.'));
     if (existing) target = existing.target;
     const notes = this.resolveNotes(noteIds);
     const learned = this.store.activeLearnings('manual');
-    const req = buildRequest({ mode: 'manual', target, raw: input, current: base?.text, instruction: ask, notes, learned });
+    const req = buildRequest({ mode: 'manual', target, raw: input, current: base?.text, instruction: withAnswers(ask, answers), notes, learned, asked: existing ? askedSoFar(existing) : [] });
     let out;
     try {
       out = await this.engine({ system: req.system, input: req.input, schema: req.schema, timeoutMs: MANUAL_MS, effort: 'medium' });
@@ -116,17 +119,18 @@ export class Souffleur extends EventEmitter {
     const list = (v, n) => (Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean).slice(0, n);
     const how = {
       kind: 'enhance',
-      ...(existing ? { from: base.rev, instruction: ask } : { input }),
+      ...(existing ? { from: base.rev, ...(ask ? { instruction: ask } : {}), ...(answers.length ? { answers } : {}) } : { input }),
       rules,
       notes: [...(base?.notes ?? []).filter((n) => !notes.some((x) => x.id === n.id)), ...notes.map(({ id, title }) => ({ id, title }))],
       learned: usedLearnings(learned, out.learned_used),
       assumptions: list(out.assumptions, 8),
-      questions: list(out.questions, 3),
+      questions: cleanQuestions(out.questions),
       stages: list(out.stages, 8),
     };
     if (!existing) return this.store.addPrompt({ title: out.title, target, tags, text: result, how });
     const p = this.store.addRevision(existing.id, result, how);
-    this.store.addFeedback({ kind: 'instruction', ref: { type: 'prompt', id: p.id, rev: base.rev }, learned: ids(base.learned), text: ask });
+    // Answers are about this one prompt; there is nothing to learn from them.
+    if (ask) this.store.addFeedback({ kind: 'instruction', ref: { type: 'prompt', id: p.id, rev: base.rev }, learned: ids(base.learned), text: ask });
     return p;
   }
 
@@ -183,9 +187,11 @@ export class Souffleur extends EventEmitter {
 
   /**
    * The text to send for a task. Never rejects and never takes longer than the
-   * time limit; `mode` says what happened: enhanced | quick | command | long | fallback.
+   * time limit; `mode` says what happened: enhanced | quick | command | long | fallback, or
+   * 'question': do not send it, `reason` is what the user has to answer first.
+   * `place` (machine and folder) keeps it from asking twice in a row there.
    */
-  async prepare({ text, cwd, signal }) {
+  async prepare({ text, cwd, place, signal }) {
     const started = Date.now();
     const result = (mode, more = {}) => ({ id: 'd_' + randomToken(6), mode, raw: text, text, reason: null, rules: [], notes: [], learned: [], ms: Date.now() - started, ...more });
     try {
@@ -201,9 +207,17 @@ export class Souffleur extends EventEmitter {
         notes.push({ id: note.id, title: note.title, text: note.text, always: note.always });
       }
       const learned = this.store.activeLearnings('task');
-      const req = buildRequest({ mode: 'task', raw: text, notes, learned, folder: cwd });
+      const mayAsk = Boolean(place) && !(Date.now() - this.askedAt.get(place) < ASK_AGAIN_MS);
+      const req = buildRequest({ mode: 'task', raw: text, notes, learned, folder: cwd, mayAsk });
       const timeoutMs = Math.min(Math.max(Number(this.config.timeoutSeconds) || 25, 5), 90) * 1000;
       const out = await this.engine({ system: req.system, input: req.input, schema: req.schema, timeoutMs, effort: 'low', signal });
+      const question = mayAsk ? String(out.question ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      if (question && this.config.orchestrator === true) {
+        this.fails = 0;
+        this.askedAt.set(place, Date.now());
+        return result('question', { reason: question });
+      }
+      if (place) this.askedAt.delete(place);
       const improved = String(out.prompt ?? '').trim();
       const problem = taskProblem(text, improved, { notes, folder: cwd ?? '' });
       if (problem) throw new Error(problem);
@@ -248,7 +262,7 @@ export class Souffleur extends EventEmitter {
         notes,
         learned,
         ms,
-        sent: !error,
+        sent: !error && mode !== 'question',
         error,
       });
     } catch (err) {
@@ -262,6 +276,7 @@ export class Souffleur extends EventEmitter {
 
   /** One line for the orchestrator about what happened to its text. */
   describe(prepared) {
+    if (prepared.mode === 'question') return ` The task was NOT sent yet, because this is unclear: "${prepared.reason}" If the user already told you, send the task again with the answer in it. Otherwise ask the user exactly this in your reply, and send the whole task again with their answer once they gave it.`;
     if (prepared.mode === 'enhanced') return ' Vicar improved the wording first (prompt rules are on).';
     if (prepared.mode === 'fallback') return ` It went out as you wrote it; the prompt rules did not run (${prepared.reason}).`;
     return '';
@@ -320,6 +335,27 @@ export class Souffleur extends EventEmitter {
     }
   }
 }
+
+/** Questions as { question, options }; the first versions of the Souffleur kept plain strings. */
+function cleanQuestions(list) {
+  const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+  return (Array.isArray(list) ? list : [])
+    .map((q) => ({ question: one(q?.question ?? (typeof q === 'string' ? q : '')).slice(0, 300), options: [...new Set((Array.isArray(q?.options) ? q.options : []).map((o) => one(o).slice(0, 120)).filter(Boolean))].slice(0, 4) }))
+    .filter((q) => q.question)
+    .slice(0, 3);
+}
+
+function cleanAnswers(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((a) => ({ question: String(a?.question ?? '').trim().slice(0, 300), answer: String(a?.answer ?? '').trim().slice(0, 2000) }))
+    .filter((a) => a.question && a.answer)
+    .slice(0, 3);
+}
+
+const withAnswers = (ask, answers) =>
+  answers.length ? [ask, `The user answered your questions. Work the answers in where they belong:\n${answers.map((a) => `- ${a.question}\n  ${a.answer}`).join('\n')}`].filter(Boolean).join('\n\n') : ask;
+
+const askedSoFar = (prompt) => [...new Set(prompt.revisions.flatMap((r) => cleanQuestions(r.questions).map((q) => q.question)))].slice(-12);
 
 const ids = (learned) => (learned ?? []).map((l) => l.id);
 const usedLearnings = (learned, used) => learned.filter((l) => used?.includes(l.id)).map(({ id, text }) => ({ id, text }));

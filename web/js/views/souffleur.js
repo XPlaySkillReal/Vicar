@@ -22,7 +22,7 @@ const TARGET = { auto: 'Automatic', coding: 'Coding', planning: 'Planning', writ
 const STATUS = { draft: 'Draft', ready: 'Ready', archived: 'Archived' };
 const SCOPE = { all: 'everywhere', manual: 'workshop only', task: 'orchestrator tasks only' };
 const KIND = { enhance: 'improved', edit: 'edited by you', restore: 'restored', branch: 'branched', dispatch: 'from a sent task' };
-const MODE = { enhanced: 'Improved', quick: 'Short nudge, sent as is', command: 'Command, sent as is', long: 'Long, sent as is', fallback: 'Sent as written' };
+const MODE = { enhanced: 'Improved', quick: 'Short nudge, sent as is', command: 'Command, sent as is', long: 'Long, sent as is', fallback: 'Sent as written', question: 'Asked you first' };
 
 // Survives switching views: a prompt takes a while to come back.
 const draft = { text: '', target: 'auto', off: new Set(), extra: new Set(), busy: false };
@@ -347,18 +347,49 @@ export class SouffleurView {
       });
 
     const text = { text: () => h('div.sf-text', cur.text), diff: () => diffEl(before, cur.text), sides: () => sideBySide(before, cur.text, beforeLabel, tr('Version {n}', { n: cur.rev })) }[this.mode ?? 'text']();
-    const answers = (cur.questions ?? []).map((q) => ({ q, el: h('input.input', { 'aria-label': q }) }));
+    // What the Souffleur wants to know. Typed answers survive switching the view.
+    if (this.answersFor !== `${p.id} ${cur.rev}`) {
+      this.answersFor = `${p.id} ${cur.rev}`;
+      this.answers = new Map();
+    }
+    const questions = (cur.questions ?? []).map((q) => (typeof q === 'string' ? { question: q, options: [] } : q));
+    const answerButton = h('button.btn.primary', { type: 'button', onclick: () => refine() }, icon('quill'), h('span', this.busy ? tr('Working on it…') : tr('Work the answers in')));
+    const ready = () => (answerButton.disabled = this.busy || ![...this.answers.values()].some((v) => v.trim()));
+    const questionEl = ({ question, options }) => {
+      const input = h('input.input', {
+        value: this.answers.get(question) ?? '',
+        disabled: this.busy,
+        'aria-label': question,
+        placeholder: options.length ? tr('or in your own words') : tr('Your answer'),
+        oninput: () => set(input.value),
+        onkeydown: (ev) => ev.key === 'Enter' && !answerButton.disabled && refine(),
+      });
+      const chips = options.map((o) => h('button.sf-option', { type: 'button', disabled: this.busy, onclick: () => ((input.value = input.value === o ? '' : o), set(input.value)) }, o));
+      const set = (v) => {
+        this.answers.set(question, v);
+        chips.forEach((c) => c.setAttribute('aria-pressed', String(c.textContent === v)));
+        ready();
+      };
+      set(input.value);
+      return h('li', h('div.sf-q', question), chips.length ? h('div.sf-options', chips) : null, input);
+    };
+    const asks = questions.length
+      ? h('section.sf-asks', h('h3', tr(questions.length === 1 ? 'The Souffleur has a question' : 'The Souffleur has {n} questions', { n: questions.length })), h('p.faint', tr('Your answers make the prompt better. It also works without them.')), h('ol', questions.map(questionEl)), h('div.sf-bar', h('span.grow'), answerButton))
+      : null;
+    ready();
     const ask = h('textarea.input', { rows: 3, disabled: this.busy, 'aria-label': tr('What should change?'), placeholder: tr('e.g. shorter, and with an example of the JSON I want'), oninput: () => (this.ask = ask.value) }, this.ask ?? '');
     const refine = async () => {
-      const answered = answers.filter((a) => a.el.value.trim()).map((a) => `${a.q}\n${a.el.value.trim()}`);
-      const instruction = [ask.value.trim(), answered.length ? `Answers to the open questions, work them in:\n\n${answered.join('\n\n')}` : ''].filter(Boolean).join('\n\n');
-      if (!instruction || this.busy) return;
+      const answers = [...this.answers].filter(([, v]) => v.trim()).map(([question, answer]) => ({ question, answer: answer.trim() }));
+      const instruction = ask.value.trim();
+      if ((!instruction && !answers.length) || this.busy) return;
       this.busy = true;
+      ready();
+      answerButton.lastChild.textContent = tr('Working on it…');
       go.disabled = true;
       ask.disabled = true;
       go.lastChild.textContent = tr('Working on it…');
       try {
-        await post(`${API}/enhance`, { promptId: p.id, rev: cur.rev, instruction });
+        await post(`${API}/enhance`, { promptId: p.id, rev: cur.rev, instruction, answers });
         this.ask = '';
         this.rev = undefined;
         this.mode = 'diff';
@@ -370,6 +401,8 @@ export class SouffleurView {
         go.disabled = false;
         ask.disabled = false;
         go.lastChild.textContent = tr('Change it');
+        answerButton.lastChild.textContent = tr('Work the answers in');
+        ready();
         toastError(err);
       }
     };
@@ -399,6 +432,8 @@ export class SouffleurView {
         rateEl(cur.rating, (rating, comment) => this.run(() => post(`${API}/rate`, { type: 'prompt', id: p.id, rev: cur.rev, rating, comment }))),
       ),
       cur.instruction ? h('p.sf-ask', `“${cur.instruction}”`) : null,
+      cur.answers?.length ? h('dl.sf-answers', cur.answers.map((a) => h('div', h('dt', a.question), h('dd', a.answer)))) : null,
+      asks,
       text,
       h(
         'div.sf-bar',
@@ -433,7 +468,6 @@ export class SouffleurView {
       h(
         'div.sf-change',
         h('h3', tr('What should change?')),
-        answers.map(({ q, el }) => h('div.field', h('label', q), el)),
         cur.assumptions?.length ? [h('div.label', tr('Assumed')), h('ul', cur.assumptions.map((a) => h('li', a)))] : null,
         ask,
         h('div.sf-bar', h('span.grow'), go),
@@ -668,7 +702,7 @@ export class SouffleurView {
           { open: this.open.has(d.id), ontoggle: () => (el.open ? (this.open.add(d.id), fill()) : this.open.delete(d.id)) },
           h(
             'summary',
-            h('div', h('strong', d.session.label), h('span.badge' + ({ enhanced: '.ok', fallback: '.warn' }[d.mode] ?? ''), tr(MODE[d.mode])), d.sent ? null : h('span.badge.bad', tr('not delivered')), h('span.faint', timeAgo(d.ts))),
+            h('div', h('strong', d.session.label), h('span.badge' + ({ enhanced: '.ok', fallback: '.warn' }[d.mode] ?? ''), tr(MODE[d.mode])), d.sent || d.mode === 'question' ? null : h('span.badge.bad', tr('not delivered')), h('span.faint', timeAgo(d.ts))),
             h('div.sf-preview', d.raw ?? tr('Text not kept: it looked like it contained a password or key.')),
           ),
         );
@@ -684,11 +718,11 @@ export class SouffleurView {
   sentEl(d) {
     return [
       d.error ? h('p', tr('Not delivered: {reason}', { reason: d.error })) : null,
-      d.reason ? h('p', tr('Why: {reason}', { reason: d.reason })) : null,
+      d.reason ? h('p', d.mode === 'question' ? tr('Held back until this is clear: {question}', { question: d.reason }) : tr('Why: {reason}', { reason: d.reason })) : null,
       d.raw === null ? null : d.mode === 'enhanced' ? [sideBySide(d.raw, d.sentText, tr('Orchestrator’s text'), tr('Sent')), h('details.more', h('summary', tr('Changes')), diffEl(d.raw, d.sentText))] : h('div.sf-text', d.raw),
       d.correction ? [h('div.label', tr('Your correction')), h('div.sf-text', d.correction)] : null,
       rulesEl(d.mode === 'enhanced' ? d.rules : null, d),
-      d.raw === null
+      d.raw === null || d.mode === 'question'
         ? null
         : h(
             'div.sf-bar',

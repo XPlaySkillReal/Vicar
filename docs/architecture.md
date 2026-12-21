@@ -78,6 +78,8 @@ The orchestrator's own pane is hidden from "your sessions" (`Fleet.setHidden`): 
 
 Not touched: what you type into a session, *Send when done*, answers to questions, and the orchestrator's own instructions.
 
+**Questions.** In the workshop the answer can carry up to three `questions` with suggested answers. The prompt is usable without them; `POST /enhance` with `answers` makes the next revision, and questions asked before are passed along (`asked`) so they do not come back. For a task the model may return one `question` instead: `prepare` gives mode `question`, nothing is sent, and the result tells the orchestrator to ask you and send the task again. After that, the next task for the same folder goes out without another question (for 15 minutes at most), so this cannot loop.
+
 **Learning.** Edits, corrections, follow-up instructions and rating comments are kept as feedback. After two new ones and a minute of quiet (or on request) one call looks for a preference that shows at least twice and proposes a rule. It is used only after you approve it; every change is in a ledger and can be undone.
 
 ## Model and effort of new sessions
