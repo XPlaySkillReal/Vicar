@@ -111,12 +111,13 @@ export class Souffleur extends EventEmitter {
     }
     if (!String(out.prompt ?? '').trim()) throw bad(tr('Claude’s answer could not be used.'), 502);
     // You picked these notes yourself, so all of them go in.
-    const result = assemble(out.prompt.trim(), notes);
+    const rules = ruleReport(req, out.rules);
+    const result = assemble(out.prompt.trim(), notes, rules, target);
     const list = (v, n) => (Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean).slice(0, n);
     const how = {
       kind: 'enhance',
       ...(existing ? { from: base.rev, instruction: ask } : { input }),
-      rules: ruleReport(req, out.rules),
+      rules,
       notes: [...(base?.notes ?? []).filter((n) => !notes.some((x) => x.id === n.id)), ...notes.map(({ id, title }) => ({ id, title }))],
       learned: usedLearnings(learned, out.learned_used),
       assumptions: list(out.assumptions, 8),
@@ -210,9 +211,10 @@ export class Souffleur extends EventEmitter {
       // Switched off meanwhile: that counts for this one too.
       if (this.config.orchestrator !== true) return result('fallback', { reason: tr('switched off while it was working') });
       const used = notes.filter((n) => n.always || out.notes_used?.includes(n.id));
+      const rules = ruleReport(req, out.rules);
       return result('enhanced', {
-        text: assemble(improved, used),
-        rules: ruleReport(req, out.rules),
+        text: assemble(improved, used, rules),
+        rules,
         notes: used.map(({ id, title }) => ({ id, title })),
         learned: usedLearnings(learned, out.learned_used),
       });

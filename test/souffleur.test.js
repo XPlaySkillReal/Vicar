@@ -28,7 +28,7 @@ fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ argv: process.a
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, 'utf8'));
 setTimeout(() => {
   if (plan.stdout !== undefined) { process.stdout.write(plan.stdout); process.exit(plan.code ?? 0); }
-  const answer = { prompt: 'IMPROVED: ' + (input.raw_prompt ?? input.current_prompt), rules: input.rules?.map((r) => ({ id: r.id, applied: r.id === 'clear', why: 'because' })), notes_used: input.notes?.map((n) => n.id), learned_used: input.learned?.map((l) => l.id), title: 'A title', assumptions: ['a'], questions: ['q?'], stages: [], ...plan.answer };
+  const answer = { prompt: 'IMPROVED: ' + (input.raw_prompt ?? input.current_prompt), rules: input.rules?.map((r) => ({ id: r.id, applied: r.id === 'style', why: 'because' })), notes_used: input.notes?.map((n) => n.id), learned_used: input.learned?.map((l) => l.id), title: 'A title', assumptions: ['a'], questions: ['q?'], stages: [], ...plan.answer };
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, structured_output: answer }));
 }, plan.delay ?? 0);
 `,
@@ -100,20 +100,36 @@ after(() => {
 test('the catalog is complete and split by kind of prompt', () => {
   assert.equal(new Set(CATALOG.rules.map((r) => r.id)).size, CATALOG.rules.length);
   for (const r of CATALOG.rules) {
-    assert.ok(r.title.en && r.title.de, r.id);
+    assert.ok(r.title.en && r.title.de && r.source.startsWith('https://platform.claude.com/'), r.id);
     // Whatever can be left out without asking the model says why.
-    if (Object.values(r.modes).includes('never') || r.targets || r.taskNeeds) assert.ok(r.skipNote?.en && r.skipNote?.de, r.id);
-    else assert.ok(r.do && r.when && r.skip, r.id);
+    if (Object.values(r.modes).includes('never') || r.targets) assert.ok(r.skipNote?.en && r.skipNote?.de, r.id);
+    if (r.modes.task === 'consider') assert.ok((r.text || r.do) && r.when && r.skip, r.id);
   }
   for (const mode of ['manual', 'task']) {
     const { consider, skipped } = selectRules({ mode });
     assert.equal(consider.length + skipped.length, CATALOG.rules.length);
-    assert.ok(skipped.some((s) => s.id === 'prefill'));
+    assert.deepEqual(skipped.map((s) => s.id), ['effort', 'cache', 'compaction', 'systemlast', 'refusal']);
   }
-  const task = selectRules({ mode: 'task' }).consider.map((r) => r.id);
-  assert.ok(!task.includes('examples') && !task.includes('role') && !task.includes('xml'));
-  assert.ok(task.includes('grounding') && task.includes('verify') && task.includes('scope'));
-  assert.ok(selectRules({ mode: 'task', mixed: true }).consider.some((r) => r.id === 'xml'));
+  assert.ok(selectRules({ mode: 'manual', target: 'coding' }).skipped.some((r) => r.id === 'research'));
+});
+
+test('each kind of content gets its own tag, word for word and only once', () => {
+  const text = (id) => CATALOG.rules.find((r) => r.id === id).text;
+  const on = (...list) => list.map((id) => ({ id, applied: true }));
+  const note = { title: 'Shop', text: 'costs $& and $1' };
+  assert.equal(assemble('Do it.', [], [{ id: 'visual', applied: false }]), 'Do it.');
+  const one = assemble('Do it.', [], on('checkins'));
+  assert.equal(one, `<task>\nDo it.\n</task>\n\n<instructions>\n${text('checkins')}\n</instructions>`);
+  assert.equal(assemble(one, [], on('checkins')), one);
+  // A revision: new parts go into the tags that are there.
+  const two = assemble(one, [note], on('checkins', 'limit'));
+  assert.equal(two, `<context>\nShop:\ncosts $& and $1\n</context>\n\n<task>\nDo it.\n</task>\n\n<instructions>\n${text('checkins')}\n\n${text('limit')}\n</instructions>`);
+  const three = assemble(two, [{ title: 'B', text: 'second' }], on('limit'));
+  assert.equal(three.match(/<context>/g).length, 1);
+  assert.ok(three.startsWith('<context>\nB:\nsecond\n\nShop:'));
+  // Prompts saved before the tags existed.
+  assert.equal(assemble('<context>\nA:\nx\n</context>\n\nDo it.', [], on('visual')), `<context>\nA:\nx\n</context>\n\n<task>\nDo it.\n</task>\n\n<instructions>\n${text('visual')}\n</instructions>`);
+  assert.equal(assemble('You grade.', [], on('limit'), 'system'), `You grade.\n\n<instructions>\n${text('limit')}\n</instructions>`);
 });
 
 test('nudges, commands and tasks are told apart', () => {
@@ -139,7 +155,7 @@ test('details that must survive, and what stops an improved task', () => {
 
 test('notes go on top once', () => {
   const note = { title: 'Shop', text: 'uses pnpm' };
-  assert.equal(assemble('Do it.', [note]), '<context>\nShop:\nuses pnpm\n</context>\n\nDo it.');
+  assert.equal(assemble('Do it.', [note]), '<context>\nShop:\nuses pnpm\n</context>\n\n<task>\nDo it.\n</task>');
   assert.equal(assemble('Do it. uses pnpm', [note]), 'Do it. uses pnpm');
 });
 
@@ -165,7 +181,7 @@ test('on: a task is improved with notes and approved rules, and logged', async (
   store.addLearning({ text: 'Write in rhymes wherever possible.', status: 'proposed' });
   const res = await send(TASK);
   assert.ok(res.ok, res.text);
-  assert.equal(prompts[0].text, `<context>\nShop backend:\nTests run with pnpm test.\n</context>\n\nIMPROVED: ${TASK}`);
+  assert.equal(prompts[0].text, `<context>\nShop backend:\nTests run with pnpm test.\n</context>\n\n<task>\nIMPROVED: ${TASK}\n</task>`);
   const [call] = calls();
   assert.deepEqual(call.input.notes.map((x) => x.id), [note.id]);
   assert.deepEqual(call.input.learned.map((x) => x.id), [rule.id]);

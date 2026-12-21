@@ -1,208 +1,329 @@
 {
-  "about": "The rule catalog of the Souffleur. Edit it here: the workshop and the orchestrator read the same file (restart Vicar afterwards). modes.manual / modes.task: 'consider' lets the model decide for each prompt, 'never' skips the rule without asking it. 'targets' limits a rule to those kinds of manual prompts. 'taskNeeds: mixed' considers it for an orchestrator task only when notes or longer material come along.",
+  "about": "The prompt rules: every section of \"Prompting Claude Opus 5.6\", and XML tags from Anthropic's general best practices. \"text\" is the guide's own wording and goes into <instructions> as it is; \"do\" is an edit the model makes. (Only \"slow\" lost its first words, \"One of your commands was slow. From now on,\", which are untrue before any command ran.)",
+  "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6",
   "checked": "2026-12-21",
-  "sources": {
-    "tutorial": "https://github.com/anthropics/prompt-eng-interactive-tutorial",
-    "docs": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices"
-  },
   "rules": [
     {
-      "id": "structure",
-      "source": "Tutorial ch. 1",
-      "title": { "en": "System and user parts", "de": "System- und Nutzerteil trennen" },
-      "do": "Separate what always holds (system prompt) from what changes per request (user message), and label the two parts.",
-      "when": "The result is a system prompt or an application that sends many requests.",
-      "skip": "The prompt is pasted once into a chat or agent.",
-      "modes": { "manual": "consider", "task": "never" },
-      "targets": ["system"],
-      "skipNote": { "en": "Only useful for system prompts.", "de": "Nur bei System-Prompts sinnvoll." }
-    },
-    {
-      "id": "clear",
-      "source": "Tutorial ch. 2, docs: Be clear and direct",
-      "title": { "en": "Clear and direct", "de": "Klar und direkt" },
-      "do": "State the goal, the scope and what the result looks like. Ask for the action itself ('change', not 'can you suggest'). Add length or 'no preamble' only when it matters.",
-      "when": "Nearly always.",
-      "skip": "The text already says exactly this.",
-      "modes": { "manual": "consider", "task": "consider" }
-    },
-    {
-      "id": "calm",
-      "source": "Docs: Tool usage, Tune anti-laziness prompting",
-      "title": { "en": "Calm wording", "de": "Ruhige Formulierung" },
-      "do": "Turn shouting and pressure ('NEVER', 'you MUST', 'don't be lazy') into plain, specific criteria. Keep the substance of every real constraint.",
-      "when": "The text uses capitals, threats or pressure.",
-      "skip": "The wording is already calm.",
-      "modes": { "manual": "consider", "task": "consider" }
-    },
-    {
-      "id": "reason",
-      "source": "Docs: Add context to improve performance",
-      "title": { "en": "Say why", "de": "Den Grund nennen" },
-      "do": "Give the reason behind a constraint in a few words, if the user stated or clearly implied it.",
-      "when": "A constraint looks arbitrary without its reason and the reason is known.",
-      "skip": "The reason is unknown or obvious. Do not make one up.",
-      "modes": { "manual": "consider", "task": "consider" }
-    },
-    {
-      "id": "role",
-      "source": "Tutorial ch. 3, docs: Give Claude a role",
-      "title": { "en": "Role", "de": "Rolle" },
-      "do": "One sentence with the role, and the audience if it matters.",
-      "when": "Tone, depth or a professional view changes the answer.",
-      "skip": "Plain edits, rewrites and ordinary coding tasks.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "The agent already has its role as a coding agent.", "de": "Der Agent hat seine Rolle als Coding-Agent schon." }
-    },
-    {
       "id": "xml",
-      "source": "Tutorial ch. 4, docs: Structure prompts with XML tags",
-      "title": { "en": "XML tags for material", "de": "XML-Tags für Material" },
-      "do": "Wrap pasted material, data and context in descriptive tags, apart from the instructions.",
-      "when": "The prompt mixes instructions with material, or has several kinds of content.",
-      "skip": "Short prompts that are only an instruction.",
-      "modes": { "manual": "consider", "task": "consider" },
-      "taskNeeds": "mixed",
-      "skipNote": { "en": "No material to separate from the task.", "de": "Kein Material, das von der Aufgabe zu trennen wäre." }
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#structure-prompts-with-xml-tags",
+      "title": {
+        "en": "Separate mixed content with XML tags",
+        "de": "Gemischte Inhalte mit XML-Tags trennen"
+      },
+      "do": "Wrap material that is not itself the instruction in a tag named after what it is: pasted text, logs or data in <input>, each example in <example> (several inside <examples>), several documents each in <document index=\"n\"> inside <documents>. Leave the wrapped material word for word as it is.",
+      "when": "The text mixes instructions with examples, pasted text, logs, data or documents.",
+      "skip": "It is only instructions, or the material is already tagged.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      }
     },
     {
-      "id": "variables",
-      "source": "Tutorial ch. 4",
-      "title": { "en": "Variables", "de": "Variablen" },
-      "do": "Replace what changes per use with {{NAME}} placeholders inside tags.",
-      "when": "The prompt is clearly meant for reuse with different input.",
-      "skip": "One-off prompts.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "A task is sent once, not reused.", "de": "Ein Auftrag geht einmal raus und wird nicht wiederverwendet." }
+      "id": "effort",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#calibrate-effort",
+      "title": {
+        "en": "Calibrate effort",
+        "de": "Denkstufe einstellen"
+      },
+      "modes": {
+        "manual": "never",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "Not something a prompt can set: choose the level when the session starts (Settings → New sessions). Start with medium.",
+        "de": "Lässt sich nicht im Prompt setzen: Die Stufe wählst du beim Start der Sitzung (Einstellungen → Neue Sitzungen). Beginne mit medium."
+      }
     },
     {
-      "id": "order",
-      "source": "Tutorial ch. 9, docs: Long context prompting",
-      "title": { "en": "Material first, task last", "de": "Material zuerst, Aufgabe zuletzt" },
-      "do": "Put long context and data at the top; the task and the final instructions follow.",
-      "when": "There is longer context or data.",
-      "skip": "There is no context worth moving.",
-      "modes": { "manual": "consider", "task": "consider" },
-      "taskNeeds": "mixed",
-      "skipNote": { "en": "No longer context to put first.", "de": "Kein längerer Kontext, der nach oben gehört." }
+      "id": "research",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#keep-research-focused",
+      "title": {
+        "en": "Keep research focused",
+        "de": "Recherche eng halten"
+      },
+      "when": "The work is not coding and Claude will search the web or read documents with tools.",
+      "skip": "Any coding work, or nothing to look up: the guide does not recommend it for coding.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Keep each tool output small. Use narrow search terms and print only the few lines or the one section you need. Widen only if the first look misses. The reader sees only your final answer, not your research, so anything you found and left out is lost to them.",
+      "targets": [
+        "planning",
+        "writing",
+        "analysis",
+        "system"
+      ],
+      "skipNote": {
+        "en": "Not recommended for coding.",
+        "de": "Für Programmieraufgaben nicht empfohlen."
+      }
     },
     {
-      "id": "format",
-      "source": "Tutorial ch. 5, docs: Control the format of responses",
-      "title": { "en": "Output format", "de": "Ausgabeformat" },
-      "do": "Describe the shape of the answer, positively ('write in prose', not 'no lists'). Use a schema or named tags when something parses it.",
-      "when": "The shape matters or the user names one.",
-      "skip": "Any reasonable format will do.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "The final report of a task covers this.", "de": "Das deckt der Abschlussbericht eines Auftrags ab." }
+      "id": "progress",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#user-facing-progress-updates",
+      "title": {
+        "en": "Ask for progress updates",
+        "de": "Zwischenstände verlangen"
+      },
+      "when": "Agentic coding: Claude works in a repository with tools, over several steps.",
+      "skip": "Not agentic coding, or a single small step.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Before you start, tell the user in a sentence or two what you plan to do. While you work, give the user a short update alongside your next tool call whenever you start a major new part of the work, change your plan, or launch something slow.",
+      "targets": [
+        "coding",
+        "system"
+      ],
+      "skipNote": {
+        "en": "Only for agentic coding.",
+        "de": "Nur für Programmieraufgaben mit Werkzeugen."
+      }
     },
     {
-      "id": "prefill",
-      "source": "Tutorial ch. 5, docs: Migrating away from prefilled responses",
-      "title": { "en": "Prefilled answer", "de": "Vorausgefüllte Antwort" },
-      "do": "",
-      "when": "",
-      "skip": "",
-      "modes": { "manual": "never", "task": "never" },
-      "skipNote": { "en": "Claude 4.6 and later reject prefilled answers; a described format replaces it.", "de": "Claude ab 4.6 lehnt vorausgefüllte Antworten ab; ein beschriebenes Format ersetzt sie." }
+      "id": "slow",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#slow-commands",
+      "title": {
+        "en": "Speed up slow commands",
+        "de": "Langsame Befehle beschleunigen"
+      },
+      "when": "The work will run tests, builds or scripts that can take long.",
+      "skip": "No such commands, or only quick ones.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Make slow commands finish sooner. Still run every test and check you normally would, just as often, including the slow ones. Split slow commands, such as test suites, into parts that don't depend on each other and run them at the same time in one tool call. When you write a script to check or measure something, make it finish in about a minute, unless you need a longer run to get a reliable answer. Don't save time in a way that could overload the computer, damage the user's project, or make the results less reliable. Before deleting something you didn't create, look at what it contains, and ask first if it holds anything the user didn't mention. Still ask for authorization when you normally would, and keep working if the user asked you to.",
+      "targets": [
+        "coding",
+        "analysis",
+        "system"
+      ],
+      "skipNote": {
+        "en": "No long-running commands in this kind of prompt.",
+        "de": "Bei dieser Art Prompt laufen keine langen Befehle."
+      }
     },
     {
-      "id": "thinking",
-      "source": "Tutorial ch. 6, docs: Prompt for better reasoning",
-      "title": { "en": "Room to think", "de": "Raum zum Denken" },
-      "do": "Ask for careful analysis in general terms, or name what to weigh. Do not script every thought and do not ask Claude to write its reasoning into the answer.",
-      "when": "Analysis, debugging, or decisions with several steps.",
-      "skip": "Lookups, rewrites and simple edits.",
-      "modes": { "manual": "consider", "task": "consider" }
+      "id": "cache",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#cache-for-long-commands",
+      "title": {
+        "en": "1-hour cache for long commands",
+        "de": "1-Stunden-Cache bei langen Befehlen"
+      },
+      "modes": {
+        "manual": "never",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "An API setting, not part of a prompt.",
+        "de": "Eine Einstellung der API, kein Teil des Prompts."
+      }
     },
     {
-      "id": "verify",
-      "source": "Docs: Ask Claude to self-check",
-      "title": { "en": "Done when", "de": "Fertig, wenn" },
-      "do": "Name one concrete check that shows the work is done (this test passes, every item has a source).",
-      "when": "There is something to check: code, calculations, completeness.",
-      "skip": "Nothing can be checked. Do not add general 'double-check everything' lines.",
-      "modes": { "manual": "consider", "task": "consider" }
+      "id": "compaction",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#compaction-summaries",
+      "title": {
+        "en": "Leave room for compaction summaries",
+        "de": "Platz für Zusammenfassungen lassen"
+      },
+      "modes": {
+        "manual": "never",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "An API setting, not part of a prompt.",
+        "de": "Eine Einstellung der API, kein Teil des Prompts."
+      }
     },
     {
-      "id": "examples",
-      "source": "Tutorial ch. 7, docs: Use examples effectively",
-      "title": { "en": "Examples", "de": "Beispiele" },
-      "do": "Add short, varied examples in <examples> with <example> tags. Mark examples you made up as illustrations.",
-      "when": "The user asks for one, or format or style stays unclear without it.",
-      "skip": "The instruction is clear on its own.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "Would make a task longer without making it clearer.", "de": "Würde einen Auftrag länger, aber nicht klarer machen." }
+      "id": "detail",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#full-detail-in-written-work",
+      "title": {
+        "en": "Ask for full detail in written work",
+        "de": "Volle Ausführlichkeit bei Texten"
+      },
+      "when": "A written piece that serves as the full record, such as a legal or contract review or a research report, where a left-out point would be lost.",
+      "skip": "Everything else. It makes answers a good deal longer, so it is not a default; never together with a length limit.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Do not set yourself a word, page or item target. Keep each point tight, but never shorten the work by leaving points out: the reader uses it as the full record and will not re-read the sources, so anything omitted is lost to them. Keep any summary short and let the body run as long as the material needs.",
+      "targets": [
+        "writing",
+        "analysis",
+        "planning",
+        "system"
+      ],
+      "skipNote": {
+        "en": "Only for detailed written work.",
+        "de": "Nur für ausführliche schriftliche Arbeiten."
+      }
     },
     {
-      "id": "grounding",
-      "source": "Tutorial ch. 8, docs: Minimizing hallucinations in agentic coding",
-      "title": { "en": "Grounded in sources", "de": "Auf Quellen gestützt" },
-      "do": "Ask to read the relevant files or passages before judging, to cite where a claim comes from, and to say so when something is unknown.",
-      "when": "Facts, documents, code or a repository are involved.",
-      "skip": "Purely creative or stylistic work.",
-      "modes": { "manual": "consider", "task": "consider" }
+      "id": "style",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#writing-style",
+      "title": {
+        "en": "Make writing easier to follow",
+        "de": "Verständlich schreiben lassen"
+      },
+      "do": "Remove outdated style rules from the prompt, such as ones that tell the model to drop grammar, articles or full sentences for brevity.",
+      "when": "The prompt contains such rules.",
+      "skip": "It contains none. Do not add style rules instead.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      }
     },
     {
-      "id": "complex",
-      "source": "Tutorial ch. 9",
-      "title": { "en": "Building blocks", "de": "Bausteine" },
-      "do": "Give a large prompt clear sections (context, task, constraints, output), then cut every section that carries nothing.",
-      "when": "The request has several independent parts.",
-      "skip": "It fits in a paragraph or two.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "Tasks for agents stay lean.", "de": "Aufträge an Agenten bleiben schlank." }
+      "id": "limit",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#word-limits",
+      "title": {
+        "en": "Keep replies within a word limit",
+        "de": "Wortgrenze einhalten"
+      },
+      "when": "The prompt sets a strict maximum number of words or characters.",
+      "skip": "No limit, or only \"short\", \"about\" or a number of sentences or items.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "When you're given a maximum word or character count, by the user or in these instructions, aim for about 70% of it, because your replies come out longer than you estimate. When you edit the user's own text or write a piece for a form or application, stay just under the limit instead. A limit given with one request covers only that reply, and one set for the whole conversation holds for later replies until the user asks for something longer. Go over a limit rather than leave out safety information."
     },
     {
-      "id": "chain",
-      "source": "Tutorial appendix 10.1, docs: Chain complex prompts",
-      "title": { "en": "Split into stages", "de": "In Stufen aufteilen" },
-      "do": "Suggest separate prompts, as short stage descriptions, in the 'stages' field.",
-      "when": "An intermediate result has to be checked before the work goes on.",
-      "skip": "One prompt is enough, which is usual.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "The orchestrator decides about stages, a task is never split on its own.", "de": "Über Stufen entscheidet der Orchestrator, ein Auftrag wird nie von selbst geteilt." }
+      "id": "numbers",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#quick-calculations",
+      "title": {
+        "en": "Work out calculations",
+        "de": "Rechnungen ausrechnen lassen"
+      },
+      "when": "The answer is, or rests on, a number Claude has to calculate, above all if only the number is wanted.",
+      "skip": "No calculation is asked for. Work done in code does not count.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Before you give a number, work the calculation out step by step, in your thinking or with a tool, even when the user asks for the number only."
     },
     {
-      "id": "tools",
-      "source": "Tutorial appendix 10.2 and 10.3",
-      "title": { "en": "Tools and search", "de": "Werkzeuge und Suche" },
-      "do": "Say which tools or sources to use and when, instead of having the model answer from memory.",
-      "when": "The answer needs current facts, search or an external system.",
-      "skip": "Everything needed is in the prompt.",
-      "modes": { "manual": "consider", "task": "never" },
-      "skipNote": { "en": "The agent knows its own tools.", "de": "Der Agent kennt seine Werkzeuge." }
+      "id": "blocks",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#blocks-in-bulleted-lists",
+      "title": {
+        "en": "Quotes and code under their bullets",
+        "de": "Zitate und Code unter ihren Punkten"
+      },
+      "when": "The answer will be a bulleted list whose items contain quotes or code blocks.",
+      "skip": "No such list is expected.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "When a quote or code block belongs to a bullet, indent it under that bullet so the list stays one list."
     },
     {
-      "id": "scope",
-      "source": "Docs: Overeagerness, Avoid focusing on passing tests and hardcoding",
-      "title": { "en": "Stay in scope", "de": "Beim Auftrag bleiben" },
-      "do": "Ask for the smallest change that solves the cause, without extra refactoring, and without weakening tests to make them pass.",
-      "when": "Code gets changed.",
-      "skip": "Nothing is changed, or a broad rework is wanted.",
-      "modes": { "manual": "consider", "task": "consider" },
-      "targets": ["auto", "coding", "system"],
-      "skipNote": { "en": "Only relevant when code is changed.", "de": "Nur wichtig, wenn Code geändert wird." }
+      "id": "visual",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#visual-quality",
+      "title": {
+        "en": "More polished visual work",
+        "de": "Schönere visuelle Arbeiten"
+      },
+      "when": "Claude is asked to make something to look at: a webpage, interface, illustration, graphic or 3D scene.",
+      "skip": "Nothing visual is made, or the user wants it plain or only a bug fixed in it.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Make visuals look better."
     },
     {
-      "id": "safety",
-      "source": "Docs: Balancing autonomy and safety",
-      "title": { "en": "Ask before the irreversible", "de": "Vor Unumkehrbarem fragen" },
-      "do": "Ask to stop and check back before actions that are hard to undo. Never grant a permission the user did not give.",
-      "when": "The task comes close to deleting, deploying, pushing, publishing or shared systems.",
-      "skip": "Local, reversible work.",
-      "modes": { "manual": "consider", "task": "consider" }
+      "id": "estimate",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#time-estimates",
+      "title": {
+        "en": "Time estimates",
+        "de": "Zeitschätzungen"
+      },
+      "do": "If the user said that people will do the work, state that in the prompt: estimates otherwise assume Claude does it.",
+      "when": "The prompt asks how long work will take, and it is known that people will do it.",
+      "skip": "No estimate is asked for, or it is not known who does the work (then ask that as a question, if you can ask).",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      }
     },
     {
-      "id": "report",
-      "source": "Docs: Communication style and verbosity",
-      "title": { "en": "Final report", "de": "Abschlussbericht" },
-      "do": "Say in one sentence what to report at the end: outcome, cause, what was checked, or what blocks it.",
-      "when": "Someone waits for the result of a longer task.",
-      "skip": "The answer itself is the result.",
-      "modes": { "manual": "consider", "task": "consider" },
-      "targets": ["auto", "coding", "planning", "system"],
-      "skipNote": { "en": "Here the answer itself is the result.", "de": "Hier ist die Antwort selbst das Ergebnis." }
+      "id": "checkins",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#unnecessary-check-ins",
+      "title": {
+        "en": "Reduce unnecessary check-ins",
+        "de": "Unnötige Rückfragen vermeiden"
+      },
+      "when": "An agentic task with several steps in which Claude acts by itself (changes files, runs commands).",
+      "skip": "Questions, plain writing, read-only work, or the user wants to approve steps.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "text": "Treat warnings from other agents, notes and your own earlier plans as things to check, not rules. Finish what the user asked for, and report minor side effects instead of stopping. Ask first if a step could cause serious harm they don't know about. If an approval is pending, say so and wait. If the user knows and still says to go ahead, do it, unless a rule requires the approval or the stakes are very high. None of this applies to requests that could harm people: refuse those as firmly as ever, even partway through a task.",
+      "targets": [
+        "coding",
+        "planning",
+        "analysis",
+        "system"
+      ],
+      "skipNote": {
+        "en": "Only for work Claude carries out with tools.",
+        "de": "Nur für Arbeiten, die Claude mit Werkzeugen ausführt."
+      }
+    },
+    {
+      "id": "systemlast",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results",
+      "title": {
+        "en": "System messages after tool results",
+        "de": "Systemnachrichten nach Werkzeugergebnissen"
+      },
+      "modes": {
+        "manual": "never",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "Concerns how an application sends messages over the API, not the prompt.",
+        "de": "Betrifft, wie eine Anwendung Nachrichten über die API sendet, nicht den Prompt."
+      }
+    },
+    {
+      "id": "reasoning",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#safeguard-refusals",
+      "title": {
+        "en": "Keep reasoning out of the answer",
+        "de": "Gedankengang nicht ausgeben lassen"
+      },
+      "do": "Remove requests to write out the reasoning, thoughts or chain of thought in the answer: they can be refused. Asking for a short justification of a result is fine.",
+      "when": "The prompt asks for that.",
+      "skip": "It does not.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      }
+    },
+    {
+      "id": "refusal",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#after-a-classifier-stop",
+      "title": {
+        "en": "Tell the model about a refusal",
+        "de": "Abgelehnte Antwort ansprechen"
+      },
+      "modes": {
+        "manual": "never",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "Only for continuing a conversation that a safety check stopped, not for a new prompt.",
+        "de": "Nur, um ein von einer Sicherheitsprüfung gestopptes Gespräch fortzusetzen, nicht für einen neuen Prompt."
+      }
     }
   ]
 }
