@@ -19,7 +19,7 @@ import { promptAgent, readyAfterTrust, startInPane } from './launch.js';
 export { trustKeys } from './launch.js';
 import { instructions, primer } from './prompt.js';
 import { logger } from '../log.js';
-import { tr } from '../../web/js/i18n.js';
+import { tr, trError } from '../../web/js/i18n.js';
 import { withoutCompanion } from '../../web/js/chat-parse.js';
 
 const log = logger('brain');
@@ -89,16 +89,16 @@ export class HerdrBrain {
   async attach() {
     const cfg = this.config();
     const machine = this.fleet.get(cfg.machine);
-    if (!machine) throw new Error(tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
+    if (!machine) throw trError(() => tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
     if (machine.status !== 'online') {
-      const state = tr(machine.status === 'error' ? 'not reachable' : machine.status);
-      throw new Error(`${tr('{machine} is {state}', { machine: machine.label, state })}${machine.error ? ` (${machine.error})` : ''}.`);
+      const { label, status, error } = machine;
+      throw trError(() => `${tr('{machine} is {state}', { machine: label, state: tr(status === 'error' ? 'not reachable' : status) })}${error ? ` (${error})` : ''}.`);
     }
     const host = this.hostFor(machine);
     const dir = await host.workDir();
     const own = this.findOwn(machine, dir);
     const kind = cfg.agent === 'auto' ? await this.pickKind(machine, host, own) : cfg.agent;
-    if (!isKnownKind(kind)) throw new Error(tr('Vicar does not support "{kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.', { kind }));
+    if (!isKnownKind(kind)) throw trError(() => tr('Vicar does not support "{kind}" as the orchestrator. Pick another agent in Settings → Orchestrator.', { kind }));
     const model = String(cfg.models[kind] ?? '').trim();
     const restartKey = JSON.stringify([machine.id, kind, cfg.args, model]);
     const langKey = cfg.language;
@@ -153,7 +153,7 @@ export class HerdrBrain {
     const a = machine.snapshot.agents.find((x) => x.name === BRAIN_NAME && isKnownKind(x.agent));
     if (!a) return null;
     if (a.cwd !== dir && a.foreground_cwd !== dir) {
-      throw new Error(tr('Another session on {machine} is already named "{name}". Rename it so Vicar can start its orchestrator there.', { machine: machine.label, name: BRAIN_NAME }));
+      throw trError(() => tr('Another session on {machine} is already named "{name}". Rename it so Vicar can start its orchestrator there.', { machine: machine.label, name: BRAIN_NAME }));
     }
     return a;
   }
@@ -192,8 +192,8 @@ export class HerdrBrain {
       const f = found?.get(k);
       if (f?.installed && f.signedIn !== false) return k;
     }
-    throw new Error(
-      tr('No coding agent found on {machine}. Install and sign in to Claude Code, Codex, OpenCode, Antigravity, pi or another agent there, or pick one in Settings → Orchestrator.', { machine: machine.label }),
+    throw trError(
+      () => tr('No coding agent found on {machine}. Install and sign in to Claude Code, Codex, OpenCode, Antigravity, pi or another agent there, or pick one in Settings → Orchestrator.', { machine: machine.label }),
     );
   }
 
@@ -216,8 +216,8 @@ export class HerdrBrain {
   async waitReady(machine, paneId, dir, kind) {
     const st = await readyAfterTrust(machine, paneId, kind, dir, { timeoutMs: READY_MS });
     if (st === 'blocked') {
-      throw new Error(
-        tr('{agent} is waiting at a startup screen on {machine} (a sign-in, perhaps). Open the Vicar workspace in herdr and finish it there, then send your message again.', { agent: harnessLabel(kind), machine: machine.label }),
+      throw trError(
+        () => tr('{agent} is waiting at a startup screen on {machine} (a sign-in, perhaps). Open the Vicar workspace in herdr and finish it there, then send your message again.', { agent: harnessLabel(kind), machine: machine.label }),
       );
     }
   }
@@ -244,7 +244,7 @@ export class HerdrBrain {
       await machine.call('agent.wait', { target: st.paneId, timeout_ms: 120000 }, { timeoutMs: 125000 }).catch(() => {});
       status = (await agentStatus(machine, st.paneId)) ?? status;
     }
-    if (status === 'blocked') throw new Error(tr(BLOCKED_TEXT));
+    if (status === 'blocked') throw trError(() => tr(BLOCKED_TEXT));
     const before = quiet ? '' : await this.read(machine, st.paneId);
     const text = this.primed ? content : `${primer(st.dir, { adopted: this.adopted })}\n\n${content}`;
     this.current = { emit, said: false };
@@ -274,7 +274,7 @@ export class HerdrBrain {
           }
           if (!told) {
             told = true;
-            emit({ type: 'text', delta: tr(APPROVAL_TEXT) });
+            emit({ type: 'text', delta: tr(APPROVAL_TEXT), spoken: () => tr(APPROVAL_TEXT) });
             emit({ type: 'break' });
           }
           setWaiting(true);
@@ -295,7 +295,7 @@ export class HerdrBrain {
         const reply = extractReply(before, after, text);
         const limit = reply ? null : limitLine(after);
         if (reply) emit({ type: 'text', delta: reply });
-        else if (limit) throw Object.assign(new Error(tr('The orchestrator itself is at its usage limit: “{text}”. Until it can go on, Vicar only shows what your agents report.', { text: limit })), { code: 'limited' });
+        else if (limit) throw trError(() => tr('The orchestrator itself is at its usage limit: “{text}”. Until it can go on, Vicar only shows what your agents report.', { text: limit }), { code: 'limited' });
         else {
           // Nothing on screen either: ask once for the spoken reply.
           await machine
@@ -304,12 +304,12 @@ export class HerdrBrain {
         }
       }
     } catch (err) {
-      if (err.code === 'agent_blocked') throw new Error(tr(BLOCKED_TEXT));
-      if (err.code === 'agent_prompt_stalled') throw new Error(tr('The orchestrator agent did not react to the message. Open its session in the Vicar workspace to check it.'));
-      if (err.code === 'timeout') throw new Error(tr('The orchestrator agent is still busy after 15 minutes.'));
+      if (err.code === 'agent_blocked') throw trError(() => tr(BLOCKED_TEXT));
+      if (err.code === 'agent_prompt_stalled') throw trError(() => tr('The orchestrator agent did not react to the message. Open its session in the Vicar workspace to check it.'));
+      if (err.code === 'timeout') throw trError(() => tr('The orchestrator agent is still busy after 15 minutes.'));
       if (/not found|no (live )?agent|unknown (agent|target|pane)/i.test(err.message)) {
         this.state = null;
-        throw new Error(tr('The orchestrator agent was closed. It starts again with your next message.'));
+        throw trError(() => tr('The orchestrator agent was closed. It starts again with your next message.'));
       }
       throw err;
     } finally {

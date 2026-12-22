@@ -174,7 +174,7 @@ function setup() {
     await sleep(20);
     log.push('closed');
   };
-  o.on('speech.say', (s) => spoken.push(s.text));
+  o.on('speech.say', (s) => spoken.push(typeof s.text === 'function' ? s.text() : s.text));
   return { o, cache, turns, spoken, log };
 }
 

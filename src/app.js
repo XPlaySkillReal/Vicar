@@ -159,8 +159,9 @@ export async function createApp() {
   tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   tts.on('progress', (install) => hub.broadcast({ type: 'voice.tts-install', install }));
 
+  /** `text`: a string, or a function for a text that is spoken in another language than shown. */
   function notice(text, { speak = true, level = 'info', urgent = false } = {}) {
-    hub.broadcast({ type: 'notice', text, level });
+    hub.broadcast({ type: 'notice', text: typeof text === 'function' ? text() : text, level });
     if (speak && voice.maySpeakUp(urgent)) voice.speak(text);
   }
 
@@ -201,13 +202,14 @@ export async function createApp() {
     if (noticedRecently(`${session.id}:${to}`)) return;
     const n = settings.get().notifications;
     const label = sessionLabel(session);
-    const where = tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace });
+    // Goes to the orchestrator, which answers in the language Vicar speaks.
+    const where = voice.inSpoken(() => tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace }));
     // A turn ended: "done", or "idle" when its pane was in view in herdr.
     if (ended && n.announceDone) {
       if (shouldReport(n, task)) {
         reportDone(session, task, where, label, reply).catch((err) => log.warn(`reporting on ${session.id} failed: ${err.message}`));
       } else if (to === 'done' || task) {
-        notice(tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
+        notice(() => tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
   });
@@ -282,14 +284,17 @@ export async function createApp() {
   async function reportDone(session, task, where, label, read) {
     const endedAt = Date.now();
     const reply = await read();
-    const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
-    const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
-    if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
-    else lines.push(tr('Vicar could not read its reply; read the session if you need it.'));
-    lines.push(tr('Report to the user and think along.'));
+    const text = voice.inSpoken(() => {
+      const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
+      const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
+      if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
+      else lines.push(tr('Vicar could not read its reply; read the session if you need it.'));
+      lines.push(tr('Report to the user and think along.'));
+      return lines.join('\n');
+    });
     // Already seen by the orchestrator in its own turn (it waited for this agent,
     // and herdr may say so a moment before or after): no second report.
-    orchestrator.notify(lines.join('\n'), {
+    orchestrator.notify(text, {
       valid: () => orchestrator.lookedAt(session.id) < endedAt - 3000,
       label: tr('{label} on {machine} is done.', { label, machine: session.machine }),
     });
@@ -300,8 +305,8 @@ export async function createApp() {
     const n = settings.get().notifications;
     const label = sessionLabel(session);
     const at = { label, machine: session.machine, id: session.id, text };
-    if (shouldReport(n, true)) orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`, { label: tr('{label} on {machine}: {text}', at) });
-    else notice(tr('{label} on {machine}: {text}', at), { level: 'warn' });
+    if (shouldReport(n, true)) orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`), { label: tr('{label} on {machine}: {text}', at) });
+    else notice(() => tr('{label} on {machine}: {text}', at), { level: 'warn' });
   });
 
   function whereIs(session) {
@@ -359,19 +364,19 @@ export async function createApp() {
     if (!n.announceBlocked) return;
     if (shouldReport(n, task)) {
       const at = { label, machine: session.machine, id: session.id };
-      const ask = question.options.length
+      const ask = () => question.options.length
         ? tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with: answer {id} <option number>.', at) +
           (question.multi ? ` ${tr('Several can be ticked: answer {id} --pick "<numbers>".', at)}` : '')
         : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
       // Answered before the orchestrator gets to it (by you, or by itself): nothing to report.
       const valid = () => questions.get(session.id)?.title === question.title;
-      orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`, {
+      orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask()}`), {
         valid,
         label: tr('{label} on {machine} asks: {title}', { ...at, title: question.title }),
         urgent: true,
       });
     } else {
-      notice(spokenQuestion(label, question), { level: 'warn', urgent: true });
+      notice(() => spokenQuestion(label, question), { level: 'warn', urgent: true });
     }
   }
 
@@ -1086,7 +1091,7 @@ export async function createApp() {
   });
   r.on('POST', '/api/voice/test', () => {
     voice.silence();
-    voice.speak(tr('Hello, I am Vicar. Tell me what your agents should do next.'));
+    voice.speak(() => tr('Hello, I am Vicar. Tell me what your agents should do next.'));
     return { ok: true };
   });
 

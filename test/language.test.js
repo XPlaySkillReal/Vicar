@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { confirmationAnswer } from '../src/orchestrator/confirm.js';
-import { setLanguage, tr } from '../web/js/i18n.js';
+import { getLanguage, setLanguage, tr, trError } from '../web/js/i18n.js';
 import DE from '../web/js/de.js';
 import { VoicePipeline } from '../src/voice/pipeline.js';
 import { Orchestrator } from '../src/orchestrator/orchestrator.js';
@@ -97,4 +97,38 @@ test('words dictated for an agent never answer or reach the orchestrator, hands-
   pipeline.heard(client, 'yes');
   await new Promise((r) => setImmediate(r));
   assert.equal(approved, true, 'spoken to Vicar it still counts');
+});
+
+test('app in English, voice in German: shown in English, said in German, and "ja" answers', async () => {
+  const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { stt: { language: 'en' }, tts: { engine: 'browser', language: 'de' } } }) };
+  const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  orchestrator.pump = () => {};
+  const said = [];
+  const shown = [];
+  new VoicePipeline({ settings, orchestrator, tts: { language: 'de' }, hub: { broadcast: (m) => said.push([m.text, m.lang]) } });
+  orchestrator.on('confirm.request', (c) => shown.push(c.title));
+
+  const title = () => tr('Close {label}', { label: 'shop' });
+  const asked = orchestrator.requestConfirm({ title: title(), detail: '', spokenTitle: title });
+  assert.deepEqual(shown, ['Close shop']);
+  assert.deepEqual(said.splice(0), [[`${DE['Close {label}'].replace('{label}', 'shop')}? Sag ja oder nein.`, 'de-DE']]);
+  orchestrator.say('ja');
+  assert.equal(await asked, true);
+
+  // What goes wrong in a turn, and Vicar's own words within one.
+  const gone = 'The orchestrator agent is still busy after 15 minutes.';
+  const own = 'My cache is cold. Send it anyway, or start a new session?';
+  orchestrator.buildContent = () => '';
+  orchestrator.placeFiles = async () => '';
+  orchestrator.brain.turn = async ({ emit }) => {
+    emit({ type: 'text', delta: tr(own), spoken: () => tr(own) });
+    emit({ type: 'break' });
+    throw trError(() => tr(gone));
+  };
+  await orchestrator.runTurn({ kind: 'user', text: 'x' });
+  const entry = orchestrator.transcript.at(-1);
+  assert.deepEqual([entry.text, entry.error], [own, gone]);
+  const all = said.map(([text]) => text).join(' ');
+  assert.equal(all, `${DE[own]} ${DE['Something went wrong.']} ${DE[gone].slice(0, -1)}`);
+  assert.equal(getLanguage(), 'en', 'the app keeps its language');
 });

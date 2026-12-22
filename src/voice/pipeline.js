@@ -4,7 +4,7 @@
 import { SentenceStream, speakable } from './speech.js';
 import { logger } from '../log.js';
 import { mayInterrupt } from '../../web/js/quiet.js';
-import { LANGUAGES } from '../../web/js/i18n.js';
+import { LANGUAGES, getLanguage, inLanguage } from '../../web/js/i18n.js';
 
 const log = logger('voice');
 
@@ -25,7 +25,7 @@ export class VoicePipeline {
     });
     orchestrator.on('speech.delta', ({ id, delta }) => {
       const s = this.sentences.get(id);
-      if (s) for (const sentence of s.push(delta)) this.speak(sentence);
+      if (s) for (const sentence of s.push(typeof delta === 'function' ? this.inSpoken(delta) : delta)) this.speak(sentence);
     });
     orchestrator.on('speech.flush', ({ id }) => {
       const s = this.sentences.get(id);
@@ -53,14 +53,23 @@ export class VoicePipeline {
     return engine === 'server' && !this.tts?.canSpeak() ? 'browser' : engine;
   }
 
+  /** What `make()` returns with `tr` in the language Vicar speaks. */
+  inSpoken(make) {
+    return inLanguage(this.tts?.language ?? getLanguage(), make);
+  }
+
   /** The browser voice's language tag for what Vicar speaks. */
   get locale() {
     return LANGUAGES[this.tts?.language]?.locale;
   }
 
-  /** Queue one sentence for playback on every client with its speaker on. */
+  /**
+   * Queue one sentence for playback on every client with its speaker on.
+   * Vicar's own texts come as a function: built in the language it speaks,
+   * which need not be the one the app shows.
+   */
   speak(raw) {
-    const text = speakable(raw);
+    const text = this.inSpoken(() => speakable(typeof raw === 'function' ? raw() : raw));
     if (!text || this.engine === 'off') return;
     if (this.engine === 'browser') {
       this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });

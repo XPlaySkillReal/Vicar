@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { agentStatus, readPane } from '../herdr/pane.js';
 import { harnessBin, harnessLabel } from './harnesses.js';
-import { tr } from '../../web/js/i18n.js';
+import { tr, trError } from '../../web/js/i18n.js';
 import { logger } from '../log.js';
 
 const log = logger('launch');
@@ -32,7 +32,7 @@ export async function startInPane(machine, { name, kind, paneId, args = [] }) {
       if (!/not available|prompt|foreground|busy|not ready|shell/i.test(err.message)) break;
     }
   }
-  throw new Error(tr('Could not start {agent} on {machine}: {error}', { agent: harnessLabel(kind), machine: machine.label, error: lastErr?.message ?? tr('unknown error') }));
+  throw trError(() => tr('Could not start {agent} on {machine}: {error}', { agent: harnessLabel(kind), machine: machine.label, error: lastErr?.message ?? tr('unknown error') }));
 }
 
 /**
@@ -53,12 +53,13 @@ export async function waitForAgent(machine, paneId, kind, { timeoutMs = 90000 } 
       const text = await paneTail(machine, paneId);
       const bin = harnessBin(kind);
       if (NOT_FOUND.test(text) && text.includes(bin)) {
-        throw new NotInstalledError(tr('{agent} is not installed on {machine} (there is no "{bin}" command).', { agent: harnessLabel(kind), machine: machine.label, bin }));
+        const say = () => tr('{agent} is not installed on {machine} (there is no "{bin}" command).', { agent: harnessLabel(kind), machine: machine.label, bin });
+        throw Object.assign(new NotInstalledError(say()), { translate: say });
       }
     }
     await sleep(700);
   }
-  throw new Error(tr('{agent} did not get ready on {machine}. Open its session to see why.', { agent: harnessLabel(kind), machine: machine.label }));
+  throw trError(() => tr('{agent} did not get ready on {machine}. Open its session to see why.', { agent: harnessLabel(kind), machine: machine.label }));
 }
 
 /**

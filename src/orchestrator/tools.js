@@ -526,7 +526,7 @@ export class ToolRunner {
     if (def.risk === 'confirm' && !userTurn && this.ctx.settings.get().orchestrator.confirmDangerous) {
       const ask = describeRisk(name, args, this.ctx);
       hooks.onConfirm?.(ask);
-      const approved = await this.ctx.confirm(ask);
+      const approved = await this.ctx.confirm({ ...ask, spokenTitle: () => describeRisk(name, args, this.ctx).title });
       if (!approved) return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
     }
     try {

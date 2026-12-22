@@ -22,3 +22,19 @@ export function tr(text, params) {
   const out = language === 'de' ? (DE[text] ?? text) : text;
   return params ? out.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m) : out;
 }
+
+/** What `make()` returns with `tr` in another language, e.g. the one Vicar speaks. `make` must be synchronous. */
+export function inLanguage(code, make) {
+  const before = language;
+  setLanguage(code);
+  try {
+    return make();
+  } finally {
+    language = before;
+  }
+}
+
+/** An error whose text can be said in another language later: `err.translate()` builds it anew. */
+export function trError(make, props) {
+  return Object.assign(new Error(make()), { translate: make }, props);
+}

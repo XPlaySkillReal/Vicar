@@ -16,7 +16,8 @@ import { LOCAL_ID } from '../herdr/fleet.js';
 import { readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
-import { tr } from '../../web/js/i18n.js';
+import { spokenLanguage } from '../voice/tts.js';
+import { tr, trError } from '../../web/js/i18n.js';
 import { MAX_FILES } from '../attachments.js';
 
 const log = logger('orchestrator');
@@ -25,6 +26,8 @@ const SAVE_MS = 1000;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
+
+const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
 export class Orchestrator extends EventEmitter {
   constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null, later = null, file = null }) {
@@ -107,7 +110,7 @@ export class Orchestrator extends EventEmitter {
   hostFor(machine) {
     if (machine.id === LOCAL_ID) return this.localHost;
     if (machine.def.kind !== 'ssh') {
-      throw new Error(tr("The orchestrator can run on this computer or on a machine connected with Vicar's built-in SSH. {machine} uses system ssh.", { machine: machine.label }));
+      throw trError(() => tr("The orchestrator can run on this computer or on a machine connected with Vicar's built-in SSH. {machine} uses system ssh.", { machine: machine.label }));
     }
     let h = this.remoteHosts.get(machine.id);
     if (!h || h.machine !== machine) {
@@ -123,7 +126,7 @@ export class Orchestrator extends EventEmitter {
     const id = this.settings.get().orchestrator.machine || LOCAL_ID;
     if (id === LOCAL_ID) return this.localHost;
     const machine = this.fleet.get(id);
-    if (!machine) throw new Error(tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
+    if (!machine) throw trError(() => tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
     return this.hostFor(machine);
   }
 
@@ -161,7 +164,7 @@ export class Orchestrator extends EventEmitter {
 
   /** A file for your next message, typed or spoken. */
   attach(meta) {
-    if (this.pending.length >= MAX_FILES) throw new Error(tr('At most {n} files per message.', { n: MAX_FILES }));
+    if (this.pending.length >= MAX_FILES) throw trError(() => tr('At most {n} files per message.', { n: MAX_FILES }));
     this.pending.push({ id: meta.id, name: meta.name, type: meta.type, size: meta.size });
     this.emitState();
   }
@@ -172,10 +175,15 @@ export class Orchestrator extends EventEmitter {
     if (this.pending.length !== before) this.emitState();
   }
 
+  /** What a yes or no may be in: the app's language, the one you speak, and the one Vicar asks in. */
+  answerLanguages() {
+    const s = this.settings.get();
+    return [...new Set([s.language, s.voice?.stt?.language, spokenLanguage(s)])];
+  }
+
   /** Would `say` take this as the answer to a question of Vicar's own that is open now? */
   isAnswer(text) {
-    const s = this.settings.get();
-    const languages = [s.language, s.voice?.stt?.language];
+    const languages = this.answerLanguages();
     if (this.confirms.size && languages.some((l) => ['yes', 'no'].includes(confirmationAnswer(text, l)))) return true;
     return Boolean(this.held) && languages.some((l) => heldAnswer(text, l));
   }
@@ -186,9 +194,8 @@ export class Orchestrator extends EventEmitter {
     if (!t && !this.pending.length) return;
     // A pending confirmation takes a spoken yes/no first.
     const pending = [...this.confirms.values()].at(-1);
-    // In the app's language, or the one you speak.
-    const s = this.settings.get();
-    const answer = pending && (confirmationAnswer(t, s.language) ?? confirmationAnswer(t, s.voice?.stt?.language));
+    const languages = this.answerLanguages();
+    const answer = pending && firstAnswer(languages, (l) => confirmationAnswer(t, l));
     if (answer) {
       this.resolveConfirm(pending.id, answer === 'yes');
       if (answer !== 'unclear') {
@@ -198,7 +205,7 @@ export class Orchestrator extends EventEmitter {
       // "ok, but …": nothing runs, and the agent gets the whole sentence.
     }
     if (this.held) {
-      const choice = heldAnswer(t, s.language) ?? heldAnswer(t, s.voice?.stt?.language);
+      const choice = firstAnswer(languages, (l) => heldAnswer(t, l));
       if (choice) return this.settleHeld(this.held.id, choice);
       // More to say about it: one message, still waiting for your choice.
       this.held.text = [this.held.text, t].filter(Boolean).join('\n');
@@ -210,7 +217,7 @@ export class Orchestrator extends EventEmitter {
     if (cold) {
       this.held = { id: 'h_' + randomToken(6), text: t, source, attachments: this.pending.splice(0), since: cold.expiresAt, tokens: cold.tokens };
       this.emitState();
-      this.emit('speech.say', { text: tr('My cache is cold. Send it anyway, or start a new session?') });
+      this.emit('speech.say', { text: () => tr('My cache is cold. Send it anyway, or start a new session?') });
       return;
     }
     this.enqueue({ text: t, source, attachments: this.pending.splice(0) });
@@ -309,10 +316,10 @@ export class Orchestrator extends EventEmitter {
   async checkUsage(usage) {
     const st = this.brain.state;
     const sessionId = this.brain.sessionId();
-    if (!st || !sessionId) throw new Error(tr('The orchestrator is not running yet.'));
-    if (this.busy || this.holding) throw new Error(tr('Vicar is answering right now. Try again in a moment.'));
+    if (!st || !sessionId) throw trError(() => tr('The orchestrator is not running yet.'));
+    if (this.busy || this.holding) throw trError(() => tr('Vicar is answering right now. Try again in a moment.'));
     const machine = this.fleet.get(st.machineId);
-    if (!machine || machine.status !== 'online') throw new Error(tr('That machine is not connected.'));
+    if (!machine || machine.status !== 'online') throw trError(() => tr('That machine is not connected.'));
     this.holding = true;
     try {
       const session = { id: sessionId, machineId: machine.id, machine: machine.label, agent: st.kind, status: 'idle' };
@@ -381,11 +388,12 @@ export class Orchestrator extends EventEmitter {
 
     const emit = (ev) => {
       if (ev.type === 'text') {
-        let delta = ev.delta;
-        if (entry.text && !/\s$/.test(entry.text) && !/^\s/.test(delta)) delta = ' ' + delta;
+        const gap = entry.text && !/\s$/.test(entry.text) && !/^\s/.test(ev.delta) ? ' ' : '';
+        const delta = gap + ev.delta;
         entry.text += delta;
         this.emit('transcript.delta', { id: entry.id, delta });
-        this.emit('speech.delta', { id: entry.id, delta });
+        // `spoken`: a text of Vicar's own, said in the language it speaks.
+        this.emit('speech.delta', { id: entry.id, delta: ev.spoken ? () => gap + ev.spoken() : delta });
       } else if (ev.type === 'break') {
         this.emit('speech.flush', { id: entry.id });
       } else if (ev.type === 'tool_start') {
@@ -431,7 +439,7 @@ export class Orchestrator extends EventEmitter {
     this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text, kind: item.kind });
     this.emit('speech.end', { id: entry.id, cancelled: entry.state === 'cancelled' });
     if (error && entry.state === 'error') {
-      this.emit('speech.say', { text: `${tr('Something went wrong.')} ${shortError(error.message)}` });
+      this.emit('speech.say', { text: () => `${tr('Something went wrong.')} ${shortError(error.translate?.() ?? error.message)}` });
     }
     this.memory?.observeTurn?.({
       kind: item.kind,
@@ -521,13 +529,14 @@ export class Orchestrator extends EventEmitter {
 
   // --- confirmations --------------------------------------------------------
 
-  requestConfirm({ title, detail }) {
+  /** `spokenTitle()`: the title built anew, for the language Vicar speaks. */
+  requestConfirm({ title, detail, spokenTitle = () => title }) {
     const id = 'c_' + randomToken(6);
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.resolveConfirm(id, false), CONFIRM_TIMEOUT_MS);
       this.confirms.set(id, { id, title, detail, resolve, timer });
       this.emit('confirm.request', { id, title, detail });
-      this.emit('speech.say', { text: tr('{title}? Say yes or no.', { title }), unasked: this.current?.item?.kind === 'event', urgent: true });
+      this.emit('speech.say', { text: () => tr('{title}? Say yes or no.', { title: spokenTitle() }), unasked: this.current?.item?.kind === 'event', urgent: true });
     });
   }
 
