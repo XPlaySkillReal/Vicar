@@ -110,3 +110,26 @@ test('a finished task keeps its answer and how long it took, and can be taken of
   assert.equal(tasks.dismissFinished(), 1);
   assert.deepEqual(tasks.recent().map((t) => t.text), ['b']);
 });
+
+test('a scheduled task from the page: made, run now, not twice at once, removed; no tool of the orchestrator makes one', async () => {
+  const body = { cwd: '/srv/nightly', prompt: 'Run the tests', time: '03:00', days: [1], kind: 'claude', zone: 'UTC' };
+  assert.equal((await v.api('POST', '/api/schedules', { ...body, days: [] })).status, 400);
+  const { schedule } = (await v.api('POST', '/api/schedules', body)).body;
+  const run = await v.api('POST', `/api/schedules/${schedule.id}/run`);
+  assert.equal(run.status, 200, run.body.error);
+  await until(() => sent().includes('Run the tests'), 10000);
+  world.status(run.body.session.split('/')[1], 'working');
+  await until(async () => (await v.api('POST', `/api/schedules/${schedule.id}/run`)).status === 409);
+  world.status(run.body.session.split('/')[1], 'idle');
+  const next = await until(async () => (await v.api('POST', `/api/schedules/${schedule.id}/run`)).body.session, 10000);
+  assert.notEqual(next, run.body.session);
+  await until(() => world.calls.some(([m, p]) => m === 'pane.close' && p.pane_id === run.body.session.split('/')[1]));
+  const off = (await v.api('PUT', `/api/schedules/${schedule.id}`, { enabled: false })).body.schedule;
+  assert.deepEqual([off.enabled, off.prompt], [false, 'Run the tests']);
+  await v.api('DELETE', `/api/schedules/${schedule.id}`);
+  assert.deepEqual((await boot()).schedules, []);
+  assert.equal((await v.api('PUT', `/api/schedules/${schedule.id}`, {})).status, 404);
+  const { cliHelp } = await import('../src/orchestrator/cli.js');
+  assert.match(cliHelp(), /start/);
+  assert.doesNotMatch(cliHelp(), /schedule/i);
+});

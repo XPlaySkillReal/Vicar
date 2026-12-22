@@ -16,6 +16,7 @@ export const paths = {
   tasks: path.join(DATA_DIR, 'tasks.json'),
   transcript: path.join(DATA_DIR, 'transcript.json'),
   later: path.join(DATA_DIR, 'later.json'),
+  schedules: path.join(DATA_DIR, 'schedules.json'),
   cache: path.join(DATA_DIR, 'cache.json'),
   unread: path.join(DATA_DIR, 'unread.json'),
   devices: path.join(DATA_DIR, 'devices.json'),

@@ -19,6 +19,7 @@ import { Usage } from './herdr/usage.js';
 import { readPane } from './herdr/pane.js';
 import { readChanges, readCommit } from './herdr/changes.js';
 import { mayInterrupt, quietPatch } from '../web/js/quiet.js';
+import { Schedules } from './schedules.js';
 import { newKeyPair } from './herdr/keypair.js';
 import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
@@ -209,6 +210,58 @@ export async function createApp() {
         notice(tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
+  });
+
+  /**
+   * Start an agent with what the user wrote. Gives its session id as soon as
+   * its pane is there; what goes wrong after that is for `onFail`.
+   */
+  async function startSession(args, onFail = (err) => notice(err.message, { speak: false, level: 'warn' })) {
+    let session = null;
+    let started;
+    const pane = new Promise((resolve) => (started = resolve));
+    const done = orchestrator.runner.startForUser(args, {
+      onStarted: (id) => started((session = id)),
+      // At a sign-in or another startup dialog: the prompt goes out after it.
+      onBlocked: (id) => args.prompt && later.add(id, args.prompt, { task: true }),
+    });
+    done.catch((err) => session && onFail(err));
+    await Promise.race([pane, done]);
+    return session;
+  }
+
+  async function closeSession(id) {
+    const { machine, paneId } = findSession(id);
+    if (orchestrator.brain.isOwnPane(machine.id, paneId)) throw httpError(400, tr('This is the orchestrator itself. Use “New conversation” to start it afresh.'));
+    await machine.call('pane.close', { pane_id: paneId });
+    later.drop(id);
+    tasks.closed(id);
+    questions.clear(id);
+    await machine.refresh().catch(() => {});
+  }
+
+  const schedules = new Schedules({
+    file: paths.schedules,
+    start: (s, onFail) => {
+      const args = Object.fromEntries(['machine', 'cwd', 'kind', 'model', 'effort', 'name', 'prompt'].filter((k) => s[k]).map((k) => [k, s[k]]));
+      return startSession({ kind: 'default', ...args }, onFail);
+    },
+    status: (id) => fleet.sessions().find((x) => x.id === id && x.agent)?.status ?? null,
+    close: closeSession,
+    // Its usage limit is nearly used up, as last read: the rest is for you.
+    obstacle: (s) => {
+      const kind = s.kind || settings.get().sessions.agent || 'claude';
+      const account = usage.list().accounts.find((a) => a.machineId === (s.machine || 'local') && a.kind === kind);
+      const full = account?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && !l.scope);
+      return full ? tr('Its usage limit is nearly used up.') : null;
+    },
+  });
+  schedules.on('change', (list) => hub.broadcast({ type: 'schedules', schedules: list }));
+  schedules.on('trouble', ({ schedule, state, text, paused }) => {
+    const title = state === 'failed' ? tr('A scheduled task failed') : tr('A scheduled task was skipped');
+    const body = [text, paused ? tr('It is paused now, after three failures in a row.') : '', schedule.prompt.slice(0, 120)].filter(Boolean).join('\n');
+    notice(`${title}: ${body}`, { speak: false, level: 'warn' });
+    notifier.send({ kind: 'tasks', key: `p:${schedule.id}`, title, body });
   });
 
   /** The last reply of a session, as its transcript or its screen has it. */
@@ -506,6 +559,7 @@ export async function createApp() {
       usage: usage.list(),
       cache: cache.list(),
       later: later.list(),
+      schedules: schedules.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       souffleur: souffleur.publicState(),
@@ -763,6 +817,30 @@ export async function createApp() {
     return { ok: true };
   });
 
+  // Scheduled tasks. Only you make them: the orchestrator has no tool for it.
+  const scheduleCall = (fn) => {
+    try {
+      const schedule = fn();
+      if (!schedule) throw httpError(404, tr('That scheduled task is gone.'));
+      return { schedule };
+    } catch (err) {
+      throw err.status ? err : httpError(400, err.message);
+    }
+  };
+  r.on('POST', '/api/schedules', (ctx) => scheduleCall(() => schedules.add(ctx.body)));
+  r.on('PUT', '/api/schedules/:id', (ctx) => scheduleCall(() => schedules.update(ctx.params.id, ctx.body)));
+  r.on('DELETE', '/api/schedules/:id', (ctx) => ({ ok: schedules.remove(ctx.params.id) }));
+  r.on('POST', '/api/schedules/:id/run', async (ctx) => {
+    if (!schedules.get(ctx.params.id)) throw httpError(404, tr('That scheduled task is gone.'));
+    try {
+      const session = await schedules.run(ctx.params.id);
+      if (!session) throw new Error(schedules.get(ctx.params.id)?.last?.text ?? tr('It is already starting.'));
+      return { session };
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
+  });
+
   // Start an agent yourself. Answers as soon as its pane is there; it gets
   // the prompt once it is ready.
   r.on('POST', '/api/sessions', async (ctx) => {
@@ -774,22 +852,11 @@ export async function createApp() {
     }
     args.kind ??= 'default';
     if (!/^[/~]/.test(args.cwd ?? '')) throw httpError(400, tr('Give the folder as a full path, or starting with ~.'));
-    let session = null;
-    let started;
-    const pane = new Promise((resolve) => (started = resolve));
-    const done = orchestrator.runner.startForUser(args, {
-      onStarted: (id) => started((session = id)),
-      // At a sign-in or another startup dialog: the prompt goes out after it.
-      onBlocked: (id) => args.prompt && later.add(id, args.prompt, { task: true }),
-    });
-    // Once the page has its answer, what goes wrong is a notice.
-    done.catch((err) => session && notice(err.message, { speak: false, level: 'warn' }));
     try {
-      await Promise.race([pane, done]);
+      return { session: await startSession(args) };
     } catch (err) {
       throw httpError(400, err.message);
     }
-    return { session };
   });
 
   // Direct session control from the UI (no orchestrator involved)
@@ -894,13 +961,7 @@ export async function createApp() {
   });
   // You close a session yourself (the web UI asked first).
   r.on('DELETE', '/api/sessions/:id', async (ctx) => {
-    const { machine, paneId } = findSession(ctx.params.id);
-    if (orchestrator.brain.isOwnPane(machine.id, paneId)) throw httpError(400, tr('This is the orchestrator itself. Use “New conversation” to start it afresh.'));
-    await machine.call('pane.close', { pane_id: paneId });
-    later.drop(ctx.params.id);
-    tasks.closed(ctx.params.id);
-    questions.clear(ctx.params.id);
-    await machine.refresh().catch(() => {});
+    await closeSession(ctx.params.id);
     return { ok: true };
   });
   r.on('POST', '/api/sessions/:id/focus', async (ctx) => {
@@ -1108,6 +1169,7 @@ export async function createApp() {
     });
     await orchestrator.start();
     fleet.start();
+    schedules.begin();
     await new Promise((resolve) => server.listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
@@ -1117,6 +1179,7 @@ export async function createApp() {
 
   async function shutdown() {
     later.close();
+    schedules.stop();
     notifier.closeAll();
     hub.closeAll();
     orchestrator.stop();

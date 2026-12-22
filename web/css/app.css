@@ -3916,3 +3916,54 @@ textarea.input.sf-input {
   gap: 12px;
   margin-top: 10px;
 }
+
+/* ---------- scheduled tasks ---------- */
+
+.machine-card.sched {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 10px;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.sched .switch {
+  margin: 0;
+}
+
+.sched-what {
+  max-height: 6em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ns-when {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+
+.ns-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+
+.ns-days legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.ns-days label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

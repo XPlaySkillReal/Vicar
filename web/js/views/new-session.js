@@ -1,12 +1,13 @@
-// Start an agent yourself: machine, folder, agent and, if you like, a first
+// Start an agent yourself, now or at a set time: machine, folder, agent and a
 // task. The same start the orchestrator uses, without a turn of it.
 
 import { h, clear } from '../dom.js';
-import { get, post } from '../api.js';
+import { get, post, put } from '../api.js';
+import { ownZone } from '../clock.js';
 import { dialog } from '../dialog.js';
 import { state, allSessions } from '../store.js';
 import { toastError } from '../toast.js';
-import { tr } from '../i18n.js';
+import { locale, tr } from '../i18n.js';
 
 /** Folders to offer for a machine: open sessions first, then projects Vicar has seen, newest first. */
 export function knownFolders(machineId, sessions, projects) {
@@ -15,22 +16,25 @@ export function knownFolders(machineId, sessions, projects) {
   return [...new Set([...open, ...seen])].filter(Boolean).slice(0, 50);
 }
 
-export function askNewSession({ navigate, machine: wanted, cwd = '' } = {}) {
+/** The fields to start a session with, filled from `v`; `read()` gives what they say. */
+function sessionFields(v = {}) {
   const machines = state.fleet.tree.filter((m) => m.status === 'online');
-  if (!machines.length) return toastError(new Error(tr('No machine is connected.')));
   const cfg = state.settings.sessions ?? {};
   let projects = [];
   let kinds = [];
+  let first = true; // the values given still have to be put in
   const field = (label, el, hint) => h('div.field', h('label', { for: el.id }, label), el, hint ? h('span.hint', hint) : null);
-  const machine = h('select.input#ns-machine', { onchange: () => load() }, machines.map((m) => h('option', { value: m.id, selected: m.id === wanted }, m.label)));
+  const machine = h('select.input#ns-machine', { onchange: () => load() }, machines.map((m) => h('option', { value: m.id, selected: m.id === v.machine }, m.label)));
   const folders = h('datalist#ns-folders');
-  const folder = h('input.input#ns-folder', { list: 'ns-folders', value: cwd, placeholder: '~/projects/shop', required: true, autocomplete: 'off', spellcheck: false });
+  const folder = h('input.input#ns-folder', { list: 'ns-folders', value: v.cwd ?? '', placeholder: '~/projects/shop', required: true, autocomplete: 'off', spellcheck: false });
   const kind = h('select.input#ns-kind', { onchange: () => models() });
   const model = h('input.input#ns-model', { list: 'ns-models', autocomplete: 'off' });
   const modelList = h('datalist#ns-models');
   const effort = h('select.input#ns-effort');
-  const name = h('input.input#ns-name', { maxLength: 32, autocomplete: 'off', placeholder: tr('e.g. fix-login') });
-  const prompt = h('textarea.input#ns-prompt', { rows: 4, placeholder: tr('What should it do? You can also tell it later.') });
+  const name = h('input.input#ns-name', { maxLength: 32, autocomplete: 'off', placeholder: tr('e.g. fix-login'), value: v.name ?? '' });
+  const prompt = h('textarea.input#ns-prompt', { rows: 4, placeholder: v.time ? '' : tr('What should it do? You can also tell it later.') });
+
+  prompt.value = v.prompt ?? '';
 
   const fill = () => clear(folders, knownFolders(machine.value, allSessions(), projects).map((f) => h('option', { value: f })));
   const models = () => {
@@ -56,8 +60,14 @@ export function askNewSession({ navigate, machine: wanted, cwd = '' } = {}) {
     // A machine that cannot be asked (system ssh) shows them all.
     const known = kinds.filter((k) => k.installed || k.used);
     kind.append(...(known.length ? known : kinds).map((k) => h('option', { value: k.kind }, k.label)));
-    if (kinds.some((k) => k.kind === before)) kind.value = before;
+    const wanted = first ? v.kind : before;
+    if (kinds.some((k) => k.kind === wanted)) kind.value = wanted;
     models();
+    if (first) {
+      model.value = v.model ?? '';
+      effort.value = [...effort.options].some((o) => o.value === v.effort) ? v.effort : '';
+    }
+    first = false;
   };
   get('/api/memory')
     .then((m) => {
@@ -67,9 +77,8 @@ export function askNewSession({ navigate, machine: wanted, cwd = '' } = {}) {
     .catch(() => {});
   load();
 
-  dialog(
-    tr('New session'),
-    [
+  return {
+    body: [
       field(tr('Folder'), folder),
       h('div.ns-grid', field(tr('Machine'), machine), field(tr('Agent'), kind), field(tr('Model'), model), field(tr('Effort level'), effort)),
       field(tr('Task'), prompt),
@@ -77,11 +86,49 @@ export function askNewSession({ navigate, machine: wanted, cwd = '' } = {}) {
       folders,
       modelList,
     ],
+    read: () => ({ machine: machine.value, cwd: folder.value.trim(), kind: kind.value, model: model.value.trim(), effort: effort.value, name: name.value.trim(), prompt: prompt.value }),
+  };
+}
+
+const connected = () => state.fleet.tree.some((m) => m.status === 'online') || toastError(new Error(tr('No machine is connected.')));
+
+export function askNewSession({ navigate, machine, cwd } = {}) {
+  if (connected() !== true) return;
+  const form = sessionFields({ machine, cwd });
+  dialog(tr('New session'), form.body, {
+    submit: tr('Start'),
+    onSubmit: async () => {
+      const { session } = await post('/api/sessions', form.read());
+      navigate(`#/s/${encodeURIComponent(session)}`);
+    },
+  });
+}
+
+/** Monday first; the numbers are those of Date.getDay(). */
+const WEEK = [1, 2, 3, 4, 5, 6, 0];
+export const dayName = (d, weekday = 'short') => new Date(Date.UTC(2026, 1, 1 + d)).toLocaleDateString(locale(), { weekday, timeZone: 'UTC' });
+
+/** A new scheduled task, or one to change. */
+export function askSchedule(old = null) {
+  if (connected() !== true) return;
+  const v = old ?? { time: '08:00', days: [1, 2, 3, 4, 5], closeLast: true };
+  const form = sessionFields(v);
+  const time = h('input.input#ns-time', { type: 'time', required: true, value: v.time });
+  const days = WEEK.map((d) => [d, h('input', { type: 'checkbox', checked: v.days.includes(d) })]);
+  const closeLast = h('input', { type: 'checkbox', checked: v.closeLast });
+  dialog(
+    old ? tr('Change scheduled task') : tr('New scheduled task'),
+    [
+      h('div.ns-when', h('div.field', h('label', { for: 'ns-time' }, tr('Time')), time), h('fieldset.ns-days', h('legend', tr('Days')), days.map(([d, box]) => h('label', box, dayName(d))))),
+      form.body,
+      h('label.switch', closeLast, tr('Close the session of the last run when a new one starts')),
+      h('p.hint', tr('Every run starts an agent and uses up your plan.')),
+    ],
     {
-      submit: tr('Start'),
+      submit: tr('Save'),
       onSubmit: async () => {
-        const { session } = await post('/api/sessions', { machine: machine.value, cwd: folder.value.trim(), kind: kind.value, model: model.value.trim(), effort: effort.value, name: name.value.trim(), prompt: prompt.value });
-        navigate(`#/s/${encodeURIComponent(session)}`);
+        const body = { ...form.read(), time: time.value, days: days.filter(([, box]) => box.checked).map(([d]) => d), closeLast: closeLast.checked, zone: ownZone() };
+        await (old ? put(`/api/schedules/${old.id}`, body) : post('/api/schedules', body));
       },
     },
   );

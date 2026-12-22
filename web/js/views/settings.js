@@ -1,15 +1,18 @@
-import { h, clear, icon, timeAgo } from '../dom.js';
+import { h, clear, icon, timeAgo, clockTime } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { state, set, on, inApp } from '../store.js';
 import { browserNotify, setBrowserNotify } from '../browser-notify.js';
 import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
+import { dialog } from '../dialog.js';
+import { askSchedule, dayName } from './new-session.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
 
 const SECTIONS = [
   ['machines', 'Machines'],
   ['orchestrator', 'Orchestrator'],
   ['sessions', 'New sessions'],
+  ['schedules', 'Scheduled tasks'],
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
   ['phone', 'Phone app'],
@@ -32,6 +35,7 @@ const USES = {
   machines: ['fleet', 'machines'],
   orchestrator: ['settings', 'orchestrator'],
   sessions: ['settings'],
+  schedules: ['schedules'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices'],
@@ -69,7 +73,7 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'schedules', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showInstallProgress(p)),
       on('ttsInstall', (p) => this.showTtsInstallProgress(p)),
@@ -1021,6 +1025,36 @@ class SettingsModal {
     if (this.section !== 'voice') return;
     if (p && this.installEl?.isConnected) this.installEl.update(p);
     else this.renderSoon();
+  }
+
+  // ------------------------------------------------------------ scheduled tasks
+  render_schedules() {
+    const list = state.schedules ?? [];
+    const act = (fn) => async (ev) => {
+      ev.currentTarget.disabled = true;
+      await fn().catch(toastError);
+      this.render();
+    };
+    const STATES = { started: 'Started', skipped: 'Skipped', failed: 'Failed' };
+    return [
+      h('div.section', h('p', tr('Vicar gives an agent a task at a set time, for example every morning: run the tests and report. You hear the result like that of any other task.')), h('p', tr('At most one run a day for each. A run is skipped while the last one still works or waits for you, when its usage limit is nearly used up, or when Vicar was off at the time. Three failures in a row pause it.'))),
+      list.map((s) =>
+        h(
+          'div.machine-card.sched',
+          h('div.row', h('strong.grow', `${s.time} · ${s.days.length === 7 ? tr('every day') : [...s.days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => dayName(d)).join(', ')}`), h('label.switch', h('input', { type: 'checkbox', checked: s.enabled, onchange: act(() => put(`/api/schedules/${s.id}`, { enabled: !s.enabled })) }), tr('On'))),
+          h('div.sched-what', s.prompt),
+          h('div.faint', [s.cwd, state.fleet.tree.find((m) => m.id === s.machine)?.label].filter(Boolean).join(' · ')),
+          s.last ? h(s.last.state === 'started' ? 'div.faint' : 'div.err', [tr('Last: {state}, {when}', { state: tr(STATES[s.last.state]), when: clockTime(s.last.at) }), s.last.text].filter(Boolean).join(' · ')) : null,
+          h(
+            'div.row',
+            h('button.btn.small', { type: 'button', disabled: s.running, onclick: act(() => post(`/api/schedules/${s.id}/run`)) }, tr('Run now')),
+            h('button.btn.small', { type: 'button', onclick: () => askSchedule(s) }, tr('Edit')),
+            h('button.btn.small', { type: 'button', onclick: () => dialog(tr('Delete this scheduled task?'), h('p', s.prompt.slice(0, 200)), { submit: tr('Delete'), danger: true, onSubmit: () => del(`/api/schedules/${s.id}`) }) }, tr('Delete')),
+          ),
+        ),
+      ),
+      h('button.btn.primary', { type: 'button', onclick: () => askSchedule() }, icon('plus'), tr('New scheduled task')),
+    ];
   }
 
   // ------------------------------------------------------------ notifications

@@ -2,24 +2,11 @@
 // phone or in the browser. Used by the server and the page. What you ask for
 // yourself is answered as always.
 
-const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-
-/** Minutes since midnight where the user is (`zone`, as their browser said). */
-function minutesNow(zone, now) {
-  let parts;
-  try {
-    parts = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone || undefined }).format(now);
-  } catch {
-    parts = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
-  }
-  const [h, m] = parts.split(':').map(Number);
-  return h * 60 + m;
-}
+import { TIME, minutesOf, zonedNow } from './clock.js';
 
 export function isQuiet(quiet, now = new Date()) {
   if (!quiet?.enabled || !TIME.test(quiet.from) || !TIME.test(quiet.to)) return false;
-  const min = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
-  const [at, from, to] = [minutesNow(quiet.zone, now), min(quiet.from), min(quiet.to)];
+  const [at, from, to] = [zonedNow(quiet.zone, now).minutes, minutesOf(quiet.from), minutesOf(quiet.to)];
   return from <= to ? at >= from && at < to : at >= from || at < to; // over midnight
 }
 

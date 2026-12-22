@@ -119,7 +119,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -234,6 +234,9 @@ function handleMessage(msg) {
       break;
     case 'questions':
       set('questions', msg.questions);
+      break;
+    case 'schedules':
+      set('schedules', msg.schedules);
       break;
     case 'later':
       set('later', msg.later);
@@ -571,6 +574,7 @@ function quickSwitch() {
     actions: [
       { title: tr('Next session that needs you'), icon: 'focus', keys: 'Alt+J', run: goNext },
       { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
+      { title: tr('Scheduled tasks'), icon: 'clock', run: () => openSettings('schedules') },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },
       { title: tr('Limits'), icon: 'gauge', run: () => openUsage() },
       { title: 'Souffleur', icon: 'quill', run: () => navigate('#/souffleur') },
