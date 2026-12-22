@@ -250,9 +250,10 @@ export class Orchestrator extends EventEmitter {
    * A fleet event the orchestrator should look at and report on. Events that
    * come in while it is busy are reported together; `valid` says whether one
    * still matters when its turn comes (a question answered meanwhile does not).
+   * `urgent`: someone waits for an answer, which counts in quiet hours.
    */
-  notify(text, { valid = null, label = null } = {}) {
-    const part = { text, valid, label };
+  notify(text, { valid = null, label = null, urgent = false } = {}) {
+    const part = { text, valid, label, urgent };
     const last = this.queue.at(-1);
     if (last?.kind === 'event') last.parts.push(part);
     else this.queue.push({ kind: 'event', parts: [part] });
@@ -331,6 +332,7 @@ export class Orchestrator extends EventEmitter {
       item.text = parts.map((p) => p.text).join('\n');
       // What you see of it in the conversation: one line per event.
       item.label = parts.map((p) => p.label ?? p.text.replace(/^\[Vicar event\]\s*/gm, '')).join('\n');
+      item.urgent = parts.some((p) => p.urgent);
       if (item.text) break;
       item = this.queue.shift();
     }
@@ -374,7 +376,7 @@ export class Orchestrator extends EventEmitter {
     const entry = this.addEntry({ role: 'assistant', text: '', tools: [], state: 'streaming' });
     const abort = new AbortController();
     this.current = { entry, abort, item };
-    this.emit('speech.start', { id: entry.id });
+    this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event', urgent: Boolean(item.urgent) });
     const started = Date.now();
 
     const emit = (ev) => {
@@ -525,7 +527,7 @@ export class Orchestrator extends EventEmitter {
       const timer = setTimeout(() => this.resolveConfirm(id, false), CONFIRM_TIMEOUT_MS);
       this.confirms.set(id, { id, title, detail, resolve, timer });
       this.emit('confirm.request', { id, title, detail });
-      this.emit('speech.say', { text: tr('{title}? Say yes or no.', { title }) });
+      this.emit('speech.say', { text: tr('{title}? Say yes or no.', { title }), unasked: this.current?.item?.kind === 'event', urgent: true });
     });
   }
 

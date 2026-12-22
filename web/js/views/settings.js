@@ -1,6 +1,7 @@
 import { h, clear, icon, timeAgo } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { state, set, on, inApp } from '../store.js';
+import { browserNotify, setBrowserNotify } from '../browser-notify.js';
 import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
@@ -1026,6 +1027,10 @@ class SettingsModal {
   render_notifications() {
     const n = state.settings.notifications;
     const save = (patch) => saveSettings({ notifications: patch });
+    const quiet = n.quiet ?? {};
+    const saveQuiet = (patch) => save({ quiet: { ...patch, zone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? '' } }).catch(toastError);
+    const time = (key, label) => h('div.field', h('label', { for: `quiet-${key}` }, label), h('input.input', { id: `quiet-${key}`, type: 'time', value: quiet[key], onchange: (ev) => ev.target.value && saveQuiet({ [key]: ev.target.value }) }));
+    const browser = browserNotify();
     return [
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceBlocked, onchange: (ev) => save({ announceBlocked: ev.target.checked }) }), tr('Tell me when an agent needs my input')),
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceDone, onchange: (ev) => save({ announceDone: ev.target.checked }) }), tr('Tell me when an agent finishes')),
@@ -1040,6 +1045,22 @@ class SettingsModal {
             h('button.choice' + (n.report === id ? '.on' : ''), { type: 'button', onclick: () => save({ report: id }) }, h('input', { type: 'radio', checked: n.report === id, tabindex: -1, 'aria-hidden': 'true' }), h('div', h('div.t', tr(t)), h('div.d', tr(d)))),
           ),
         ),
+      ),
+      inApp
+        ? null
+        : h(
+            'div.section',
+            h('h2', tr('In this browser')),
+            h('label.switch', h('input', { type: 'checkbox', checked: browser === 'on', disabled: browser === 'denied' || browser === 'unsupported', onchange: (ev) => setBrowserNotify(ev.target.checked).then(() => this.render(), toastError) }), tr('Show notifications while Vicar is open in the background')),
+            browser === 'denied' ? h('p', tr('The browser blocks them for this page. Allow them in its site settings.')) : browser === 'unsupported' ? h('p', tr('This browser cannot show them here (they need https or localhost).')) : null,
+          ),
+      h(
+        'div.section',
+        h('h2', tr('Quiet hours')),
+        h('p', tr('Vicar does not speak up by itself then: no voice, no notifications on phones and in the browser. What you ask it is answered as always. Afterwards your phone gets the questions still open and one line about the rest.')),
+        h('label.switch', h('input', { type: 'checkbox', checked: Boolean(quiet.enabled), onchange: (ev) => saveQuiet({ enabled: ev.target.checked }).then(() => this.render()) }), tr('Keep quiet hours')),
+        quiet.enabled ? h('div.quiet-times', time('from', tr('From')), time('to', tr('Until'))) : null,
+        quiet.enabled ? h('label.switch', h('input', { type: 'checkbox', checked: quiet.urgent !== false, onchange: (ev) => saveQuiet({ urgent: ev.target.checked }) }), tr('Questions that wait for my answer still come through')) : null,
       ),
     ];
   }

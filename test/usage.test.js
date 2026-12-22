@@ -187,7 +187,7 @@ test('settings: summaries became reports, and the orchestrator reports every age
   const dir = await tempDir();
   const file = path.join(dir, 'settings.json');
   fs.writeFileSync(file, JSON.stringify({ notifications: { announceDone: true, summarize: 'tasks' } }));
-  assert.deepEqual(new Settings(file).get().notifications, { announceDone: true, announceBlocked: true, report: 'all' });
+  assert.deepEqual(new Settings(file).get().notifications, { announceDone: true, announceBlocked: true, report: 'all', quiet: { enabled: false, from: '22:00', to: '07:00', urgent: true, zone: '' } });
   fs.writeFileSync(file, JSON.stringify({ notifications: { summarize: 'off' } }));
   assert.equal(new Settings(file).get().notifications.report, 'off');
   fs.writeFileSync(file, JSON.stringify({}));

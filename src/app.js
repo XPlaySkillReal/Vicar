@@ -18,6 +18,7 @@ import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './atta
 import { Usage } from './herdr/usage.js';
 import { readPane } from './herdr/pane.js';
 import { readChanges, readCommit } from './herdr/changes.js';
+import { mayInterrupt, quietPatch } from '../web/js/quiet.js';
 import { newKeyPair } from './herdr/keypair.js';
 import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
@@ -120,7 +121,7 @@ export async function createApp() {
   vault.on('rekeyed', () => devices.forgetSeals());
   vault.on('locked', () => devices.sealed.clear());
   for (const ev of ['unlocked', 'locked']) vault.on(ev, () => hub.broadcast({ type: 'vault', unlocked: vault.unlocked }));
-  const notifier = new Notifier({ devices });
+  const notifier = new Notifier({ devices, may: (urgent) => mayInterrupt(settings.get().notifications.quiet, urgent) });
   let tlsCert = null; // set by listen(); the phone app pins it
 
   // --- live updates to browsers ---------------------------------------------
@@ -157,9 +158,9 @@ export async function createApp() {
   tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   tts.on('progress', (install) => hub.broadcast({ type: 'voice.tts-install', install }));
 
-  function notice(text, { speak = true, level = 'info' } = {}) {
+  function notice(text, { speak = true, level = 'info', urgent = false } = {}) {
     hub.broadcast({ type: 'notice', text, level });
-    if (speak) voice.speak(text);
+    if (speak && voice.maySpeakUp(urgent)) voice.speak(text);
   }
 
   // Agent status transitions -> task ledger, questions, notices, orchestrator summaries.
@@ -314,9 +315,10 @@ export async function createApp() {
       orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask}`, {
         valid,
         label: tr('{label} on {machine} asks: {title}', { ...at, title: question.title }),
+        urgent: true,
       });
     } else {
-      notice(spokenQuestion(label, question), { level: 'warn' });
+      notice(spokenQuestion(label, question), { level: 'warn', urgent: true });
     }
   }
 
@@ -636,6 +638,7 @@ export async function createApp() {
       const lang = spoken || clean.language || settings.get().language;
       if (LANGUAGES[lang]) clean.orchestrator = deepMerge({ language: LANGUAGES[lang].agent }, clean.orchestrator ?? {});
     }
+    if (clean.notifications?.quiet !== undefined && !quietPatch(clean.notifications.quiet)) throw httpError(400, tr('Give quiet hours as times like 22:00.'));
     const model = clean.voice?.stt?.model;
     if (model !== undefined && !KROKO_VARIANTS.includes(model)) throw httpError(400, 'Unknown speech model.');
     if (clean.souffleur) {

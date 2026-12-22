@@ -15,13 +15,18 @@
 //   replies    the orchestrator answered
 
 import { DEFAULT_NOTIFY, publicDevice } from './devices.js';
+import { tr } from '../web/js/i18n.js';
 
 const KEEP_MS = 60 * 60 * 1000; // missed events are replayed for an hour
 const KEEP_MAX = 200;
 
 export class Notifier {
-  constructor({ devices }) {
+  /** `may(urgent)`: whether a phone may ring now (quiet hours). */
+  constructor({ devices, may = () => true }) {
     this.devices = devices;
+    this.may = may;
+    this.waiting = new Map(); // key -> attention event kept for the end of the quiet hours
+    this.missed = { tasks: 0, agents: 0 };
     this.streams = new Set();
     this.buffer = [];
     this.lastId = 0;
@@ -36,8 +41,37 @@ export class Notifier {
     return this.lastId;
   }
 
-  /** Something to tell the phones. `key` names the thing, so later updates replace it. */
-  send({ kind, key, title, body = '', session = null, actions = [] }) {
+  /** Something to tell the phones. `key` names the thing, so later updates replace it. `asked`: you asked for it just now, so it comes in quiet hours too. */
+  send({ asked = false, ...what }) {
+    this.release();
+    if (!asked && !this.may(what.kind === 'attention')) return this.hold(what);
+    return this.deliver(what);
+  }
+
+  /** Quiet hours: questions wait for their end, the rest is only counted. */
+  hold(what) {
+    if (what.kind === 'attention') this.waiting.set(what.key, what);
+    else if (what.kind in this.missed) this.missed[what.kind] += 1;
+    this.timer ??= setInterval(() => this.release(), 30_000);
+    this.timer.unref?.();
+    return null;
+  }
+
+  /** The quiet hours are over: what still waits for you, and one line about the rest. */
+  release() {
+    if (!this.timer || !this.may(false)) return;
+    clearInterval(this.timer);
+    this.timer = null;
+    const held = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const what of held) this.deliver(what);
+    for (const [kind, n] of Object.entries(this.missed)) {
+      this.missed[kind] = 0;
+      if (n) this.deliver({ kind, key: `quiet:${kind}`, title: tr('While it was quiet'), body: kind === 'tasks' ? tr('Finished tasks: {n}', { n }) : tr('Agents that finished: {n}', { n }) });
+    }
+  }
+
+  deliver({ kind, key, title, body = '', session = null, actions = [] }) {
     const ev = { type: 'notify', id: this.nextId(), ts: Date.now(), kind, key, title, body: String(body).slice(0, 600), session, actions };
     if (kind === 'attention') this.open.set(key, ev);
     this.remember(ev);
@@ -47,6 +81,7 @@ export class Notifier {
 
   /** The thing under `key` is settled (answered, gone): phones remove its notification. */
   clear(key) {
+    this.waiting.delete(key);
     const wasOpen = this.open.delete(key);
     if (!wasOpen) return;
     const ev = { type: 'clear', id: this.nextId(), ts: Date.now(), key };
@@ -55,7 +90,7 @@ export class Notifier {
   }
 
   isOpen(key) {
-    return this.open.has(key);
+    return this.open.has(key) || this.waiting.has(key);
   }
 
   remember(ev) {
@@ -138,6 +173,7 @@ export class Notifier {
   }
 
   closeAll() {
+    clearInterval(this.timer);
     for (const s of this.streams) s.end();
   }
 }

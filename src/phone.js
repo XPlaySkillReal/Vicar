@@ -205,7 +205,7 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
   // The orchestrator answered (a request, or an event it was told about).
   orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
     if (state !== 'done' || kind === 'maintenance' || !text?.trim()) return;
-    notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(text) });
+    notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(text), asked: kind !== 'event' });
   });
 
   return {

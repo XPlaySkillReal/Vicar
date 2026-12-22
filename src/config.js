@@ -94,6 +94,9 @@ export const DEFAULT_SETTINGS = {
     // talk only to it (all = every agent; tasks = only tasks it handed out),
     // or off = a short notice, no model involved.
     report: 'all',
+    // Quiet hours (web/js/quiet.js), in the time zone of the browser that set them.
+    // urgent: questions that wait for you still come through.
+    quiet: { enabled: false, from: '22:00', to: '07:00', urgent: true, zone: '' },
   },
   memory: {
     enabled: true,

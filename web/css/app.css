@@ -3910,3 +3910,9 @@ textarea.input.sf-input {
   font-size: 12px;
   color: var(--text-faint);
 }
+
+.quiet-times {
+  display: flex;
+  gap: 12px;
+  margin-top: 10px;
+}

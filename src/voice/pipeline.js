@@ -3,6 +3,7 @@
 
 import { SentenceStream, speakable } from './speech.js';
 import { logger } from '../log.js';
+import { mayInterrupt } from '../../web/js/quiet.js';
 import { LANGUAGES } from '../../web/js/i18n.js';
 
 const log = logger('voice');
@@ -19,7 +20,9 @@ export class VoicePipeline {
     this.queue = Promise.resolve();
     this.listening = new Map(); // client -> { stream, finals, partial }
 
-    orchestrator.on('speech.start', ({ id }) => this.sentences.set(id, new SentenceStream()));
+    orchestrator.on('speech.start', ({ id, unasked, urgent }) => {
+      if (!unasked || this.maySpeakUp(urgent)) this.sentences.set(id, new SentenceStream());
+    });
     orchestrator.on('speech.delta', ({ id, delta }) => {
       const s = this.sentences.get(id);
       if (s) for (const sentence of s.push(delta)) this.speak(sentence);
@@ -33,7 +36,14 @@ export class VoicePipeline {
       this.sentences.delete(id);
       if (s && !cancelled) for (const sentence of s.flush()) this.speak(sentence);
     });
-    orchestrator.on('speech.say', ({ text }) => this.speak(text));
+    orchestrator.on('speech.say', ({ text, unasked, urgent }) => {
+      if (!unasked || this.maySpeakUp(urgent)) this.speak(text);
+    });
+  }
+
+  /** Not in quiet hours, unless someone waits for an answer. */
+  maySpeakUp(urgent = false) {
+    return mayInterrupt(this.settings.get().notifications?.quiet, urgent);
   }
 
   get engine() {

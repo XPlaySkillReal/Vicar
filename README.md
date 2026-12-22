@@ -81,6 +81,8 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Delegated tasks** show what became of them: the agent's last answer, how long it took, and a filter for what is still open.
 
+**Quiet hours** (*Settings → Notifications*) keep Vicar's voice, phones and browser notifications silent at night; questions that wait for you can still come through.
+
 **Ctrl+K** finds a session or an action by a few letters; **Alt+J** jumps to the next session that waits for you or has an answer you have not read.
 
 **Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. A session with an answer you have not read is marked *New* until you open it, on all your devices.

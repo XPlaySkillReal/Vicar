@@ -6,6 +6,7 @@ import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
 import { matches, nextNeeding, sessionFields } from './find.js';
+import { notifyBrowser } from './browser-notify.js';
 import { openSwitcher } from './switcher.js';
 import { askNewSession } from './views/new-session.js';
 import { askCloseSession } from './views/close-session.js';
@@ -218,6 +219,7 @@ function handleMessage(msg) {
     }
     case 'confirm.request':
       state.orchestrator.confirms = [...state.orchestrator.confirms.filter((c) => c.id !== msg.data.id), msg.data];
+      notifyBrowser({ key: `c:${msg.data.id}`, title: tr('Vicar asks: {title}?', { title: msg.data.title }), body: msg.data.detail ?? '', urgent: true, open: () => navigate('#/') });
       emit('orchestrator');
       break;
     case 'confirm.done':
@@ -265,6 +267,7 @@ function handleMessage(msg) {
       toast(msg.text, { level: msg.level });
       break;
     case 'agent-status':
+      tellBrowser(msg);
       if (msg.to === 'blocked' && !(state.view.kind === 'session' && state.view.id === msg.session.id)) {
         toast(tr('{who} on {machine} needs your input.', { who: sessionTitle(msg.session), machine: msg.session.machine }), {
           level: 'warn',
@@ -382,6 +385,8 @@ function buildShell() {
     conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
     conn.title = s === 'open' ? tr('Connected') : tr('Reconnecting…');
   });
+  on(['fleet', 'orchestrator'], renderTitle);
+  renderTitle();
   renderSessions();
   renderOrchItem();
   renderSoufItem();
@@ -426,6 +431,21 @@ async function unlockVault(ev) {
     toast(err.message, { level: 'warn' });
     input.select();
   }
+}
+
+/** An agent waits for you or finished, while you look at something else. */
+function tellBrowser({ session, from, to, task }) {
+  const n = state.settings.notifications ?? {};
+  const open = () => navigate(`#/s/${encodeURIComponent(session.id)}`);
+  const at = { who: sessionTitle(session), machine: session.machine };
+  if (to === 'blocked' && n.announceBlocked) notifyBrowser({ key: session.id, title: tr('{who} on {machine} needs your input.', at), urgent: true, open });
+  else if (from === 'working' && (to === 'done' || task?.state === 'done') && n.announceDone && !findSession(session.id)?.orchestrator) notifyBrowser({ key: session.id, title: tr('{who} on {machine} is done.', at), body: task?.text ?? '', open });
+}
+
+/** How many wait for your answer, in the tab's title. */
+function renderTitle() {
+  const n = allSessions().filter((s) => s.status === 'blocked').length + (state.orchestrator?.confirms?.length ?? 0);
+  document.title = n ? `(${n}) Vicar` : 'Vicar';
 }
 
 function renderOrchItem() {
