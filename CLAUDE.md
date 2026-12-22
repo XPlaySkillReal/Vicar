@@ -1,0 +1,44 @@
+# Vicar
+
+Node.js server (`bin/`, `src/`) and web UI (`web/`), plain ES modules without a
+build step, plus a Flutter phone app (`app/`). How it fits together:
+[docs/architecture.md](docs/architecture.md).
+
+## Start
+
+`npm install` once, then `npm start` (https://localhost:3077, self-signed
+certificate) or `npm run dev` (restarts on changes in `src/` and `bin/`).
+
+A plain start connects to the herdr on this machine and uses `./data`. For a
+test instance, keep it away from both:
+
+```sh
+T=$(mktemp -d)
+VICAR_PORT=3177 VICAR_HOST=127.0.0.1 VICAR_DATA_DIR=$T/data \
+VICAR_BRAIN_DIR=$T/brain VICAR_HERDR_SOCKET=$T/none.sock npm start
+curl -sk https://127.0.0.1:3177/api/status   # in a second shell: JSON with "setup":false
+```
+
+It then logs "herdr socket not found", which is expected. To see real sessions,
+leave out `VICAR_HERDR_SOCKET`; that instance can then type into those agents.
+All variables: `node bin/vicar.js help` and the README.
+
+## Test
+
+```sh
+npm run check                     # syntax of every server and web file
+npm test                          # all tests, about 30 s
+node --test test/cache.test.js    # one file
+```
+
+The tests use temporary folders and a fake herdr. A new test that imports Vicar
+modules sets `VICAR_DATA_DIR` to a temp dir before the import (`test/helpers.js`).
+
+Phone app, needs Flutter (`app/README.md`): `flutter test` and `flutter analyze`
+in `app/`; `scripts/build-android.sh` builds the APK into `dist/`.
+
+## Conventions
+
+- New UI text goes through `tr()`, with its German entry in `web/js/de.js`.
+- This repository is public: no real addresses, host names, local paths or
+  credentials in code, docs, tests or screenshots.
