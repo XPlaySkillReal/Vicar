@@ -90,6 +90,50 @@ test('reading an answer from the screen when the agent did not use vicar say', (
   assert.equal(parseJsonLoose('no json'), null);
 });
 
+test("an orchestrator at its usage limit: neither its status line nor Vicar's own message is its answer", () => {
+  const sent = '[Vicar event] Claude Code shop on dev (session local/w1:p1) shows: "Usage limit reached · limit resets 2:50pm". Tell the user in one sentence what this means for its work.';
+  const screen = (...lines) => ['● Hello.', '', ...lines, '─'.repeat(60), '❯', '─'.repeat(60), '  ? for shortcuts'].join('\n');
+  const before = screen();
+  const limit = '∷ Usage limit reached again · set to continue automatically at 2:50pm';
+  const echo = ['❯ [Vicar event] Claude Code shop on dev (session local/w1:p1) shows: "Usage', '  limit reached · limit resets 2:50pm". Tell the user in one sentence what', '  this means for its work.', ''];
+  assert.equal(extractReply(before, screen(...echo), sent), '');
+  assert.equal(extractReply(before, screen(...echo, limit), sent), '');
+  assert.equal(extractReply(before, screen('  2:50pm". Tell', '', limit), sent), '');
+  assert.equal(extractReply(before, screen(...echo, '● The shop agent waits until ten to three.', '', limit), sent), 'The shop agent waits until ten to three.');
+});
+
+test('at its usage limit the orchestrator says so once, then events are only shown until it answers again', async () => {
+  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { setHidden() {}, get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
+  const turns = [];
+  let limited = true;
+  o.buildContent = (item) => item.text;
+  o.placeFiles = async () => '';
+  Object.assign(o.brain, {
+    turnCount: () => 1,
+    turn: async ({ content }) => {
+      turns.push(content);
+      if (limited) throw Object.assign(new Error('at its limit'), { code: 'limited' });
+    },
+  });
+  const idle = async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 200 && (o.busy || o.queue.length); i++) await new Promise((r) => setTimeout(r, 5));
+  };
+  o.notify('[Vicar event] one', { label: 'one' });
+  await idle();
+  assert.equal(o.canReport(), false);
+  o.notify('[Vicar event] two', { label: 'two' });
+  assert.equal(await o.reflect({}), null);
+  await idle();
+  assert.deepEqual(turns, ['[Vicar event] one']);
+  assert.deepEqual(o.transcript.filter((e) => e.role === 'event').map((e) => e.text), ['one', 'two']);
+  assert.equal(o.transcript.filter((e) => e.state === 'error').length, 1);
+  // What you write is always tried.
+  limited = false;
+  await o.runTurn({ kind: 'user', text: 'hello', source: 'text' });
+  assert.equal(o.canReport(), true);
+});
+
 /** A herdr with one worker agent; started agents act through their `vicar` command. */
 function herdrWorld() {
   const world = {

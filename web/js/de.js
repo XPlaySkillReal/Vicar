@@ -908,6 +908,7 @@ export default {
   "{n} new": "{n} neu",
   "Unread answers: {n}": "Ungelesene Antworten: {n}",
   "Finished, you have not read the answer yet": "Fertig, du hast die Antwort noch nicht gelesen",
+  "The orchestrator itself is at its usage limit: “{text}”. Until it can go on, Vicar only shows what your agents report.": "Der Orchestrator ist selbst am Nutzungslimit: „{text}“. Bis er weitermachen kann, zeigt Vicar nur an, was deine Agenten melden.",
   "New sessions": "Neue Sitzungen",
   "What the orchestrator starts when you do not say which agent, model or effort level you want. What you name always wins.": "Was der Orchestrator startet, wenn du keinen Agenten, kein Modell oder keine Denkstufe nennst. Was du nennst, hat immer Vorrang.",
   "Effort level for {agent}": "Denkstufe für {agent}",

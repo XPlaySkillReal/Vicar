@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
 
-const { parseLimits, parseHints, inputEmpty, Usage } = await import('../src/herdr/usage.js');
+const { parseLimits, parseHints, inputEmpty, Usage, limitLine } = await import('../src/herdr/usage.js');
 const { lastReply } = await import('../src/herdr/reply.js');
 const { Settings } = await import('../src/config.js');
 const { parseCli } = await import('../src/orchestrator/cli.js');
@@ -151,6 +151,28 @@ test('what screens show passively: contexts, a usage view you opened yourself, a
   assert.deepEqual(warnings, ['Usage limit reached ∙ resets 4:40pm']);
   assert.equal(usage.list().contexts['local/w1:p1'].used, 95);
   assert.match(usage.summary(), /local\/w1:p1: context 95% full/);
+});
+
+test("a limit is reported once, however Claude Code's companion moves beside it", () => {
+  const usage = new Usage({ fleet: null, now: () => NOW });
+  const session = { id: 'local/w1:p1', agent: 'claude', machineId: 'local', machine: 'dev' };
+  const warnings = [];
+  usage.on('warning', (w) => warnings.push(w.text));
+  const rule = '─'.repeat(80);
+  const screen = (line, art) => ['● Working on it', '', `${line.padEnd(84)}${art[0]}`, `${rule}  ${art[1]}`, `${'❯'.padEnd(84)}${art[2]}`, `${rule}  ${art[3]}`, `${'  ⏵⏵ auto mode on'.padEnd(84)}Pebble`].join('\n');
+  const text = 'Usage limit reached · limit resets 2:50pm';
+  for (const art of [['/_|__|__.--.', '.---.', '( oo )', '|__|'], ['/_|__.---.\\', '.---.', '( -- )', '|__|'], ['/.---.__|_\\', '.---.', '( oo )', '|__|']]) usage.observe(session, screen(`⚠ ${text}`, art));
+  usage.observe(session, screen('∷ Usage limit reached again · set to continue automatically at 2:50pm', ['', '.---.', '( oo )', '|__|']));
+  assert.deepEqual(warnings, [text]);
+  // The figure right behind the words, without a gap to tell it by.
+  assert.equal(parseHints(`${text} /_|__|__.--.`).warning, text);
+  // The next limit is news again.
+  usage.observe(session, screen('⚠ Usage limit reached · limit resets 7:50pm', ['', '.---.', '( oo )', '|__|']));
+  assert.equal(warnings.length, 2);
+
+  assert.equal(limitLine(screen(`⚠ ${text}`, ['/_|', '.---.', '', ''])), text);
+  assert.equal(limitLine("  ⎿  You've hit your session limit · resets 4pm\n❯ "), "You've hit your session limit · resets 4pm");
+  assert.equal(limitLine('● The shop agent has its usage limit reached, so it waits.\n❯ '), null);
 });
 
 test("an agent's last reply, after the last prompt, for the orchestrator's report", () => {

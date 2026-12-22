@@ -12,6 +12,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LOCAL_ID } from '../herdr/fleet.js';
 import { agentStatus, openPane, readPane } from '../herdr/pane.js';
+import { limitLine } from '../herdr/usage.js';
 import { AGENT_KINDS, detectHarnesses, harnessArgs, harnessFiles, harnessLabel, isKnownKind, startOptions } from './harnesses.js';
 import { promptAgent, readyAfterTrust, startInPane } from './launch.js';
 
@@ -19,6 +20,7 @@ export { trustKeys } from './launch.js';
 import { instructions, primer } from './prompt.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
+import { withoutCompanion } from '../../web/js/chat-parse.js';
 
 const log = logger('brain');
 export const BRAIN_NAME = 'vicar';
@@ -289,8 +291,11 @@ export class HerdrBrain {
         setWaiting(false);
       }
       if (!this.current.said && !quiet && !signal?.aborted) {
-        const reply = extractReply(before, await this.read(machine, st.paneId), text);
+        const after = await this.read(machine, st.paneId);
+        const reply = extractReply(before, after, text);
+        const limit = reply ? null : limitLine(after);
         if (reply) emit({ type: 'text', delta: reply });
+        else if (limit) throw Object.assign(new Error(tr('The orchestrator itself is at its usage limit: “{text}”. Until it can go on, Vicar only shows what your agents report.', { text: limit })), { code: 'limited' });
         else {
           // Nothing on screen either: ask once for the spoken reply.
           await machine
@@ -344,6 +349,7 @@ const CHROME = [
   /esc to (interrupt|cancel)|ctrl\+[a-z]|shift\+tab|for shortcuts|\/effort|auto mode|accept edits|bypass permissions/i,
   /\b\d[\d.,]*k?\s*tokens?\b|\(\d+%\)|context left/i,
   /^(✻|✳|✽|✶|·|\*)\s+\S.*\b(for|ing)\b.*\d+s/i,
+  /^\(\d+ lines hidden\)/, // Claude Code leaves out the middle of a long message
   /^\+?\s*Thought:|^▣\s/,
   /^(Build|Plan)\s+·|·\s*\d+(\.\d+)?s$/, // OpenCode's mode and model line
 ];
@@ -355,8 +361,8 @@ const CHROME = [
  */
 export function extractReply(before, after, sent = '') {
   const norm = (t) => String(t ?? '').replace(/\r/g, '').split('\n').map((l) => l.replace(/\s+$/, ''));
-  const a = norm(after);
-  const b = norm(before);
+  const a = norm(withoutCompanion(after));
+  const b = norm(withoutCompanion(before));
   let p = 0;
   while (p < a.length && p < b.length && a[p].trim() === b[p].trim()) p++;
   let s = 0;
@@ -377,7 +383,11 @@ export function extractReply(before, after, sent = '') {
     if (chrome || ui.has(line) || ours.has(raw.trim()) || ours.has(line) || /^\$\s|\bvicar\s+(say|send|read|sessions|start|wait)\b/.test(line)) continue;
     paragraphs.at(-1).push(line);
   }
-  const last = paragraphs.filter((x) => x.length).at(-1);
+  // Our message wraps on the screen, so a line of it is found by its letters.
+  const key = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const sentKey = key(sent);
+  const echo = (t) => key(t).length >= 8 && sentKey.includes(key(t));
+  const last = paragraphs.filter((x) => x.length && !limitLine(x.join(' ')) && !echo(x.join(' '))).at(-1);
   if (!last) return '';
   const text = last.join(' ').replace(/\s+/g, ' ').trim();
   return text.length > 700 ? text.slice(0, 700).replace(/\s+\S*$/, '') + '…' : text;

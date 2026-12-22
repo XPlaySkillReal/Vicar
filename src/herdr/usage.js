@@ -21,6 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { agentStatus } from './pane.js';
 import { harnessLabel } from '../orchestrator/harnesses.js';
 import { tr } from '../../web/js/i18n.js';
+import { withoutCompanion } from '../../web/js/chat-parse.js';
 
 // How each agent shows its limits. `modal`: the view covers the screen until
 // it is closed (with `close`), so what it shows is current while it is there.
@@ -153,7 +154,7 @@ const CONTEXT = [
 // OpenCode and Kilo: "17.7K (9%)" in the footer, next to their keys.
 const OC_CONTEXT = /\b\d+(?:\.\d+)?[KM]?\s+\((\d{1,3})%\)/;
 const WARNING =
-  /\b(?:usage|session|weekly|5-hour|5h|rate|fable|opus|sonnet|spend) limit (?:reached|hit)\b|\blimit reached\b|\byou(?:'ve| have) used (?:over )?\d+% of your\b|\bapproaching (?:your |the )?(?:usage |weekly |5-hour )?limit\b|\bless than \d+% of your\b.*\blimit\b|\bout of (?:credits|quota)\b|\bquota exceeded\b/i;
+  /\byou(?:'ve| have) (?:hit|reached) your (?:[\w-]+ )?limit\b|\b(?:usage|session|weekly|5-hour|5h|rate|fable|opus|sonnet|spend) limit (?:reached|hit)\b|\blimit reached\b|\byou(?:'ve| have) used (?:over )?\d+% of your\b|\bapproaching (?:your |the )?(?:usage |weekly |5-hour )?limit\b|\bless than \d+% of your\b.*\blimit\b|\bout of (?:credits|quota)\b|\bquota exceeded\b/i;
 
 /**
  * What a normal screen tells about usage, from its last lines: how full the
@@ -187,11 +188,35 @@ export function parseHints(text) {
   let warning = null;
   for (const l of lines.slice(-12).toReversed()) {
     if (WARNING.test(l) && l.length <= 200) {
-      warning = l.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+      warning = tidyWarning(l);
       break;
     }
   }
   return { context, warning };
+}
+
+/** Without the mark before it, and what stands apart at the right (a figure, key hints). */
+function tidyWarning(line) {
+  const t = line.replace(/^[^\p{L}\p{N}]+/u, '');
+  const first = t.split(/\s{3,}/)[0];
+  return (WARNING.test(first) ? first : t).replace(/(?:\s+[^\p{L}\p{N}\s]{2,})+$/u, '').trim();
+}
+
+const REACHED = /\b(?:reached|hit|exceeded|out of)\b/i;
+
+/** The same news in other words ("reached", "reached again") is not news: what counts is the limit's next reset. */
+function newsKey(text) {
+  const clock = /\b\d{1,2}(?::\d\d)?\s?[ap]m\b|\b\d{1,2}:\d\d\b/i.exec(text)?.[0].toLowerCase().replace(/\s/g, '');
+  return clock && REACHED.test(text) ? `reached ${clock}` : text.toLowerCase().replace(/[^\p{L}\p{N}%]+/gu, ' ').trim();
+}
+
+const LIMIT_LINE = /^[^\p{L}\p{N}]*(?:(?:[\w-]+ )?limit (?:reached|hit)(?: again)?|you(?:'ve| have) (?:hit|reached) your (?:[\w-]+ )?limit)\s*[·∙•]/iu;
+
+/** The agent's own line that it stopped at a usage limit (not a sentence about limits), or null. */
+export function limitLine(text) {
+  const lines = withoutCompanion(text).split('\n').map((l) => l.trim()).filter(Boolean);
+  const hit = lines.slice(-14).findLast((l) => LIMIT_LINE.test(l));
+  return hit ? tidyWarning(hit) : null;
 }
 
 /**
@@ -271,13 +296,13 @@ export class Usage extends EventEmitter {
     this.warnings = new Map(); // sessionId -> { text, at }
     this.checking = new Set();
     this.checkedAt = new Map(); // sessionId -> when Vicar last closed its usage view there
-    this.announced = new Map(); // `${sessionId}|${text}` -> when it was last reported
+    this.announced = new Map(); // `${sessionId}|${newsKey(text)}` -> when it was last reported
   }
 
   /** Something Vicar read on a session's screen anyway. */
   observe(session, text) {
     if (!session?.agent) return;
-    const plain = stripAnsi(text);
+    const plain = session.agent === 'claude' ? withoutCompanion(stripAnsi(text)) : stripAnsi(text);
     const { context, warning } = parseHints(plain);
     let changed = false;
     const now = this.now();
@@ -292,7 +317,7 @@ export class Usage extends EventEmitter {
       const acc = this.account(session.machineId, session.machine, session.agent);
       if (warning) acc.warning = { text: warning, at: now };
       changed = true;
-      const key = `${session.id}|${warning}`;
+      const key = `${session.id}|${warning && newsKey(warning)}`;
       if (warning && now - (this.announced.get(key) ?? 0) > WARN_AGAIN_MS) {
         this.announced.set(key, now);
         this.emit('warning', { session, text: warning });

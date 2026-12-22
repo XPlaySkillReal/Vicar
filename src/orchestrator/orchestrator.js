@@ -22,6 +22,7 @@ const log = logger('orchestrator');
 const TRANSCRIPT_MAX = 200;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
+const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
 export class Orchestrator extends EventEmitter {
   constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null }) {
@@ -289,7 +290,13 @@ export class Orchestrator extends EventEmitter {
    * start (not installed, signed out), plain notices take over.
    */
   canReport() {
+    if (this.limited) return false;
     return Boolean(this.brain.state) || this.brainStarting || !this.brainError;
+  }
+
+  /** Its agent stopped at a usage limit a short while ago. An answer to you ends that at once. */
+  get limited() {
+    return Date.now() < (this.limitedUntil ?? 0);
   }
 
   /** Read the usage limits of the orchestrator's own agent, between turns. */
@@ -323,6 +330,13 @@ export class Orchestrator extends EventEmitter {
       item = this.queue.shift();
     }
     if (!item) return;
+    // At its usage limit: events are shown, not sent, and jobs wait for another time.
+    if (this.limited && item.kind !== 'user') {
+      if (item.kind === 'event') this.addEntry({ role: 'event', text: item.label });
+      else item.resolve?.(null);
+      if (this.queue.length) setImmediate(() => this.pump());
+      return;
+    }
     this.busy = true;
     this.emitState();
     try {
@@ -389,6 +403,7 @@ export class Orchestrator extends EventEmitter {
       const content = this.buildContent(item, await this.placeFiles(item));
       await this.brain.turn({ content, emit, signal: abort.signal });
       this.brainError = null;
+      this.limitedUntil = 0;
       entry.state = 'done';
     } catch (err) {
       error = err;
@@ -396,6 +411,7 @@ export class Orchestrator extends EventEmitter {
       if (!abort.signal.aborted) {
         log.warn(err.message);
         entry.error = err.message;
+        if (err.code === 'limited') this.limitedUntil = Date.now() + LIMIT_PAUSE_MS;
         if (!this.brain.state) this.brainError = err.message;
       }
     } finally {
