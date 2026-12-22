@@ -347,7 +347,7 @@ function buildShell() {
     h('nav.nav', orchItem, soufItem),
     locked,
     h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
-    h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+K)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
+    h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+F)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
     sessions,
     h(
       'div.side-foot',
@@ -572,7 +572,7 @@ function quickSwitch() {
   openSwitcher({
     navigate,
     actions: [
-      { title: tr('Next session that needs you'), icon: 'focus', keys: 'Alt+J', run: goNext },
+      { title: tr('Next session that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
       { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
       { title: tr('Scheduled tasks'), icon: 'clock', run: () => openSettings('schedules') },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },
@@ -586,13 +586,17 @@ function quickSwitch() {
 
 function installShortcuts() {
   window.addEventListener('keydown', (ev) => {
-    const free = !document.querySelector('.modal-backdrop:not(.sw-backdrop)');
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
+    // Behind a dialog the keys stay the browser's.
+    if (document.querySelector('.modal-backdrop:not(.sw-backdrop)')) return;
+    const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey;
+    const key = ev.key.toLowerCase();
+    // Ctrl+K and Alt+J are the older keys for the same.
+    if (ctrl && (key === 'f' || key === 'k')) {
       ev.preventDefault();
-      if (free) quickSwitch();
-    } else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'KeyJ') {
+      if (!ev.repeat) quickSwitch();
+    } else if ((ctrl && key === 'g') || (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'KeyJ')) {
       ev.preventDefault();
-      if (free && !document.querySelector('.sw-backdrop')) goNext();
+      if (!ev.repeat && !document.querySelector('.sw-backdrop')) goNext();
     }
   });
   // Hold Space to talk when no text field has focus.

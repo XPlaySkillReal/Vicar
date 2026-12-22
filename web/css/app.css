@@ -3949,7 +3949,7 @@ textarea.input.sf-input {
   color: var(--text-faint);
 }
 
-/* ---------- quick switcher (Ctrl+K) ---------- */
+/* ---------- quick switcher (Ctrl+F) ---------- */
 
 .sw-backdrop {
   place-items: start center;

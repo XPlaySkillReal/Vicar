@@ -83,7 +83,7 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Quiet hours** (*Settings → Notifications*) keep Vicar's voice, phones and browser notifications silent at night; questions that wait for you can still come through.
 
-**Ctrl+K** finds a session or an action by a few letters; **Alt+J** jumps to the next session that waits for you or has an answer you have not read.
+**Ctrl+F** finds a session or an action by a few letters; **Ctrl+G** jumps to the next session that waits for you or has an answer you have not read. Both work while you type.
 
 **Scheduled tasks** (*Settings → Scheduled tasks*) give an agent a task at a set time, such as running the tests every morning and reporting. Each runs at most once a day, and never while its last run is still busy.
 

@@ -1,4 +1,4 @@
-// Ctrl+K: type a few letters of a session or an action, Enter goes there.
+// Ctrl+F: type a few letters of a session or an action, Enter goes there.
 
 import { h, clear, icon } from './dom.js';
 import { allSessions, agentName, glyph, sessionTitle, shownStatus, tildify } from './store.js';
