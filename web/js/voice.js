@@ -2,7 +2,8 @@
 // browser recognizer as fallback, playback and barge-in.
 
 import { Mic, Speaker, BrowserRecognizer } from './audio.js';
-import { state, set } from './store.js';
+import { draftText, keepText } from './drafts.js';
+import { emit, state, set } from './store.js';
 import { toast } from './toast.js';
 import { tr } from './i18n.js';
 
@@ -14,6 +15,7 @@ export class Voice {
     this.phase = 'idle'; // idle | listening | finishing
     this.live = '';
     this.continuous = false;
+    this.target = null; // the session you dictate a message for; null: the orchestrator
     this.readyForAudio = false;
     this.backlog = [];
     this.recognizer = null;
@@ -33,6 +35,7 @@ export class Voice {
       speaking: this.speaker.speaking,
       speakerOn: this.speaker.enabled,
       continuous: this.continuous,
+      target: this.target,
     };
   }
 
@@ -64,8 +67,10 @@ export class Voice {
     this.socket.send({ type: 'tts.stop' });
   }
 
-  async begin({ continuous = false } = {}) {
+  /** `target`: a session. What you say only ever goes into its message box, never to the orchestrator. */
+  async begin({ continuous = false, target = null } = {}) {
     if (this.phase === 'listening') return;
+    this.target = target;
     this.speaker.ensure(); // unlock audio playback with this user gesture
     this.hush();
     this.continuous = continuous;
@@ -73,7 +78,7 @@ export class Voice {
     if (this.useKroko) {
       this.readyForAudio = false;
       this.backlog = [];
-      this.socket.send({ type: 'stt.start' });
+      this.socket.send({ type: 'stt.start', dictate: Boolean(target) });
       try {
         await this.mic.start();
       } catch (err) {
@@ -95,7 +100,7 @@ export class Voice {
             return;
           }
           if (this.recognizer === rec) this.recognizer = null;
-          if (text) this.socket.send({ type: 'stt.text', text });
+          if (text) this.socket.send({ type: 'stt.text', text, dictate: Boolean(target) });
           else if (!continuous) this.update({ phase: 'idle', live: '' });
         },
         onError: (code) => {
@@ -179,7 +184,10 @@ export class Voice {
   }
 
   onFinal(text, draft = false) {
-    if (text && draft) set('voicedraft', [state.voicedraft, text].filter(Boolean).join(' '));
+    if (text && this.target) {
+      keepText(this.target, [draftText(this.target).trimEnd(), text].filter(Boolean).join(' '));
+      emit('dictated', this.target);
+    } else if (text && draft) set('voicedraft', [state.voicedraft, text].filter(Boolean).join(' '));
     if (this.continuous && this.phase === 'listening') {
       this.update({ live: '' });
       return;

@@ -11,6 +11,7 @@ import { askCloseSession } from './close-session.js';
 import { AttachTray } from './attach.js';
 import { ChangesPane } from './changes.js';
 import { draftFiles, draftText, keepText } from '../drafts.js';
+import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
 
 const VIEW_PREF = 'vicar.sessionView';
@@ -190,6 +191,10 @@ export class SessionView {
       icon('clock'),
       h('span.hide-narrow', tr('When done')),
     );
+    // What you say goes into the box, to check and send.
+    this.mic = h('button.icon-btn.session-mic', { type: 'button', title: tr('Hold to talk, or tap to start'), 'aria-label': tr('Hold to talk, or tap to start') }, icon('mic'));
+    bindTalk(this.mic, ctx.voice, () => ({ target: id }));
+    this.liveLine = h('div.live-line', { hidden: true });
     this.laterBox = h('div.later-list');
     const compose = h('div.session-compose');
     // Files go into the agent's folder; their paths go with the prompt.
@@ -198,7 +203,8 @@ export class SessionView {
       compose,
       this.laterBox,
       this.tray.el,
-      h('div.row', { style: { alignItems: 'flex-end' } }, this.tray.button, h('div.grow', this.box), this.laterBtn, this.sendBtn),
+      this.liveLine,
+      h('div.row', { style: { alignItems: 'flex-end' } }, this.tray.button, this.mic, h('div.grow', this.box), this.laterBtn, this.sendBtn),
       h(
         'div.keys',
         h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, tr('Keys')),
@@ -214,6 +220,9 @@ export class SessionView {
       on('fleet', () => this.renderHead()),
       on('questions', () => this.renderAsk()),
       on(['later', 'usage'], () => this.renderLater()),
+      on('voiceui', () => this.renderVoice()),
+      on('voicelevel', (level) => this.mic.style.setProperty('--level', String(level))),
+      on('dictated', (_v, target) => target === id && this.takeDraft()),
       on('screen', (_v, msg) => this.onScreen(msg)),
       on('rewatch', () => this.watch()),
     );
@@ -249,6 +258,24 @@ export class SessionView {
     this.card.choose(Number(ev.key) - 1);
   }
 
+  renderVoice() {
+    const v = state.voiceui ?? {};
+    const mine = v.target === this.id && v.phase !== 'idle';
+    this.mic.classList.toggle('listening', mine && v.phase === 'listening');
+    this.mic.classList.toggle('busy', mine && v.phase === 'finishing');
+    this.liveLine.hidden = !mine;
+    this.liveLine.textContent = v.live || (v.phase === 'finishing' ? tr('Got it…') : tr('Listening…'));
+    if (this.stuck) this.toBottom();
+  }
+
+  /** What you said was added to the draft. */
+  takeDraft() {
+    this.box.value = draftText(this.id);
+    this.fitBox();
+    this.box.scrollTop = this.box.scrollHeight;
+    if (matchMedia('(pointer: fine)').matches) this.box.focus();
+  }
+
   /** The box grows with its text. */
   fitBox() {
     // Measuring shrinks the box for a moment, the terminal above grows and
@@ -278,6 +305,8 @@ export class SessionView {
   }
 
   destroy() {
+    const { voice } = this.ctx;
+    if (voice.target === this.id && voice.phase === 'listening') voice.cancel();
     this.usageStrip.dispose();
     this.tray.dispose();
     clearTimeout(this.moreTimer);

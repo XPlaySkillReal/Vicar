@@ -541,9 +541,13 @@ function installShortcuts() {
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   window.addEventListener('keydown', (ev) => {
     if (ev.code === 'Space' && !ev.repeat && !typing(document.activeElement) && !document.querySelector('.modal-backdrop')) {
-      if (state.view.kind !== 'orchestrator') return;
+      const session = state.view.kind === 'session' ? state.view.id : null;
+      if (state.view.kind !== 'orchestrator' && !session) return;
+      // In a session, Space on a button presses it.
+      if (session && document.activeElement?.tagName === 'BUTTON') return;
       ev.preventDefault();
       spaceDown = true;
+      if (session) return void voice.begin({ target: session });
       if (voice.phase === 'listening' && voice.continuous) voice.end();
       else voice.begin({ continuous: state.settings.voice.mode === 'handsfree' });
     } else if (ev.key === 'Escape') {
@@ -555,7 +559,7 @@ function installShortcuts() {
     if (ev.code === 'Space' && spaceDown) {
       ev.preventDefault(); // don't also click a focused button
       spaceDown = false;
-      if (state.settings.voice.mode !== 'handsfree') voice.end();
+      if (state.settings.voice.mode !== 'handsfree' || voice.target) voice.end();
     }
   });
 }

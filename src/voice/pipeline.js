@@ -86,10 +86,11 @@ export class VoicePipeline {
 
   // --- microphone -----------------------------------------------------------
 
-  async startListening(client) {
+  /** `dictate`: words for one agent's message box. Vicar itself never takes them as an answer or a request. */
+  async startListening(client, { dictate = false } = {}) {
     this.silence();
     await this.stopListening(client, { submit: false });
-    const state = { stream: null, finals: [], partial: '', closed: false };
+    const state = { stream: null, finals: [], partial: '', closed: false, dictate };
     this.listening.set(client, state);
     try {
       state.stream = await this.kroko.openStream();
@@ -99,7 +100,7 @@ export class VoicePipeline {
       return;
     }
     if (state.closed) return state.stream.close();
-    const handsfree = () => this.settings.get().voice.mode === 'handsfree';
+    const handsfree = () => !dictate && this.settings.get().voice.mode === 'handsfree';
     state.stream.on('partial', (text) => {
       state.partial = text;
       if (text) this.silenceIfSpeaking();
@@ -147,7 +148,7 @@ export class VoicePipeline {
       if (submit) await state.stream.finish();
       state.stream.close();
     }
-    if (submit) this.heard(client, [...state.finals, state.partial].filter(Boolean).join(' '));
+    if (submit) this.heard(client, [...state.finals, state.partial].filter(Boolean).join(' '), { dictate: state.dictate });
   }
 
   /**
@@ -155,9 +156,9 @@ export class VoicePipeline {
    * box, to check and send yourself. Only the answer to a question Vicar just
    * asked aloud (yes, no, new session) counts at once.
    */
-  heard(client, words) {
+  heard(client, words, { dictate = false } = {}) {
     const text = String(words ?? '').trim();
-    const draft = Boolean(text) && !this.orchestrator.isAnswer(text);
+    const draft = Boolean(text) && (dictate || !this.orchestrator.isAnswer(text));
     client.send({ type: 'stt.final', text, draft });
     if (text && !draft) this.orchestrator.say(text, { source: 'voice' });
   }

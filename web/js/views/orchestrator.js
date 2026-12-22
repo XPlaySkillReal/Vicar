@@ -8,6 +8,7 @@ import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
+import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
@@ -123,7 +124,7 @@ export class OrchestratorView {
     const conv = h('div.conv-col', this.strip, this.scroller, dock);
     this.tray.bindDrop(conv);
     this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', conv, this.side));
-    this.bindTalk();
+    bindTalk(this.talk, this.voice, () => ({ continuous: state.settings.voice.mode === 'handsfree' }));
 
     this.unsubs.push(
       on('transcript', (_v, d) => this.onTranscript(d)),
@@ -205,43 +206,6 @@ export class OrchestratorView {
     this.tray.dropFailed();
     if (!text && !this.tray.hasFiles()) return;
     this.ctx.socket.send({ type: 'say', text });
-  }
-
-  // ---- talk button: hold to talk, or tap to start/stop ----
-  bindTalk() {
-    let downAt = 0;
-    let latched = false;
-    this.talk.addEventListener('pointerdown', (ev) => {
-      ev.preventDefault();
-      this.talk.setPointerCapture?.(ev.pointerId);
-      const handsfree = state.settings.voice.mode === 'handsfree';
-      if (this.voice.phase === 'listening') {
-        latched = false;
-        this.voice.end();
-        downAt = 0;
-        return;
-      }
-      downAt = Date.now();
-      latched = false;
-      this.voice.begin({ continuous: handsfree });
-      if (handsfree) downAt = 0;
-    });
-    const release = () => {
-      if (!downAt) return;
-      const held = Date.now() - downAt;
-      downAt = 0;
-      if (held < 350) latched = true; // a tap keeps listening until the next tap
-      else if (!latched) this.voice.end();
-    };
-    this.talk.addEventListener('pointerup', release);
-    this.talk.addEventListener('pointercancel', release);
-    this.talk.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        if (this.voice.phase === 'listening') this.voice.end();
-        else this.voice.begin({ continuous: state.settings.voice.mode === 'handsfree' });
-      }
-    });
   }
 
   renderMode() {

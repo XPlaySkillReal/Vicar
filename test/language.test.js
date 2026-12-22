@@ -74,3 +74,27 @@ test('a pending confirmation: yes runs, "ok, but …" does not and reaches the a
   assert.deepEqual(await answer('no'), { approved: false, queued: [] });
   assert.deepEqual(await answer("ok, wait, don't"), { approved: false, queued: ["ok, wait, don't"] });
 });
+
+test('words dictated for an agent never answer or reach the orchestrator, hands-free or not', async () => {
+  const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { mode: 'handsfree', tts: {} } }) };
+  const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  orchestrator.pump = () => {};
+  const stream = Object.assign(new EventEmitter(), { finish: async () => {}, close() {}, write() {} });
+  const hub = { speaking: false, hasListeners: false, stopSpeaking() {} };
+  const pipeline = new VoicePipeline({ settings, orchestrator, kroko: { openStream: async () => stream }, tts: {}, hub });
+  const got = [];
+  const client = { send: (m) => got.push(m) };
+  let approved = null;
+  orchestrator.requestConfirm({ title: 'Delete everything', detail: '' }).then((a) => (approved = a));
+  await pipeline.startListening(client, { dictate: true });
+  stream.emit('final', 'yes');
+  await pipeline.stopListening(client);
+  pipeline.heard(client, 'yes', { dictate: true });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(approved, null, 'the open question stays open');
+  assert.deepEqual(orchestrator.queue, []);
+  assert.deepEqual(got.filter((m) => m.type === 'stt.final'), [{ type: 'stt.final', text: 'yes', draft: true }, { type: 'stt.final', text: 'yes', draft: true }]);
+  pipeline.heard(client, 'yes');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(approved, true, 'spoken to Vicar it still counts');
+});
