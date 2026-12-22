@@ -18,6 +18,28 @@ const NO = [
   'nein', 'nee', 'nö', 'abbrechen', 'abbruch', 'stopp', 'halt', 'warte', 'moment', 'lass', 'lass es', 'lieber nicht', 'nicht',
 ];
 
+// Answers to "Send it anyway, or start a new session?": only these words, so a
+// task that happens to mention a new session is not mistaken for one.
+const NEW = ['new', 'fresh', 'neu', 'neue', 'neuen', 'neuer'];
+const SEND = ['send', 'anyway', 'continue', 'senden', 'sende', 'schick', 'schicken', 'abschicken', 'trotzdem', 'weiter'];
+const NONE = ['keine', 'kein', 'keinen'];
+const AROUND = [
+  ...['a', 'the', 'one', 'in', 'it', 'start', 'open', 'make', 'session', 'conversation', 'chat', 'yes', 'no', 'ok', 'okay', 'please'],
+  ...['eine', 'einen', 'einer', 'ne', 'der', 'die', 'es', 'sie', 'ab', 'mit', 'starte', 'starten', 'mach', 'öffne', 'sitzung', 'unterhaltung', 'konversation', 'ja', 'nein', 'nee', 'bitte', 'lieber', 'dann', 'doch', 'einfach', 'mal'],
+];
+
+/** 'new' | 'send' | 'discard' | null (something else). */
+export function heldAnswer(text, language = 'en') {
+  const words = String(text ?? '').toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+  const has = (list) => words.some((w) => list.includes(w));
+  if (words.every((w) => [...NEW, ...SEND, ...NONE, ...AROUND].includes(w))) {
+    if (has(NEW)) return has(NONE) ? 'send' : 'new';
+    if (has(SEND) && !has(NONE)) return 'send';
+  }
+  const plain = words.length <= 3 ? confirmationAnswer(text, language) : null;
+  return plain === 'yes' ? 'send' : plain === 'no' ? 'discard' : null;
+}
+
 const any = (words) => `(?:${words.join('|')})(?= |$)`;
 
 /**

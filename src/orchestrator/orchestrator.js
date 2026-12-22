@@ -11,7 +11,7 @@ import { runCli } from './cli.js';
 import { LocalHost, RemoteHost } from './hosts.js';
 import { ToolRunner, fleetContext } from './tools.js';
 import { userTurn } from './prompt.js';
-import { confirmationAnswer } from './confirm.js';
+import { confirmationAnswer, heldAnswer } from './confirm.js';
 import { LOCAL_ID } from '../herdr/fleet.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
@@ -24,7 +24,7 @@ const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -33,6 +33,8 @@ export class Orchestrator extends EventEmitter {
     this.questions = questions;
     this.usage = usage;
     this.attachments = attachments;
+    this.cache = cache;
+    this.held = null; // your message, waiting for "send anyway or new session?"
     this.pending = []; // files attached to your next message: [{id, name, type, size}]
     this.runner = new ToolRunner({
       fleet,
@@ -181,12 +183,53 @@ export class Orchestrator extends EventEmitter {
       }
       // "ok, but …": nothing runs, and the agent gets the whole sentence.
     }
+    if (this.held) {
+      const choice = heldAnswer(t, s.language) ?? heldAnswer(t, s.voice?.stt?.language);
+      if (choice) return this.settleHeld(this.held.id, choice);
+      // More to say about it: one message, still waiting for your choice.
+      this.held.text = [this.held.text, t].filter(Boolean).join('\n');
+      this.held.attachments.push(...this.pending.splice(0));
+      this.emitState();
+      return;
+    }
+    const cold = this.coldCache();
+    if (cold) {
+      this.held = { id: 'h_' + randomToken(6), text: t, source, attachments: this.pending.splice(0), since: cold.expiresAt, tokens: cold.tokens };
+      this.emitState();
+      this.emit('speech.say', { text: tr('My cache is cold. Send it anyway, or start a new session?') });
+      return;
+    }
+    this.enqueue({ text: t, source, attachments: this.pending.splice(0) });
+  }
+
+  enqueue({ text, source, attachments }) {
     // The user comes first: stop a background job.
     if (this.current?.item.kind === 'maintenance') this.current.abort.abort();
-    const attachments = this.pending.splice(0);
-    this.queue.push({ kind: 'user', text: t, source, attachments });
+    this.queue.push({ kind: 'user', text, source, attachments });
     if (attachments.length) this.emitState();
     this.pump();
+  }
+
+  /**
+   * The orchestrator's prompt cache, when it ran out: the next message makes
+   * its agent read the whole conversation again at full price. Null while it
+   * is warm, unknown (other agents than Claude Code), or a turn renews it anyway.
+   */
+  coldCache() {
+    if (this.busy || this.queue.length || this.brain.status() === 'working') return null;
+    const c = this.cache?.get(this.brain.sessionId());
+    return c && c.expiresAt <= Date.now() ? c : null;
+  }
+
+  /** Your choice for the message held back: 'send', 'new' (in a new conversation) or 'discard'. */
+  settleHeld(id, choice) {
+    const held = this.held;
+    if (!held || held.id !== id || !['send', 'new', 'discard'].includes(choice)) return;
+    if (choice === 'new') return this.newConversation();
+    this.held = null;
+    if (choice === 'send') this.enqueue(held);
+    else this.pending.unshift(...held.attachments); // the files stay in the tray
+    this.emitState();
   }
 
   /**
@@ -214,17 +257,23 @@ export class Orchestrator extends EventEmitter {
   }
 
   cancel() {
+    if (this.held) this.settleHeld(this.held.id, 'discard');
     this.queue = this.queue.filter((q) => q.kind !== 'user');
     this.current?.abort.abort();
     for (const c of this.confirms.values()) this.resolveConfirm(c.id, false);
   }
 
+  /** A message held back goes into the new conversation. */
   newConversation() {
+    const held = this.held;
+    this.held = null;
     this.cancel();
-    this.brain.reset().catch(() => {});
+    const closed = this.brain.reset().catch(() => {});
     this.lastContext = null;
     this.addEntry({ role: 'system', text: tr('New conversation') });
     this.emitState();
+    // Only once the old agent is gone, or it would be picked up again.
+    if (held) closed.then(() => this.enqueue(held));
   }
 
   /**
@@ -512,6 +561,7 @@ export class Orchestrator extends EventEmitter {
       brainWaiting: this.brainWaiting,
       confirms: [...this.confirms.values()].map(({ id, title, detail }) => ({ id, title, detail })),
       attachments: this.pending,
+      held: this.held && { id: this.held.id, text: this.held.text, files: this.held.attachments.length, since: this.held.since, tokens: this.held.tokens },
     };
   }
 }

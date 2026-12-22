@@ -21,6 +21,7 @@ import { readPane } from './herdr/pane.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
+import { CacheWatch } from './herdr/cache.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
@@ -59,6 +60,7 @@ export async function createApp() {
   const memory = new Memory({ settings, fleet });
   const questions = new Questions({ fleet });
   const usage = new Usage({ fleet });
+  const cache = new CacheWatch({ fleet });
   // "Send when done": prompts that wait for an agent's turn to end.
   const attachments = new Attachments();
   const later = new Later({
@@ -76,7 +78,7 @@ export async function createApp() {
     // Where the orchestrator runs, Claude Code is signed in.
     engine: claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' }),
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
@@ -149,6 +151,7 @@ export async function createApp() {
   const shouldReport = ({ report }, task) => (report === 'all' || (report === 'tasks' && Boolean(task))) && orchestrator.canReport();
   questions.on('change', () => hub.broadcast({ type: 'questions', questions: questions.list() }));
   usage.on('change', () => hub.broadcast({ type: 'usage', usage: usage.list() }));
+  cache.on('change', (list) => hub.broadcast({ type: 'cache', cache: list }));
   later.on('change', (items) => hub.broadcast({ type: 'later', later: items }));
   fleet.on('agent-status', ({ session, from, to }) => {
     // Vicar's own look at its usage view, not a turn of the agent: shown, not reported.
@@ -342,6 +345,9 @@ export async function createApp() {
       case 'confirm':
         orchestrator.resolveConfirm(msg.id, Boolean(msg.approve));
         break;
+      case 'held':
+        orchestrator.settleHeld(msg.id, msg.choice);
+        break;
       case 'cancel':
         voice.silence();
         orchestrator.cancel();
@@ -454,6 +460,7 @@ export async function createApp() {
       tasks: tasks.recent(),
       questions: questions.list(),
       usage: usage.list(),
+      cache: cache.list(),
       later: later.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),

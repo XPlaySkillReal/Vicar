@@ -112,7 +112,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
@@ -221,6 +221,9 @@ function handleMessage(msg) {
       break;
     case 'later':
       set('later', msg.later);
+      break;
+    case 'cache':
+      set('cache', msg.cache);
       break;
     case 'usage':
       set('usage', msg.usage);

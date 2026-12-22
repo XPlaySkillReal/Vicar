@@ -14,6 +14,7 @@ export const state = {
   questions: [], // agents waiting for an answer (see questions.js on the server)
   later: [], // prompts waiting for an agent to finish (later.js on the server)
   usage: null, // usage limits and contexts the agents show (usage.js on the server)
+  cache: {}, // session id -> until when Claude's prompt cache lives (cache.js on the server)
   devices: [], // phones with the Vicar app
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   souffleur: { fallback: null, proposed: 0 }, // what happened to the last task (souffleur.js on the server)

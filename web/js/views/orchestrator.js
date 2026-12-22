@@ -5,6 +5,7 @@ import { questionCard } from './question-card.js';
 import { openUsage, usageOverview } from './usage.js';
 import { AttachTray, sentFiles } from './attach.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
+import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { tr } from '../i18n.js';
 
@@ -50,7 +51,7 @@ export class OrchestratorView {
     const topbar = h(
       'header.topbar',
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-      h('div.grow', h('h1', 'Orchestrator'), this.sub),
+      h('div.grow', h('div.orch-title', h('h1', 'Orchestrator'), (this.cacheBox = h('span'))), this.sub),
       this.stopBtn,
       (this.soufBtn = h('button.btn.small.ghost.souf-chip', { type: 'button', onclick: toggleSouffleur })),
       h('button.btn.small.ghost', { title: tr('All usage limits'), onclick: () => openUsage() }, icon('gauge'), h('span.hide-narrow', tr('Limits'))),
@@ -126,6 +127,7 @@ export class OrchestratorView {
         this.renderState();
         this.renderConfirms();
       }),
+      on(['cache', 'orchestrator', 'fleet'], () => this.renderCache()),
       on(['souffleur', 'settings'], () => this.renderSouffleur()),
       on(['fleet', 'tasks', 'questions', 'usage'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
@@ -138,13 +140,17 @@ export class OrchestratorView {
     );
     this.renderTranscript();
     this.renderState();
+    this.renderCache();
     this.renderSouffleur();
     this.renderConfirms();
     this.renderSide();
     this.renderMode();
     this.renderVoice();
     // The side column shows ages ("2 min ago") that move on without any event.
-    const clock = setInterval(() => this.renderSide(), 30000);
+    const clock = setInterval(() => {
+      this.renderSide();
+      this.renderCache();
+    }, 30000);
     this.unsubs.push(() => clearInterval(clock));
   }
 
@@ -273,6 +279,40 @@ export class OrchestratorView {
     this.sub.textContent = parts.join(' · ');
   }
 
+  renderCache() {
+    const id = state.orchestrator.brainSession;
+    clear(this.cacheBox, id ? cacheChip(id) : null);
+  }
+
+  /** Your message waits: the orchestrator's cache is cold. */
+  heldCard(m) {
+    const choose = (choice) => this.ctx.socket.send({ type: 'held', id: m.id, choice });
+    return h(
+      'div.confirm-card',
+      { role: 'alertdialog', 'aria-label': tr('The cache is cold') },
+      h('div.t', tr('The cache is cold. Send it anyway?')),
+      h('div', tr('The orchestrator would read the whole conversation (about {n} tokens) in again, which uses more of your limit. A new session starts small; memory stays.', { n: tokensText(m.tokens) })),
+      h('pre', m.text || tr('{n} attached files', { n: m.files })),
+      h(
+        'div.row.held-row',
+        h('button.btn.primary', { onclick: () => choose('new') }, icon('plus'), tr('In a new session')),
+        h('button.btn', { onclick: () => choose('send') }, icon('send'), tr('Send anyway')),
+        h(
+          'button.btn.ghost',
+          {
+            onclick: () => {
+              // Back into the box, to change or keep it.
+              this.input.value = [m.text.replace(/\n/g, ' '), this.input.value].filter(Boolean).join(' ');
+              choose('discard');
+              this.input.focus();
+            },
+          },
+          tr('Do not send'),
+        ),
+      ),
+    );
+  }
+
   // ---- transcript ----
   renderTranscript() {
     this.entryEls.clear();
@@ -378,8 +418,10 @@ export class OrchestratorView {
     const cs = state.orchestrator.confirms ?? [];
     const own = (state.questions ?? []).filter((q) => q.orchestrator);
     const openOwn = () => state.orchestrator.brainSession && this.ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
+    const held = state.orchestrator.held;
     clear(
       this.confirmBox,
+      held ? this.heldCard(held) : null,
       own.map((q) => h('div.confirm-card', questionCard(q, { showLabel: false, open: openOwn }))),
       cs.map((c) =>
         h(
@@ -396,7 +438,7 @@ export class OrchestratorView {
         ),
       ),
     );
-    if (cs.length || own.length) this.scrollToEnd();
+    if (cs.length || own.length || held) this.scrollToEnd();
   }
 
   // ---- right column: attention + tasks ----

@@ -7,6 +7,7 @@ import { h, clear, icon, timeAgo } from '../dom.js';
 import { post } from '../api.js';
 import { state, on, allSessions, agentName, sessionTitle } from '../store.js';
 import { toast } from '../toast.js';
+import { cacheChip } from './cache.js';
 import { tr } from '../i18n.js';
 
 const WINDOW_LABEL = { '5h': '5 hours', week: 'Week', month: 'Month', day: 'Day' };
@@ -111,24 +112,26 @@ export function usageStrip(getSession) {
     const warning = u.warnings?.[s.id]?.text ?? acc?.warning?.text;
     const checkable = u.checkable?.includes(s.agent);
     const parts = [];
+    const chip = cacheChip(s.id);
     if (ctx) parts.push(contextMeter(ctx));
     for (const l of acc?.limits ?? []) parts.push(meter(l, { compact: true }));
     if (warning) parts.push(h('span.u-warning', { title: warning }, warning));
-    if (!parts.length && !checkable) {
+    if (!parts.length && !checkable && !chip) {
       el.hidden = true;
       return;
     }
     el.hidden = false;
     clear(
       el,
+      chip,
       parts.length ? parts : h('span.faint.u-none', tr('Limits not read yet')),
       acc?.at ? h('span.faint.u-age', timeAgo(acc.at)) : null,
       checkable && s.status !== 'working' && s.status !== 'blocked' ? checkButton({ session: s.id }, { label: !acc?.limits?.length }) : null,
       h('button.btn.small.ghost', { type: 'button', title: tr('All usage limits'), onclick: () => openUsage() }, tr('All limits')),
     );
   };
-  const off = on(['usage', 'fleet'], render);
-  const tick = setInterval(render, 60000);
+  const off = on(['usage', 'cache', 'fleet'], render);
+  const tick = setInterval(render, 30000);
   el.dispose = () => {
     off();
     clearInterval(tick);

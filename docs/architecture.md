@@ -132,6 +132,12 @@ Vicar reads the agents' usage limits the way it reads everything else, from what
 - **On request**, from the agent's own usage view: `/usage` in Claude Code and Antigravity CLI, `/status` in Codex (`USAGE_VIEWS`). *Check* in the web UI, or `vicar usage <session> --check` when you ask the orchestrator, types the command into a session that is idle and whose input line is empty (or shows only its grey placeholder, read from the ANSI colors), reads the 5-hour, weekly and other windows with their resets, and closes the view again with Esc. Never on a timer: it types into your session, and some agents' terms do not allow scripted quota polling. Status changes in the seconds around it are Vicar's doing and are not reported. The orchestrator's own agent is read between its turns.
 - The web UI shows them in a strip under a session's header (its context and its login's limits), in the orchestrator's side column, and in one overview (*Limits*). The orchestrator's snapshot lists them ("Usage limits: Claude Code on dev: Session 60% used, resets 4:40pm; …"), with reset times as clock times so the snapshot stays the same between turns.
 
+## Prompt cache
+
+Claude Code notes with every answer in its transcript what it wrote to the prompt cache and for how long that lives (`herdr/cache.js`). Vicar reads the end of the transcript when a session appears and when its status changes, without any request. The strip above a session and the orchestrator's header show whether the cache is warm and for how long. Other agents show nothing.
+
+If the orchestrator's cache is cold, `Orchestrator.say` holds your message, typed or spoken, and asks: a new session, send it anyway, or not at all. Events and background jobs are not held. A new conversation started meanwhile takes the message along.
+
 ## Attachments
 
 Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents the only way they can: as a file on their machine whose path is in the prompt (`src/attachments.js`).

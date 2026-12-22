@@ -2748,6 +2748,29 @@ details.more summary:hover {
 /* ---------- usage limits ---------- */
 
 /* under a session's header: its context and its account's limits */
+.orch-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.cache-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+.cache-chip.warm .dot {
+  background: var(--ok);
+}
+.cache-chip.cold .dot {
+  background: var(--st-blocked);
+}
+.held-row {
+  flex-wrap: wrap;
+}
 .usage-strip {
   display: flex;
   flex-wrap: wrap;

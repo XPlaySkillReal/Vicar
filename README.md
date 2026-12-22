@@ -73,6 +73,8 @@ sequenceDiagram
 
 Before risky actions (interrupting, closing, running a command) Vicar asks. Only a plain yes runs them; "ok, but first…" goes to the orchestrator instead.
 
+**Prompt cache.** For Claude Code, every session and the orchestrator show whether the prompt cache is still warm. Before a message goes to an orchestrator with a cold cache, Vicar asks whether you would rather start a new session.
+
 **Go direct.** Click a session to see its terminal live, send it a message or press keys.
 
 **Answer questions.** When an agent is blocked, Vicar reads the question off the screen, says it, and shows the options as buttons. It never picks one on its own.
