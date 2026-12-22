@@ -17,6 +17,7 @@ export class Fleet extends EventEmitter {
     this.changeTimer = null;
     this.hidden = () => false;
     this.topicOf = () => null; // what a session is about (topic.js)
+    this.unreadOf = () => false; // its last answer is unread (unread.js)
     vault.on('unlocked', () => this.syncFromVault());
     vault.on('machines', () => this.syncFromVault());
     vault.on('locked', () => this.dropVaultMachines());
@@ -174,6 +175,7 @@ export class Fleet extends EventEmitter {
                 cwd: p.foreground_cwd ?? p.cwd ?? null,
                 title: p.terminal_title_stripped ?? null,
                 topic: a ? this.topicOf(m, a) : null,
+                unread: (a && this.unreadOf(m, a)) || undefined,
               };
             }),
         })),

@@ -604,7 +604,52 @@ textarea.input {
   background: var(--accent-soft);
 }
 
+.session-row:has(.dot.blocked) .name,
+.session-row.active .name {
+  color: var(--text);
+}
+
+.session-row.unread {
+  background: color-mix(in srgb, var(--st-done) 13%, transparent);
+}
+
+.session-row.unread:hover {
+  background: color-mix(in srgb, var(--st-done) 20%, transparent);
+}
+
+/* two in a row stay two */
+.session-item:has(.unread) + .session-item:has(.unread) {
+  margin-top: 3px;
+}
+
+.session-row.unread .name {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.session-row.unread .meta {
+  color: var(--text-soft);
+}
+
+.session-row.unread .glyph {
+  background: var(--st-done);
+  border-color: var(--st-done);
+  color: var(--bg);
+}
+
+.new-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--st-done);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .session-row .name {
+  color: var(--text-soft);
   font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -693,6 +738,19 @@ textarea.input {
 
 .menu-btn {
   display: none;
+  position: relative;
+}
+
+.has-news .menu-btn::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--st-done);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 /* ---------- orchestrator view ---------- */

@@ -96,6 +96,12 @@ export function brainLabel() {
   return o.agent && o.agent !== 'auto' ? (preset(o.agent)?.label ?? o.agent) : tr('Looking for an agent…');
 }
 
+/** The status to show: "done" is news only until you have read it. */
+export function shownStatus(s) {
+  if (s.unread) return 'done';
+  return s.status === 'done' ? 'idle' : s.status;
+}
+
 export const STATUS_LABEL = {
   working: 'working',
   blocked: 'needs you',

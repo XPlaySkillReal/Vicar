@@ -1,6 +1,6 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, agentName, brainLabel, findSession, tildify, inApp } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, brainLabel, findSession, tildify, inApp } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
@@ -319,7 +319,7 @@ function buildShell() {
   const sessions = h('div.sessions', { role: 'list' });
   const orchItem = h('button.nav-item.primary', { onclick: () => navigate('#/') });
   const soufItem = h('div.souf-item');
-  const sessionCount = h('span.badge');
+  const sessionCount = h('span.row', { style: { gap: '6px' } });
   const conn = h('span.dot', { title: tr('Connection') });
   const locked = h('form.side-locked', { hidden: true, onsubmit: unlockVault });
   const sidebar = h(
@@ -449,6 +449,7 @@ function renderSessions() {
   const q = shell.filter.value.trim().toLowerCase();
   const out = [];
   let total = 0;
+  let news = 0;
   for (const m of state.fleet.tree) {
     const rows = [];
     for (const w of m.workspaces ?? []) {
@@ -463,16 +464,23 @@ function renderSessions() {
       for (const p of panes) {
         if (p.agent) total++;
         const active = state.view.kind === 'session' && state.view.id === p.id;
+        const unread = p.unread && !(active && !document.hidden);
+        if (unread) news++;
+        const status = shownStatus({ ...p, unread });
         const where = tildify(p.cwd) ?? '';
         const row = h(
-          'button.session-row' + (active ? '.active' : ''),
+          'button.session-row' + (active ? '.active' : '') + (unread ? '.unread' : ''),
           {
             title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''}${p.topic && p.title ? ` · ${p.title}` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
             onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
           },
           h('span.glyph', glyph(p.agent)),
           h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', where || agentName(p.agent))),
-          h('span.row', { style: { gap: '6px' } }, p.status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${p.status}`, { title: tr(p.status) })),
+          h('span.row', { style: { gap: '6px' } }, 
+            unread
+              ? h('span.new-pill', { title: tr('Finished, you have not read the answer yet') }, tr('New'))
+              : [status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${status}`, { title: tr(status) })],
+          ),
         );
         const name = sessionTitle(p);
         const del = m.status === 'online' && h('button.icon-btn.session-del', { type: 'button', title: tr('Delete session'), 'aria-label': tr('Delete “{name}”?', { name }), onclick: () => askCloseSession(p.id) }, icon('trash'));
@@ -491,7 +499,9 @@ function renderSessions() {
   }
   if (!state.fleet.tree.length) out.push(h('div.empty-side', tr('No machines yet. Add one in Settings.')));
   clear(shell.sessions, out);
-  shell.sessionCount.textContent = String(total);
+  clear(shell.sessionCount, news ? h('span.new-pill', { title: tr('Unread answers: {n}', { n: news }) }, tr('{n} new', { n: news })) : null, h('span.badge', String(total)));
+  // On a phone the list is behind the menu button: it says so there.
+  root.classList.toggle('has-news', news > 0);
 }
 
 // ---------------------------------------------------------------- routing

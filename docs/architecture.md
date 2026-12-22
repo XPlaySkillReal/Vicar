@@ -136,6 +136,10 @@ Vicar reads the agents' usage limits the way it reads everything else, from what
 
 A session is called by its subject (`herdr/topic.js`): at most four words from the title the agent gives its terminal, or, without one, from its first prompt. A name given to it (`vicar start --name`, `vicar rename`, herdr) goes first, unless it only repeats the agent or the folder. No model is asked.
 
+## Unread answers
+
+`herdr/unread.js` notes which finished sessions you have not read, for all your devices together. herdr's own "done" does not settle it: opening a session in Vicar leaves it at "done", and the pane with herdr's focus goes straight to "idle" even when nobody is attached. A turn that ends is unread until a browser shows the session (`seen` over the WebSocket, only from a visible tab), the agent works again, or its "done" turns "idle" in herdr. The notes are in `data/unread.json` with herdr's `state_change_seq`, so they survive a restart and a turn that ended meanwhile is still noticed.
+
 ## Prompt cache
 
 Vicar measures itself whether a Claude session's prompt cache is still warm (`herdr/cache.js`). It does not use the lifetime or the timestamps Claude Code writes down.

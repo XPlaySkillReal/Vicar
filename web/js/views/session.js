@@ -3,7 +3,7 @@ import { post, del } from '../api.js';
 import { ansiToHtml, cutAnsi } from '../ansi.js';
 import { parseChat } from '../chat-parse.js';
 import { blockEl } from '../chat-view.js';
-import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, tildify } from '../store.js';
+import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, shownStatus, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
@@ -252,6 +252,11 @@ export class SessionView {
     if (matchMedia('(pointer: fine)').matches && !this.card) this.box.focus();
   }
 
+  /** Its answer is on your screen: read, on your other devices too. */
+  markSeen(s = findSession(this.id)) {
+    if (s?.unread && !document.hidden) this.ctx.socket.send({ type: 'seen', id: this.id });
+  }
+
   destroy() {
     this.usageStrip.dispose();
     this.tray.dispose();
@@ -269,6 +274,7 @@ export class SessionView {
   }
 
   watch() {
+    this.markSeen();
     if (document.hidden) return;
     this.ctx.socket.send({ type: 'watch', session: this.id, mode: this.mode });
   }
@@ -333,6 +339,8 @@ export class SessionView {
       return;
     }
     this.glyph.textContent = glyph(s.agent);
+    this.markSeen(s);
+    const status = shownStatus({ ...s, unread: false }); // it is open: read
     const where = [s.machine.label, s.workspace.label, tildify(s.cwd)].filter(Boolean).join(' · ');
     clear(
       this.head,
@@ -341,8 +349,8 @@ export class SessionView {
         { style: { gap: '10px' } },
         h('h1', { title: s.topic && s.title ? s.title : null }, sessionTitle(s)),
         (s.topic || s.name) && s.agent ? h('span.badge', agentName(s.agent)) : null,
-        h(`span.dot.${s.status}`),
-        STATUS_LABEL[s.status] ? h(`span.status-text.${s.status}`, tr(STATUS_LABEL[s.status])) : null,
+        h(`span.dot.${status}`),
+        STATUS_LABEL[status] ? h(`span.status-text.${status}`, tr(STATUS_LABEL[status])) : null,
       ),
       h('div.sub', where),
     );

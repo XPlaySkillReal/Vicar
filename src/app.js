@@ -22,6 +22,7 @@ import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { CacheWatch } from './herdr/cache.js';
+import { Unread } from './herdr/unread.js';
 import { Topics, sessionLabel } from './herdr/topic.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
@@ -63,6 +64,7 @@ export async function createApp() {
   const usage = new Usage({ fleet });
   const cache = new CacheWatch({ fleet });
   new Topics({ fleet });
+  const unread = new Unread({ fleet });
   // "Send when done": prompts that wait for an agent's turn to end.
   const attachments = new Attachments();
   const later = new Later({
@@ -331,6 +333,9 @@ export async function createApp() {
       case 'say':
         voice.silence();
         orchestrator.say(String(msg.text ?? ''), { source: 'text' });
+        break;
+      case 'seen': // this session is on a screen
+        unread.seen(msg.id);
         break;
       case 'stt.start':
         voice.startListening(client);
