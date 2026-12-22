@@ -7,7 +7,7 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import ssh2 from 'ssh2';
-import { DATA_DIR, Settings, WEB_DIR, deepMerge, ensureDir } from './config.js';
+import { DATA_DIR, Settings, WEB_DIR, deepMerge, ensureDir, paths } from './config.js';
 import { Vault } from './vault.js';
 import { Auth, SESSION_COOKIE, httpError } from './auth.js';
 import { Fleet, LOCAL_ID } from './herdr/fleet.js';
@@ -68,6 +68,7 @@ export async function createApp() {
   const attachments = new Attachments();
   const later = new Later({
     fleet,
+    file: paths.later,
     send: async (session, text) => {
       const { machine, paneId, agent } = findSession(session.id);
       if (agent) await machine.call('agent.prompt', { target: paneId, text });
@@ -81,7 +82,7 @@ export async function createApp() {
     // Where the orchestrator runs, Claude Code is signed in.
     engine: claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' }),
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, file: paths.transcript });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
@@ -787,6 +788,11 @@ export async function createApp() {
   r.on('DELETE', '/api/attachments/:id', (ctx) => {
     orchestrator.detach(ctx.params.id);
     attachments.remove(ctx.params.id);
+    return { ok: true };
+  });
+  // Held back since a restart: send it after all.
+  r.on('POST', '/api/later/:id/release', (ctx) => {
+    if (!later.release(ctx.params.id)) throw httpError(404, tr('That message was already sent.'));
     return { ok: true };
   });
   r.on('DELETE', '/api/later/:id', (ctx) => {

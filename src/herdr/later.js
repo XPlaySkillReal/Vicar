@@ -1,6 +1,7 @@
 // Prompts that wait for an agent to finish its current turn ("send when
-// done"). They live on the server, so they go out even with no browser open,
-// and only in memory: a restart drops them, nothing is written to disk.
+// done"). They live on the server, so they go out even with no browser open.
+// A restart keeps them (data/later.json), but holds them back: the agent may
+// have moved on meanwhile, so you say whether they still go out (`release`).
 //
 // One prompt per finished turn: after one is sent the agent works again, and
 // the next waits for that turn to end. A question the agent asks in between
@@ -8,6 +9,7 @@
 
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
+import { readJson, writeFileAtomic } from '../config.js';
 import { tr } from '../../web/js/i18n.js';
 import { logger } from '../log.js';
 
@@ -23,12 +25,14 @@ export class Later extends EventEmitter {
    * @param {object} opts
    * @param {object} opts.fleet  resolve(id) -> {machine, session}; emits 'agent-status' and 'change'
    * @param {(session: object, text: string) => Promise<void>} opts.send
+   * @param {string} [opts.file]  where they are kept over a restart; without it, in memory only
    */
-  constructor({ fleet, send }) {
+  constructor({ fleet, send, file = null }) {
     super();
     this.fleet = fleet;
     this.sendPrompt = send;
-    this.items = []; // {id, sessionId, text, at, error?}
+    this.file = file;
+    this.items = this.load(); // {id, sessionId, text, at, error?, held?}
     this.sentAt = new Map(); // session id -> time the last queued prompt went out
     this.onStatus = ({ session, to }) => {
       if (!READY.has(to)) return;
@@ -43,8 +47,31 @@ export class Later extends EventEmitter {
     fleet.on('change', this.onChange);
   }
 
+  load() {
+    if (!this.file) return [];
+    try {
+      const saved = readJson(this.file, []);
+      return (Array.isArray(saved) ? saved : [])
+        .filter((i) => i && [i.id, i.sessionId, i.text].every((v) => typeof v === 'string'))
+        .map(({ id, sessionId, text, at }) => ({ id, sessionId, text, at, held: true }));
+    } catch (err) {
+      log.warn(err.message);
+      return [];
+    }
+  }
+
   list() {
-    return this.items.map(({ id, sessionId, text, at, error }) => ({ id, sessionId, text, at, ...(error ? { error } : {}) }));
+    return this.items.map(({ id, sessionId, text, at, error, held }) => ({ id, sessionId, text, at, ...(error ? { error } : {}), ...(held ? { held } : {}) }));
+  }
+
+  /** Held back since a restart: it may go out after all. */
+  release(id) {
+    const item = this.items.find((i) => i.id === id);
+    if (!item) return false;
+    delete item.held;
+    this.changed();
+    this.flush(item.sessionId);
+    return true;
   }
 
   /** Queue `text` for a session; it goes out at once if the agent is not busy. */
@@ -81,7 +108,7 @@ export class Later extends EventEmitter {
   /** Send the next prompt of a session if its agent is ready for it. */
   async flush(sessionId) {
     const item = this.items.find((i) => i.sessionId === sessionId);
-    if (!item || this.sending?.has(sessionId)) return;
+    if (!item || item.held || this.sending?.has(sessionId)) return;
     let session;
     try {
       session = this.fleet.resolve(sessionId).session;
@@ -110,7 +137,20 @@ export class Later extends EventEmitter {
   }
 
   changed() {
+    this.save();
     this.emit('change', this.list());
+  }
+
+  save() {
+    if (!this.file) return;
+    const text = JSON.stringify(this.items.map(({ id, sessionId, text: t, at }) => ({ id, sessionId, text: t, at })));
+    if (text === this.saved) return;
+    this.saved = text;
+    try {
+      writeFileAtomic(this.file, text);
+    } catch (err) {
+      log.warn(`saving failed: ${err.message}`);
+    }
   }
 
   close() {

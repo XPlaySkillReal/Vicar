@@ -8,7 +8,7 @@ Vicar can type into every coding agent you run, on every machine you connect. Tr
 - `data/auth.json` stores only the scrypt parameters, the salt and SHA-256 of the auth key. It is enough to check a password, but it does not reveal the vault key.
 - `data/vault.json` is one AES-256-GCM box (random 96-bit IV, authentication tag, fixed associated data). It holds machine definitions, SSH private keys and passphrases, SSH passwords, trusted host keys and the Vicar key pair.
 - The vault key exists only in memory while Vicar is unlocked, and it is zeroed on lock. After a restart, Vicar is locked until you sign in, or until a paired phone opens it (below).
-- All files in `data/` are created with mode 0600, and directories with 0700.
+- All files in `data/` are created with mode 0600, and directories with 0700. What is not a secret is stored there as plain text: settings, memory, tasks, your conversation with the orchestrator and prompts still waiting for an agent.
 - Private keys and passwords are write-only from the browser: the UI can replace or remove them, but never read them back.
 - Vicar needs no API keys: the orchestrator is a coding agent signed in with your own account, and its sign-in stays with that agent.
 

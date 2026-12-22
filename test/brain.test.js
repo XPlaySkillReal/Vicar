@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
@@ -132,6 +133,20 @@ test('at its usage limit the orchestrator says so once, then events are only sho
   limited = false;
   await o.runTurn({ kind: 'user', text: 'hello', source: 'text' });
   assert.equal(o.canReport(), true);
+});
+
+test('the conversation is still there after a restart; an answer it cut off counts as stopped', () => {
+  const file = path.join(dir, 'transcript.json');
+  const make = () => new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { setHidden() {} }, tasks: {}, file });
+  const first = make();
+  first.addEntry({ role: 'user', text: 'hello' });
+  first.addEntry({ role: 'assistant', text: 'Hi', state: 'done' });
+  first.addEntry({ role: 'assistant', text: 'I am just', state: 'streaming' });
+  first.stop();
+  assert.equal((fs.statSync(file).mode & 0o777).toString(8), '600');
+  assert.deepEqual(make().transcript.map((e) => [e.text, e.state]), [['hello', undefined], ['Hi', 'done'], ['I am just', 'cancelled']]);
+  fs.writeFileSync(file, 'not json');
+  assert.deepEqual(make().transcript, []);
 });
 
 /** A herdr with one worker agent; started agents act through their `vicar` command. */

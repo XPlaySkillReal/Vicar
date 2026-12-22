@@ -100,3 +100,32 @@ test('closing a session drops what waits for it and its open task', async () => 
   tasks.closed('a');
   assert.deepEqual(tasks.recent().map((t) => t.text), ['other', 'done before']);
 });
+
+test('a restart keeps waiting prompts, but they go out only once you say so', async () => {
+  const { tempDir } = await import('./helpers.js');
+  const file = `${tempDir('vicar-later-')}/later.json`;
+  const sent = [];
+  const send = async (_s, text) => sent.push(text);
+  const before = new Later({ fleet: fakeFleet('working'), send, file });
+  before.add('local/w1:p1', 'one');
+  before.add('local/w1:p1', 'two');
+  before.close();
+
+  const fleet = fakeFleet('idle');
+  const later = new Later({ fleet, send, file });
+  fleet.emit('change');
+  await tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(later.list().map((i) => [i.text, i.held]), [['one', true], ['two', true]]);
+  assert.equal(later.release('nope'), false);
+  assert.equal(later.release(later.list()[0].id), true);
+  await tick();
+  assert.deepEqual(sent, ['one']);
+  assert.equal(later.cancel(later.list()[0].id), true);
+  later.close();
+  assert.deepEqual(new Later({ fleet, send, file }).list(), [], 'what was sent or cancelled does not come back');
+
+  const fs = await import('node:fs');
+  fs.writeFileSync(file, '{ broken');
+  assert.deepEqual(new Later({ fleet, send, file }).list(), []);
+});

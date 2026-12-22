@@ -13,6 +13,7 @@ import { ToolRunner, fleetContext } from './tools.js';
 import { userTurn } from './prompt.js';
 import { confirmationAnswer, heldAnswer } from './confirm.js';
 import { LOCAL_ID } from '../herdr/fleet.js';
+import { readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -20,12 +21,13 @@ import { MAX_FILES } from '../attachments.js';
 
 const log = logger('orchestrator');
 const TRANSCRIPT_MAX = 200;
+const SAVE_MS = 1000;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null, file = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -70,7 +72,8 @@ export class Orchestrator extends EventEmitter {
     this.current = null; // { entry, abort, item }
     this.currentEmit = null;
     this.job = null; // background job waiting for `vicar submit`
-    this.transcript = [];
+    this.file = file; // the conversation, kept over a restart
+    this.transcript = this.loadTranscript();
     this.confirms = new Map();
     this.lastContext = null;
     this.looked = new Map(); // session id -> when the agent last read or waited on it
@@ -92,6 +95,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   stop() {
+    this.saveTranscript();
     this.brain.dispose();
     for (const h of this.remoteHosts.values()) h.release();
     this.bridge.stop();
@@ -420,6 +424,7 @@ export class Orchestrator extends EventEmitter {
       this.current = null;
       this.currentEmit = null;
     }
+    this.scheduleSave();
     this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text, kind: item.kind });
     this.emit('speech.end', { id: entry.id, cancelled: entry.state === 'cancelled' });
     if (error && entry.state === 'error') {
@@ -560,10 +565,45 @@ export class Orchestrator extends EventEmitter {
 
   // --- transcript & state ---------------------------------------------------
 
+  loadTranscript() {
+    if (!this.file) return [];
+    try {
+      const saved = readJson(this.file, []);
+      if (!Array.isArray(saved)) return [];
+      // An answer the restart cut off is not coming any more.
+      return saved
+        .filter((e) => e?.id && e.role)
+        .slice(-TRANSCRIPT_MAX)
+        .map((e) => (e.state === 'streaming' ? { ...e, state: 'cancelled' } : e));
+    } catch (err) {
+      log.warn(err.message);
+      return [];
+    }
+  }
+
+  saveTranscript() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (!this.file) return;
+    try {
+      writeFileAtomic(this.file, JSON.stringify(this.transcript));
+    } catch (err) {
+      log.warn(`saving the conversation failed: ${err.message}`);
+    }
+  }
+
+  /** Soon, and once for several changes in a row. */
+  scheduleSave() {
+    if (!this.file || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.saveTranscript(), SAVE_MS);
+    this.saveTimer.unref?.();
+  }
+
   addEntry(partial) {
     const entry = { id: 'e_' + randomToken(6), ts: Date.now(), ...partial };
     this.transcript.push(entry);
     if (this.transcript.length > TRANSCRIPT_MAX) this.transcript.splice(0, this.transcript.length - TRANSCRIPT_MAX);
+    this.scheduleSave();
     this.emit('transcript.add', entry);
     return entry;
   }

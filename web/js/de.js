@@ -950,5 +950,8 @@ export default {
   "This closes the terminal on {machine} and ends what runs in it.": "Das schließt das Terminal auf {machine} und beendet, was darin läuft.",
   "This is the orchestrator itself. Use “New conversation” to start it afresh.": "Das ist der Orchestrator selbst. Mit „Neues Gespräch“ startest du ihn frisch.",
   "Check your message, then send it.": "Prüfe deine Nachricht und sende sie dann ab.",
+  "Vicar restarted since you wrote this, so it waits for your OK.": "Vicar wurde seitdem neu gestartet, deshalb wartet sie auf dein OK.",
+  "Still send it": "Trotzdem senden",
+  "Vicar restarted. Messages still waiting for your OK: {n}": "Vicar wurde neu gestartet. Nachrichten, die auf dein OK warten: {n}",
   "Which levels work depends on the model. Sessions that already run keep theirs.": "Welche Stufen gehen, hängt vom Modell ab. Laufende Sitzungen behalten ihre.",
 };

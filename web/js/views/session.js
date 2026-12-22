@@ -584,6 +584,7 @@ export class SessionView {
         h(
           'div.later-item',
           h('span.later-text', { title: i.text }, i.text),
+          i.held ? h('button.btn.small', { type: 'button', title: tr('Vicar restarted since you wrote this, so it waits for your OK.'), onclick: () => this.releaseLater(i.id) }, icon('send'), tr('Still send it')) : null,
           i.error ? h('span.badge.warn', { title: i.error }, tr('not sent yet')) : null,
           h('button.icon-btn', { type: 'button', title: tr('Don’t send'), 'aria-label': tr('Don’t send'), onclick: () => this.cancelLater(i.id) }, icon('close')),
         ),
@@ -607,6 +608,14 @@ export class SessionView {
     } finally {
       this.laterBtn.disabled = false;
       this.box.focus();
+    }
+  }
+
+  async releaseLater(id) {
+    try {
+      await post(`/api/later/${encodeURIComponent(id)}/release`);
+    } catch (err) {
+      toastError(err);
     }
   }
 

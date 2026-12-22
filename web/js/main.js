@@ -147,6 +147,14 @@ async function enterApp() {
       action: { label: tr('Unlock'), run: () => (shell.app.classList.add('drawer'), shell.locked.querySelector('input')?.focus()) },
     });
   }
+  const kept = state.later.filter((i) => i.held);
+  if (kept.length) {
+    toast(tr('Vicar restarted. Messages still waiting for your OK: {n}', { n: kept.length }), {
+      level: 'warn',
+      timeout: 0,
+      action: { label: tr('Open'), run: () => navigate(`#/s/${encodeURIComponent(kept[0].sessionId)}`) },
+    });
+  }
   window.addEventListener('hashchange', route);
   route();
   installShortcuts();
