@@ -73,6 +73,8 @@ sequenceDiagram
 
 Before risky actions (interrupting, closing, running a command) Vicar asks. Only a plain yes runs them; "ok, but first…" goes to the orchestrator instead.
 
+**Delete a session** with the bin in its header, or next to it in the list. Vicar asks first; files stay as they are.
+
 **Prompt cache.** For Claude Code, every session and the orchestrator show whether the prompt cache is still warm, as measured by Vicar. Before a message goes to an orchestrator with a cold cache, Vicar asks whether you would rather start a new session.
 
 **Go direct.** Click a session to see its terminal live, send it a message or press keys.

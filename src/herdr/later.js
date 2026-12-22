@@ -70,6 +70,14 @@ export class Later extends EventEmitter {
     return true;
   }
 
+  /** The session was closed: nobody is left to send these to. */
+  drop(sessionId) {
+    const before = this.items.length;
+    this.items = this.items.filter((i) => i.sessionId !== sessionId);
+    this.sentAt.delete(sessionId);
+    if (this.items.length !== before) this.changed();
+  }
+
   /** Send the next prompt of a session if its agent is ready for it. */
   async flush(sessionId) {
     const item = this.items.find((i) => i.sessionId === sessionId);

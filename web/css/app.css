@@ -555,6 +555,47 @@ textarea.input {
   text-align: left;
 }
 
+/* deleting shows on hover, in place of the status; on a phone it is in the session's header */
+.session-item {
+  position: relative;
+}
+.session-del {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  background: var(--bg-raised);
+  opacity: 0;
+  pointer-events: none;
+}
+.session-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .session-item:hover .session-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (hover: none) {
+  .session-del {
+    display: none;
+  }
+}
+.close-dialog p {
+  margin: 0 0 12px;
+}
+.close-dialog .close-warn {
+  color: var(--danger);
+}
+.btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .session-row:hover {
   background: var(--bg-hover);
 }

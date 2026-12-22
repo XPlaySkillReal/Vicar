@@ -57,6 +57,13 @@ export class Tasks {
     return task;
   }
 
+  /** You closed the session: its open task will not finish any more. */
+  closed(sessionId) {
+    const open = this.items.filter((t) => t.sessionId === sessionId && ['sent', 'working', 'blocked'].includes(t.state));
+    for (const t of open) t.state = 'dismissed';
+    if (open.length) this.save();
+  }
+
   dismiss(id) {
     const t = this.items.find((x) => x.id === id);
     if (t) {

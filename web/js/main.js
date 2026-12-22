@@ -5,6 +5,7 @@ import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
+import { askCloseSession } from './views/close-session.js';
 import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
 import { openSettings } from './views/settings.js';
@@ -463,19 +464,19 @@ function renderSessions() {
         if (p.agent) total++;
         const active = state.view.kind === 'session' && state.view.id === p.id;
         const where = tildify(p.cwd) ?? '';
-        rows.push(
-          h(
-            'button.session-row' + (active ? '.active' : ''),
-            {
-              role: 'listitem',
-              title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''}${p.topic && p.title ? ` · ${p.title}` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
-              onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
-            },
-            h('span.glyph', glyph(p.agent)),
-            h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', where || agentName(p.agent))),
-            h('span.row', { style: { gap: '6px' } }, p.status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${p.status}`, { title: tr(p.status) })),
-          ),
+        const row = h(
+          'button.session-row' + (active ? '.active' : ''),
+          {
+            title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''}${p.topic && p.title ? ` · ${p.title}` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
+            onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
+          },
+          h('span.glyph', glyph(p.agent)),
+          h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', where || agentName(p.agent))),
+          h('span.row', { style: { gap: '6px' } }, p.status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${p.status}`, { title: tr(p.status) })),
         );
+        const name = sessionTitle(p);
+        const del = m.status === 'online' && h('button.icon-btn.session-del', { type: 'button', title: tr('Delete session'), 'aria-label': tr('Delete “{name}”?', { name }), onclick: () => askCloseSession(p.id) }, icon('trash'));
+        rows.push(h('div.session-item', { role: 'listitem' }, row, del || null));
       }
     }
     const err = m.status !== 'online' ? (m.error ?? (m.status === 'connecting' ? tr('Connecting…') : tr(m.status))) : null;

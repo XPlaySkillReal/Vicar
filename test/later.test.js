@@ -80,3 +80,23 @@ test('send when done: sent at once when the agent is free, cancel works, errors 
   assert.throws(() => later.add('local/w1:p1', '   '), /Empty/);
   later.close();
 });
+
+test('closing a session drops what waits for it and its open task', async () => {
+  const { Tasks } = await import('../src/orchestrator/tasks.js');
+  const { tempDir } = await import('./helpers.js');
+  const later = new Later({ fleet: fakeFleet('working'), send: async () => {} });
+  later.add('local/w1:p1', 'one');
+  later.drop('local/w9:p9');
+  assert.equal(later.list().length, 1);
+  later.drop('local/w1:p1');
+  assert.deepEqual(later.list(), []);
+  later.close();
+
+  const tasks = new Tasks(`${tempDir('vicar-tasks-')}/tasks.json`);
+  const done = tasks.create({ sessionId: 'a', sessionLabel: 'x', text: 'done before' });
+  done.state = 'done';
+  tasks.create({ sessionId: 'a', sessionLabel: 'x', text: 'open' });
+  tasks.create({ sessionId: 'b', sessionLabel: 'x', text: 'other' });
+  tasks.closed('a');
+  assert.deepEqual(tasks.recent().map((t) => t.text), ['other', 'done before']);
+});

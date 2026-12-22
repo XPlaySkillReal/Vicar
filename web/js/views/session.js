@@ -7,6 +7,7 @@ import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, t
 import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
+import { askCloseSession } from './close-session.js';
 import { AttachTray } from './attach.js';
 import { tr } from '../i18n.js';
 
@@ -115,6 +116,7 @@ export class SessionView {
       this.head,
       this.modeSeg,
       h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
+      (this.closeBtn = h('button.btn.small.ghost', { title: tr('Delete session'), 'aria-label': tr('Delete session'), onclick: () => askCloseSession(this.id) }, icon('trash'))),
     );
     this.pre = h('pre');
     // Scrollback above the live screen, one element per line so that loading
@@ -324,6 +326,7 @@ export class SessionView {
 
   renderHead() {
     const s = this.session;
+    this.closeBtn.hidden = !s || Boolean(s.orchestrator) || s.machine.status !== 'online';
     if (!s) {
       clear(this.head, h('h1', tr('Session not found')), h('div.sub', tr('It may have been closed. Pick another one on the left.')));
       this.glyph.textContent = '?';

@@ -795,6 +795,17 @@ export async function createApp() {
     }
     return { ok: true };
   });
+  // You close a session yourself (the web UI asked first).
+  r.on('DELETE', '/api/sessions/:id', async (ctx) => {
+    const { machine, paneId } = findSession(ctx.params.id);
+    if (orchestrator.brain.isOwnPane(machine.id, paneId)) throw httpError(400, tr('This is the orchestrator itself. Use “New conversation” to start it afresh.'));
+    await machine.call('pane.close', { pane_id: paneId });
+    later.drop(ctx.params.id);
+    tasks.closed(ctx.params.id);
+    questions.clear(ctx.params.id);
+    await machine.refresh().catch(() => {});
+    return { ok: true };
+  });
   r.on('POST', '/api/sessions/:id/focus', async (ctx) => {
     const { machine, paneId } = findSession(ctx.params.id);
     await machine.call('pane.focus', { pane_id: paneId });
