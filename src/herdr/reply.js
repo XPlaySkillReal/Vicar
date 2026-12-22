@@ -9,10 +9,10 @@ import { parseChat } from '../../web/js/chat-parse.js';
 /**
  * The agent's last reply in `screen` (plain text, scrollback included), at
  * most `max` characters (the end is kept: agents sum up last). Tool calls
- * in between are counted, not quoted.
+ * in between are counted, not quoted. `history`: Claude Code's transcript instead.
  */
-export function lastReply(screen, agent = '', { max = 1500, prompts = [] } = {}) {
-  const { blocks } = parseChat({ screen, agent, prompts });
+export function lastReply(screen, agent = '', { max = 1500, prompts = [], history = '' } = {}) {
+  const { blocks } = parseChat({ screen, agent, prompts, ...(history ? { history, source: 'transcript' } : {}) });
   const after = blocks.slice(blocks.findLastIndex((b) => b.kind === 'user' || b.kind === 'peer') + 1);
   // The screen can start in the middle of a long prompt nobody marked as one:
   // what stands above the agent's own first message is not its reply.

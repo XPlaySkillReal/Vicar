@@ -4,7 +4,8 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import { HerdrError } from '../herdr/rpc.js';
-import { openPane, readPane } from '../herdr/pane.js';
+import { openPane } from '../herdr/pane.js';
+import { readRecent } from '../herdr/recent.js';
 import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, HARNESSES, checkChoice, detectHarnesses, harnessLabel, startOptions } from './harnesses.js';
 import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
@@ -119,7 +120,7 @@ function pickMachine(fleet, ref) {
 }
 
 async function readTail(machine, paneId, lines = 40, agent = true) {
-  return cleanTerminalText(await readPane(machine, paneId, { agent, source: 'recent_unwrapped', lines }), 4000);
+  return cleanTerminalText(await readRecent(machine, paneId, { agent, lines }), 4000);
 }
 
 /** Hand a prompt to an agent. `words` is what it gets; the task ledger keeps the text as the orchestrator wrote it. */
@@ -205,8 +206,7 @@ const IMPL = {
 
   async read_session({ session, lines = 80 }, { fleet }) {
     const { machine, session: s } = fleet.resolve(session);
-    const res = await machine.call('agent.read', { target: s.paneId, source: 'recent_unwrapped', lines: Math.min(Math.max(lines, 10), 400) });
-    const text = cleanTerminalText(res.read?.text ?? '');
+    const text = cleanTerminalText(await readRecent(machine, s.paneId, { lines: Math.min(Math.max(lines, 10), 400) }));
     return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}`;
   },
 

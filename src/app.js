@@ -16,8 +16,7 @@ import { Questions } from './herdr/questions.js';
 import { Later } from './herdr/later.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './herdr/usage.js';
-import { lastReply } from './herdr/reply.js';
-import { readPane } from './herdr/pane.js';
+import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
@@ -192,9 +191,11 @@ export async function createApp() {
     const { machine, paneId } = fleet.locate(session.id);
     let reply = { text: '', tools: 0 };
     if (machine) {
-      const screen = await readPane(machine, paneId, { source: 'recent_unwrapped', lines: 200 });
-      usage.observe(session, screen);
-      reply = lastReply(screen, session.agent ?? '', { prompts: machine.promptsFor?.(paneId) ?? [] });
+      reply = await readReply(machine, paneId, {
+        agent: session.agent ?? '',
+        prompts: machine.promptsFor?.(paneId) ?? [],
+        onScreen: (screen) => usage.observe(session, screen),
+      });
     }
     const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
     const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
