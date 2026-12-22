@@ -79,7 +79,7 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Start an agent yourself** with the + next to *Sessions*: folder, machine, agent and, if you like, a first task. It works without the orchestrator.
 
-**Go direct.** Click a session to see its terminal live, send it a message or press keys. A session with an answer you have not read is marked *New* until you open it, on all your devices.
+**Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. A session with an answer you have not read is marked *New* until you open it, on all your devices.
 
 **Answer questions.** When an agent is blocked, Vicar reads the question off the screen, says it, and shows the options as buttons. It never picks one on its own.
 

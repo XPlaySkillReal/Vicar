@@ -41,6 +41,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - Host keys are pinned as SHA-256 fingerprints. The first connection is refused until you confirm the fingerprint in the UI. A changed key is refused and reported as a mismatch.
 - Remote herdr sockets are reached with OpenSSH stream-local forwarding, so nothing listens on a TCP port and nothing is installed on the remote side.
 - **Reading Claude Code's transcript** runs one fixed read-only `sh` command over the same connection (`wc` and `tail` on `~/.claude/projects/*/<session id>.jsonl`). The session id comes from herdr and must be a plain hex-and-dash id before it goes into the command. Only for sessions you open in the web UI, and only for Claude Code.
+- **Changes** (what git says about a session's folder) also runs one fixed read-only `sh` command, only when you open that view, with external diff tools, text converters and the file system monitor of the project's git config switched off.
 - "System ssh" machines leave all credentials to your OpenSSH setup. Vicar stores only the target name.
 
 ## The orchestrator's reach

@@ -65,6 +65,14 @@ test('a session started from the page: its prompt goes out as written, and what 
   assert.equal(world.calls.filter(([m]) => m === 'agent.start').length, 1);
 });
 
+test('the changes route answers for the session it is asked about', async () => {
+  const none = await v.api('GET', `/api/sessions/${CLAUDE}/changes`);
+  assert.equal(none.status, 409);
+  assert.match(none.body.error, /not in a git repository/);
+  assert.equal((await v.api('GET', `/api/sessions/${CLAUDE}/changes?commit=HEAD;id`)).status, 400);
+  assert.equal((await v.api('GET', '/api/sessions/local%2Fgone/changes')).status, 404);
+});
+
 test('folders to offer: open sessions first, then known projects, of that machine only', async () => {
   const { knownFolders } = await import('../web/js/views/new-session.js');
   const s = (id, cwd, over = {}) => ({ machine: { id }, cwd, agent: 'claude', ...over });

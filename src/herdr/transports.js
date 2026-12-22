@@ -254,7 +254,7 @@ export class SshTransport extends EventEmitter {
         stream.on('close', (code) => {
           clearTimeout(timer);
           if (code === 0 || code === undefined || code === null) resolve(out);
-          else reject(new Error(errOut.trim() || `Remote command exited with ${code}`));
+          else reject(Object.assign(new Error(errOut.trim() || `Remote command exited with ${code}`), { exitCode: code }));
         });
       });
     });

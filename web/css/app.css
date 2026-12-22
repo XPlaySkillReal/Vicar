@@ -3686,3 +3686,101 @@ textarea.input.sf-input {
 .cv-live.carded {
   display: none;
 }
+
+/* ---------- what changed in a session's folder ---------- */
+
+.chg {
+  padding: 14px 16px 24px;
+  font-family: var(--font-body, inherit);
+  white-space: normal;
+}
+
+.chg-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.chg-bar .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chg-bar .grow .icon {
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.chg-head {
+  margin: 22px 0 8px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.chg-file {
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.chg-file summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chg-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chg-add {
+  color: var(--ok, #6a9f5b);
+}
+
+.chg-del {
+  color: var(--danger);
+}
+
+.chg-body,
+.chg-commit {
+  padding: 0 8px 8px;
+}
+
+.chg-lines {
+  overflow-x: auto;
+  font: 12.5px/1.5 ui-monospace, Menlo, monospace;
+  white-space: pre;
+}
+
+.chg-line {
+  width: max-content;
+  min-width: 100%;
+  padding: 0 6px;
+}
+
+.chg-line:empty::after {
+  content: ' ';
+}
+
+.chg-line.add {
+  background: color-mix(in srgb, var(--ok, #6a9f5b) 16%, transparent);
+}
+
+.chg-line.del {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+
+.chg-line.at {
+  margin-top: 4px;
+  color: var(--text-faint);
+}

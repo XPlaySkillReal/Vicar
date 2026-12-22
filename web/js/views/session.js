@@ -9,6 +9,7 @@ import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
 import { askCloseSession } from './close-session.js';
 import { AttachTray } from './attach.js';
+import { ChangesPane } from './changes.js';
 import { draftFiles, draftText, keepText } from '../drafts.js';
 import { tr } from '../i18n.js';
 
@@ -102,6 +103,7 @@ export class SessionView {
     this.ctx = ctx;
     // chat: the conversation laid out to read; screen: the terminal as it is;
     // history: all of it as plain text. Chat and screen read the same.
+    // changes: what git says about its folder; the screen is read on behind it.
     this.view = localStorage.getItem(VIEW_PREF) || 'chat';
     this.mode = this.view === 'history' ? 'history' : 'screen';
     this.unsubs = [];
@@ -141,6 +143,7 @@ export class SessionView {
     this.term.addEventListener('scroll', () => {
       // Our own jump to the bottom reports a frame late, when the box below
       // may have grown again: still at the bottom as far as you are concerned.
+      if (this.shown === 'changes') return;
       if (this.term.scrollTop === this.autoTop) this.stuck = true;
       else this.stuck = this.term.scrollHeight - this.term.scrollTop - this.term.clientHeight < 40;
       this.maybeMore();
@@ -305,8 +308,9 @@ export class SessionView {
     const set = (v) => {
       const before = this.shown;
       this.view = v;
-      localStorage.setItem(VIEW_PREF, v);
+      if (v !== 'changes') localStorage.setItem(VIEW_PREF, v); // a look, not a preference
       this.stuck = true;
+      this.latestBtn.hidden = true;
       this.renderMode();
       if ((v === 'history') === (this.mode === 'history')) {
         // Same data, another way to show it.
@@ -328,6 +332,7 @@ export class SessionView {
         : null,
       h('button', { class: shown === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Terminal')),
       h('button', { class: shown === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Everything so far, as plain text') }, tr('History')),
+      h('button', { class: shown === 'changes' ? 'on' : '', onclick: () => set('changes'), title: tr('What changed in its folder, from git') }, tr('Changes')),
     );
   }
 
@@ -357,6 +362,8 @@ export class SessionView {
     }
     this.glyph.textContent = glyph(s.agent);
     this.markSeen(s);
+    if (this.lastStatus === 'working' && s.status !== 'working' && this.shown === 'changes') this.changes?.load();
+    this.lastStatus = s.status;
     const status = shownStatus({ ...s, unread: false }); // it is open: read
     const where = [s.machine.label, s.workspace.label, tildify(s.cwd)].filter(Boolean).join(' · ');
     clear(
@@ -409,10 +416,20 @@ export class SessionView {
   }
 
   redraw() {
+    if (this.shown === 'changes') return this.showChanges();
     if (this.shown === 'chat') this.renderChat();
     else this.renderTerminal();
     if (this.stuck) this.toBottom();
     else this.maybeMore();
+  }
+
+  /** Read when you open it, and again when a turn ends. */
+  showChanges() {
+    this.changes ??= new ChangesPane(this.id);
+    if (this.term.contains(this.changes.el)) return;
+    clear(this.term, this.changes.el);
+    this.term.scrollTop = 0;
+    this.changes.load();
   }
 
   renderTerminal() {
@@ -502,7 +519,7 @@ export class SessionView {
 
   /** Near the top of what is loaded: ask for more. */
   maybeMore() {
-    if (!this.more || this.moreAsked || this.term.scrollTop > 800) return;
+    if (this.shown === 'changes' || !this.more || this.moreAsked || this.term.scrollTop > 800) return;
     this.moreAsked = true;
     this.grown = true;
     this.ctx.socket.send({ type: 'more' });
@@ -523,7 +540,7 @@ export class SessionView {
 
   /** Scrolled up past everything Vicar has: page the agent's own view back. */
   pastTop() {
-    if (this.term.scrollTop > 0 || this.mode !== 'screen' || !this.session?.agent) return;
+    if (this.shown === 'changes' || this.term.scrollTop > 0 || this.mode !== 'screen' || !this.session?.agent) return;
     // Only once Vicar has nothing more of its own; a transcript is all of it.
     if (this.more || this.source === 'transcript') return;
     const now = Date.now();
@@ -547,6 +564,7 @@ export class SessionView {
   }
 
   toBottom() {
+    if (this.shown === 'changes') return;
     this.term.scrollTop = this.term.scrollHeight;
     this.autoTop = this.term.scrollTop;
   }

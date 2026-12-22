@@ -17,6 +17,7 @@ import { Later } from './herdr/later.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './herdr/usage.js';
 import { readPane } from './herdr/pane.js';
+import { readChanges, readCommit } from './herdr/changes.js';
 import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
@@ -839,6 +840,18 @@ export async function createApp() {
     orchestrator.detach(ctx.params.id);
     attachments.remove(ctx.params.id);
     return { ok: true };
+  });
+  // What changed in its folder (git), or what one of its last commits did.
+  r.on('GET', '/api/sessions/:id/changes', async (ctx) => {
+    const { machine, agent, pane } = findSession(ctx.params.id);
+    const dir = agent?.foreground_cwd ?? agent?.cwd ?? pane?.foreground_cwd ?? pane?.cwd ?? null;
+    const commit = ctx.query.get('commit');
+    if (commit !== null && !/^[0-9a-f]{4,64}$/.test(commit)) throw httpError(400, 'Not a commit.');
+    try {
+      return commit ? await readCommit(machine, dir, commit) : await readChanges(machine, dir);
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
   });
   // Stopped at its usage limit: go on once that resets.
   r.on('POST', '/api/sessions/:id/continue', async (ctx) => {
