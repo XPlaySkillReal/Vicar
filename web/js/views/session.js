@@ -9,6 +9,7 @@ import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
 import { askCloseSession } from './close-session.js';
 import { AttachTray } from './attach.js';
+import { draftFiles, draftText, keepText } from '../drafts.js';
 import { tr } from '../i18n.js';
 
 const VIEW_PREF = 'vicar.sessionView';
@@ -174,11 +175,8 @@ export class SessionView {
         }
       },
       oninput: () => {
-        // Measuring shrinks the box for a moment, the terminal above grows and
-        // the browser cuts its scroll position: put it back at the bottom.
-        this.box.style.height = 'auto';
-        this.box.style.height = Math.min(200, this.box.scrollHeight + 2) + 'px';
-        if (this.stuck) this.toBottom();
+        keepText(this.id, this.box.value);
+        this.fitBox();
       },
     });
     this.sendBtn = h('button.btn.primary', { 'aria-label': tr('Send'), onclick: () => this.send() }, icon('send'), h('span.hide-narrow', tr('Send')));
@@ -192,7 +190,7 @@ export class SessionView {
     this.laterBox = h('div.later-list');
     const compose = h('div.session-compose');
     // Files go into the agent's folder; their paths go with the prompt.
-    this.tray = new AttachTray({ dropZone: compose, pasteTarget: this.box, onChange: () => this.stuck && this.toBottom() });
+    this.tray = new AttachTray({ dropZone: compose, pasteTarget: this.box, keep: draftFiles(id), onChange: () => this.stuck && this.toBottom() });
     clear(
       compose,
       this.laterBox,
@@ -216,6 +214,7 @@ export class SessionView {
       on('screen', (_v, msg) => this.onScreen(msg)),
       on('rewatch', () => this.watch()),
     );
+    this.box.value = draftText(id);
     this.renderHead();
     this.renderMode();
     this.renderAsk();
@@ -247,7 +246,25 @@ export class SessionView {
     this.card.choose(Number(ev.key) - 1);
   }
 
+  /** The box grows with its text. */
+  fitBox() {
+    // Measuring shrinks the box for a moment, the terminal above grows and
+    // the browser cuts its scroll position: put it back at the bottom.
+    this.box.style.height = 'auto';
+    this.box.style.height = Math.min(200, this.box.scrollHeight + 2) + 'px';
+    if (this.stuck) this.toBottom();
+  }
+
+  /** It is sent; what you typed meanwhile stays. */
+  sent(text) {
+    if (draftText(this.id) === text) keepText(this.id, '');
+    if (this.box.value !== text) return;
+    this.box.value = '';
+    this.box.style.height = '44px';
+  }
+
   mounted() {
+    if (this.box.value) this.fitBox();
     // With a question open, the keys answer it; otherwise you can type right away.
     if (matchMedia('(pointer: fine)').matches && !this.card) this.box.focus();
   }
@@ -547,8 +564,7 @@ export class SessionView {
       this.agentPages = 0;
       this.latestBtn.hidden = true;
       this.stuck = true;
-      this.box.value = '';
-      this.box.style.height = '44px';
+      this.sent(text);
     } catch (err) {
       if (err.code === 'agent_blocked') toast(tr('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).'), { level: 'warn' });
       else toastError(err);
@@ -585,8 +601,7 @@ export class SessionView {
       if (!text.trim() && !attachments.length) return;
       await post(`/api/sessions/${encodeURIComponent(this.id)}/later`, { text, attachments });
       this.tray.clear();
-      this.box.value = '';
-      this.box.style.height = '44px';
+      this.sent(text);
     } catch (err) {
       toastError(err);
     } finally {

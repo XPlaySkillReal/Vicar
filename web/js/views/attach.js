@@ -103,11 +103,14 @@ export function sentFiles(list) {
  * server for your next message; otherwise `ids()` names them for a prompt.
  */
 export class AttachTray {
-  constructor({ to = null, dropZone, pasteTarget, onChange = () => {} }) {
+  constructor({ to = null, dropZone, pasteTarget, keep = null, onChange = () => {} }) {
     this.to = to;
     this.onChange = onChange;
-    this.items = []; // { key, name, type, size, preview?, progress?, id?, error? }
-    this.uploads = new Set();
+    // `keep` (drafts.js) outlives this tray, uploads under way included.
+    // items: { key, name, type, size, preview?, progress?, id?, error? }
+    this.kept = Boolean(keep);
+    this.store = keep ?? { items: [], uploads: new Set(), view: null };
+    this.store.view = this;
     this.removed = new Set(); // ids removed here, until the server's list catches up
     this.el = h('div.att-tray', { hidden: true });
     this.picker = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => this.add([...this.picker.files]) });
@@ -129,6 +132,18 @@ export class AttachTray {
       });
     }
     this.render();
+  }
+
+  get items() {
+    return this.store.items;
+  }
+
+  set items(list) {
+    this.store.items = list;
+  }
+
+  get uploads() {
+    return this.store.uploads;
   }
 
   bindDrop(zone) {
@@ -164,6 +179,7 @@ export class AttachTray {
   }
 
   add(files) {
+    const { store } = this;
     this.picker.value = '';
     for (const file of files) {
       if (this.count() >= MAX_FILES) {
@@ -181,7 +197,7 @@ export class AttachTray {
         to: this.to,
         onProgress: (p) => {
           item.progress = p;
-          this.render();
+          store.view?.render();
         },
       })
         .then((meta) => {
@@ -193,8 +209,8 @@ export class AttachTray {
           item.error = err.message;
         })
         .finally(() => {
-          this.uploads.delete(job);
-          this.render();
+          store.uploads.delete(job);
+          store.view?.render();
         });
       this.uploads.add(job);
     }
@@ -271,6 +287,7 @@ export class AttachTray {
 
   dispose() {
     this.unsubs.forEach((u) => u());
-    this.clear();
+    if (this.store.view === this) this.store.view = null;
+    if (!this.kept) this.clear();
   }
 }

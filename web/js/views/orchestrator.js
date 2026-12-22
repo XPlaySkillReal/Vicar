@@ -7,6 +7,7 @@ import { AttachTray, sentFiles } from './attach.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
+import { draftText, keepText } from '../drafts.js';
 import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
@@ -158,6 +159,7 @@ export class OrchestratorView {
   }
 
   mounted() {
+    this.setText(draftText('orchestrator'));
     this.scrollToEnd(true);
     if (matchMedia('(pointer: fine)').matches) this.input.focus();
     this.takeDraft();
@@ -172,6 +174,7 @@ export class OrchestratorView {
   /** The box grows with its text, so a longer message can be read before it goes. */
   setText(text) {
     if (this.input.value !== text) this.input.value = text;
+    keepText('orchestrator', text);
     if (!text.trim()) this.spoken = false;
     this.input.style.height = '';
     if (text) this.input.style.height = `${Math.min(180, this.input.scrollHeight + 2)}px`;

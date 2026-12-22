@@ -9,6 +9,7 @@ import { askCloseSession } from './views/close-session.js';
 import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
 import { openSettings } from './views/settings.js';
+import { pruneDrafts } from './drafts.js';
 import { getLanguage, setLanguage, tr } from './i18n.js';
 
 const root = document.getElementById('root');
@@ -361,6 +362,7 @@ function buildShell() {
   });
 
   on(['fleet', 'view'], renderSessions);
+  on('fleet', () => pruneDrafts(state.fleet.tree));
   on('unlocked', renderLocked);
   on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
   on(['souffleur', 'settings', 'view'], renderSoufItem);
