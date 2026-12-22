@@ -27,7 +27,7 @@ export const state = {
 };
 
 /** True inside the Vicar phone app (its web view says so in the user agent). */
-export const inApp = /\bVicarApp\//.test(navigator.userAgent);
+export const inApp = /\bVicarApp\//.test(globalThis.navigator?.userAgent);
 
 export function set(key, value) {
   state[key] = value;

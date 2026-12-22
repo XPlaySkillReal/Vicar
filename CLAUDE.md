@@ -27,7 +27,7 @@ All variables: `node bin/vicar.js help` and the README.
 
 ```sh
 npm run check                     # syntax of every server and web file
-npm test                          # all tests, about 30 s
+npm test                          # all tests, about 30 s; GitHub runs them on every push
 node --test test/cache.test.js    # one file
 ```
 
