@@ -5,6 +5,7 @@ import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
+import { askNewSession } from './views/new-session.js';
 import { askCloseSession } from './views/close-session.js';
 import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
@@ -336,7 +337,7 @@ function buildShell() {
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
     h('nav.nav', orchItem, soufItem),
     locked,
-    h('div.side-section', h('span', tr('Sessions')), sessionCount),
+    h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
     h('div.side-filter', filter),
     sessions,
     h(

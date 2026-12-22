@@ -750,6 +750,35 @@ export async function createApp() {
     return { ok: true };
   });
 
+  // Start an agent yourself. Answers as soon as its pane is there; it gets
+  // the prompt once it is ready.
+  r.on('POST', '/api/sessions', async (ctx) => {
+    const b = ctx.body ?? {};
+    const args = {};
+    for (const k of ['machine', 'cwd', 'kind', 'name', 'model', 'effort', 'prompt']) {
+      if (b[k] !== undefined && typeof b[k] !== 'string') throw httpError(400, `${k} must be text`);
+      if (b[k]?.trim()) args[k] = k === 'prompt' ? b[k] : b[k].trim();
+    }
+    args.kind ??= 'default';
+    if (!/^[/~]/.test(args.cwd ?? '')) throw httpError(400, tr('Give the folder as a full path, or starting with ~.'));
+    let session = null;
+    let started;
+    const pane = new Promise((resolve) => (started = resolve));
+    const done = orchestrator.runner.startForUser(args, {
+      onStarted: (id) => started((session = id)),
+      // At a sign-in or another startup dialog: the prompt goes out after it.
+      onBlocked: (id) => args.prompt && later.add(id, args.prompt, { task: true }),
+    });
+    // Once the page has its answer, what goes wrong is a notice.
+    done.catch((err) => session && notice(err.message, { speak: false, level: 'warn' }));
+    try {
+      await Promise.race([pane, done]);
+    } catch (err) {
+      throw httpError(400, err.message);
+    }
+    return { session };
+  });
+
   // Direct session control from the UI (no orchestrator involved)
   r.on('POST', '/api/sessions/:id/prompt', async (ctx) => {
     const { machine, paneId, agent } = findSession(ctx.params.id);

@@ -243,7 +243,7 @@ const IMPL = {
     return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
   },
 
-  async start_agent({ machine: machineRef, kind: wanted, cwd, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor }) {
+  async start_agent({ machine: machineRef, kind: wanted, cwd, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor, onStarted, onBlocked }) {
     const machine = pickMachine(fleet, machineRef);
     const kind = wanted === 'default' ? await defaultKind(machine, settings, hostFor) : wanted;
     if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
@@ -280,9 +280,12 @@ const IMPL = {
       paneId = res.root_pane.pane_id;
     }
 
+    const sessionId = `${machine.id}/${paneId}`;
     let ready;
     try {
       await startInPane(machine, { name: agentName, kind, paneId, args: [...start.args, ...args] });
+      if (onStarted) await machine.refresh().catch(() => {});
+      onStarted?.(sessionId);
       // Started where the user asked: its "trust this folder?" question gets a yes.
       ready = await readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 });
     } catch (err) {
@@ -290,9 +293,9 @@ const IMPL = {
       throw err;
     }
     await machine.refresh().catch(() => {});
-    const sessionId = `${machine.id}/${paneId}`;
     const who = `${harnessLabel(kind)} as "${agentName}"`;
     if (ready === 'blocked') {
+      onBlocked?.(sessionId);
       const tail = await readTail(machine, paneId, 30);
       return `Started ${who} (session ${sessionId}) but it is waiting at a startup dialog before it can take prompts:\n${tail}\nAsk the user how to answer it.`;
     }
@@ -500,6 +503,16 @@ export class ToolRunner {
    */
   constructor(ctx) {
     this.ctx = ctx;
+  }
+
+  /**
+   * Start an agent for the user, who asked for it in the web UI: nothing to
+   * confirm, and the prompt goes out as they wrote it. Throws with the reason.
+   * `onStarted(sessionId)`: its pane is there; `onBlocked`: it waits at a
+   * startup dialog and did not get the prompt.
+   */
+  startForUser(args, { onStarted, onBlocked } = {}) {
+    return IMPL.start_agent(args, { ...this.ctx, souffleur: null, onStarted, onBlocked });
   }
 
   async run(name, input, hooks = {}) {

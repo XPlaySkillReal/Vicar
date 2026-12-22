@@ -11,6 +11,7 @@ let v;
 before(async () => {
   v = await startVicar(world);
   await v.signIn();
+  await v.api('PUT', '/api/settings', { notifications: { report: 'off' } }); // no turns of the orchestrator
 });
 after(async () => {
   await v.stop();
@@ -45,4 +46,28 @@ test('an agent stopped at its limit: messages wait for the reset, and it can be 
   world.screens.set('w1:p1', usual);
   await v.api('POST', `/api/sessions/${CLAUDE}/later`, { text: 'next step' });
   await until(() => sent().includes('next step'));
+});
+
+test('a session started from the page: its prompt goes out as written, and what is wrong is said', async () => {
+  const task = 'Fix the login.\n  Keep the indentation.';
+  const { status, body } = await v.api('POST', '/api/sessions', { machine: 'local', cwd: '/srv/shop', kind: 'codex', name: 'Fix Login', prompt: task });
+  assert.equal(status, 200, body.error);
+  assert.equal(body.session, 'local/w2:p1');
+  assert.ok((await boot()).fleet.tree[0].workspaces.some((w) => w.panes.some((p) => p.id === body.session && p.name === 'fix-login')), 'listed at once');
+  const start = world.calls.find(([m]) => m === 'agent.start')[1];
+  assert.deepEqual([start.kind, start.name], ['codex', 'fix-login']);
+  await until(() => sent().includes(task), 10000);
+  await until(async () => (await boot()).tasks.some((t) => t.sessionId === body.session));
+
+  for (const bad of [{ cwd: 'relative' }, {}, { cwd: '/srv', kind: 'nonsense' }, { cwd: '/srv', machine: 'elsewhere' }, { cwd: ['/srv'] }]) {
+    assert.equal((await v.api('POST', '/api/sessions', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(world.calls.filter(([m]) => m === 'agent.start').length, 1);
+});
+
+test('folders to offer: open sessions first, then known projects, of that machine only', async () => {
+  const { knownFolders } = await import('../web/js/views/new-session.js');
+  const s = (id, cwd, over = {}) => ({ machine: { id }, cwd, agent: 'claude', ...over });
+  const projects = [{ machineId: 'a', cwd: '/p/old' }, { machineId: 'a', cwd: '/p/open' }, { machineId: 'b', cwd: '/p/b' }];
+  assert.deepEqual(knownFolders('a', [s('a', '/p/open'), s('b', '/x'), s('a', '/brain', { orchestrator: true }), s('a', '/sh', { agent: null })], projects), ['/p/open', '/p/old']);
 });

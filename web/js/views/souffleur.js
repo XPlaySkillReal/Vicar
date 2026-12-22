@@ -7,6 +7,7 @@ import { get, post, put, del } from '../api.js';
 import { state, on, tildify } from '../store.js';
 import { saveSettings } from '../main.js';
 import { toast, toastError } from '../toast.js';
+import { dialog } from '../dialog.js';
 import { diffText } from '../diff.js';
 import { tr } from '../i18n.js';
 
@@ -74,35 +75,6 @@ function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
   h('a', { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
-
-function dialog(title, body, { submit = tr('Save'), onSubmit, danger = false }) {
-  const close = () => {
-    backdrop.remove();
-    document.removeEventListener('keydown', onKey);
-  };
-  const onKey = (ev) => ev.key === 'Escape' && close();
-  const form = h(
-    'form.dialog.wide',
-    {
-      onsubmit: async (ev) => {
-        ev.preventDefault();
-        try {
-          await onSubmit();
-          close();
-        } catch (err) {
-          toastError(err);
-        }
-      },
-    },
-    h('h4', title),
-    body,
-    h('div.row', h('span.grow'), h('button.btn', { type: 'button', onclick: close }, tr('Cancel')), h(`button.btn${danger ? '' : '.primary'}`, { type: 'submit' }, submit)),
-  );
-  const backdrop = h('div.modal-backdrop', { onclick: (ev) => ev.target === backdrop && close() }, form);
-  document.addEventListener('keydown', onKey);
-  document.body.append(backdrop);
-  (form.querySelector('textarea, input') ?? form.querySelector('[type=submit]')).focus();
 }
 
 const confirmDelete = (what, run) => dialog(tr('Delete “{name}”?', { name: what }), h('p', tr('This cannot be undone.')), { submit: tr('Delete'), danger: true, onSubmit: run });
