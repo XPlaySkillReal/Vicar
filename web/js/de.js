@@ -1002,5 +1002,9 @@ export default {
   "Remove finished tasks from the list": "Fertige Aufgaben aus der Liste nehmen",
   "Show all {n}": "Alle {n} zeigen",
   "No tasks here.": "Hier ist keine Aufgabe.",
+  "Session or action…": "Sitzung oder Aktion…",
+  "Go to": "Gehe zu",
+  "No other session needs you.": "Keine andere Sitzung braucht dich.",
+  "Next session that needs you": "Nächste Sitzung, die dich braucht",
   "Which levels work depends on the model. Sessions that already run keep theirs.": "Welche Stufen gehen, hängt vom Modell ab. Laufende Sitzungen behalten ihre.",
 };

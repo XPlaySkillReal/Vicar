@@ -1,14 +1,17 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, brainLabel, findSession, tildify, inApp } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, allSessions, brainLabel, findSession, tildify, inApp } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
+import { matches, nextNeeding, sessionFields } from './find.js';
+import { openSwitcher } from './switcher.js';
 import { askNewSession } from './views/new-session.js';
 import { askCloseSession } from './views/close-session.js';
 import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
+import { openUsage } from './views/usage.js';
 import { openSettings } from './views/settings.js';
 import { pruneDrafts } from './drafts.js';
 import { getLanguage, setLanguage, tr } from './i18n.js';
@@ -338,7 +341,7 @@ function buildShell() {
     h('nav.nav', orchItem, soufItem),
     locked,
     h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
-    h('div.side-filter', filter),
+    h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+K)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
     sessions,
     h(
       'div.side-foot',
@@ -457,7 +460,7 @@ function renderSoufItem() {
 }
 
 function renderSessions() {
-  const q = shell.filter.value.trim().toLowerCase();
+  const q = shell.filter.value.trim();
   const out = [];
   let total = 0;
   let news = 0;
@@ -468,7 +471,7 @@ function renderSessions() {
         if (p.orchestrator) return false; // that one is the Orchestrator item at the top
         if (!p.agent && !q) return false; // plain shells only show up when searching
         if (!q) return true;
-        return [p.name, p.agent, w.label, m.label, p.cwd, p.title].some((v) => v && String(v).toLowerCase().includes(q));
+        return matches(q, sessionFields(p, w, m));
       });
       if (!panes.length) continue;
       rows.push(h('div.ws-label', { title: w.label }, w.label));
@@ -535,7 +538,39 @@ function route() {
   currentView.mounted?.();
 }
 
+/** The next session that waits for you or has an answer you have not read. */
+function goNext() {
+  const next = nextNeeding(allSessions());
+  if (next) navigate(`#/s/${encodeURIComponent(next.id)}`);
+  else toast(tr('No other session needs you.'), { timeout: 2500 });
+}
+
+function quickSwitch() {
+  openSwitcher({
+    navigate,
+    actions: [
+      { title: tr('Next session that needs you'), icon: 'focus', keys: 'Alt+J', run: goNext },
+      { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
+      { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },
+      { title: tr('Limits'), icon: 'gauge', run: () => openUsage() },
+      { title: 'Souffleur', icon: 'quill', run: () => navigate('#/souffleur') },
+      { title: tr('Memory'), icon: 'brain', run: () => navigate('#/memory') },
+      { title: tr('Settings'), icon: 'settings', run: () => openSettings() },
+    ],
+  });
+}
+
 function installShortcuts() {
+  window.addEventListener('keydown', (ev) => {
+    const free = !document.querySelector('.modal-backdrop:not(.sw-backdrop)');
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault();
+      if (free) quickSwitch();
+    } else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'KeyJ') {
+      ev.preventDefault();
+      if (free && !document.querySelector('.sw-backdrop')) goNext();
+    }
+  });
   // Hold Space to talk when no text field has focus.
   let spaceDown = false;
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));

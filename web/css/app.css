@@ -508,7 +508,15 @@ textarea.input {
 }
 
 .side-filter {
-  padding: 0 12px 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 8px 12px;
+}
+
+.side-filter .icon-btn {
+  width: 32px;
+  height: 32px;
 }
 
 .side-filter .input {
@@ -1654,7 +1662,7 @@ button.q-opt.q-decline:hover:not(:disabled) {
   overflow: hidden;
 }
 
-.task-who {
+.btn.task-who {
   height: auto;
   min-width: 0;
   padding: 0;
@@ -3836,5 +3844,69 @@ textarea.input.sf-input {
 
 .chg-line.at {
   margin-top: 4px;
+  color: var(--text-faint);
+}
+
+/* ---------- quick switcher (Ctrl+K) ---------- */
+
+.sw-backdrop {
+  place-items: start center;
+  align-items: flex-start;
+}
+
+.sw {
+  width: min(560px, calc(100vw - 24px));
+  margin-top: min(14vh, 120px);
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.sw-list {
+  max-height: min(52vh, 440px);
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.sw-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sw-item[aria-selected='true'] {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 18%, transparent));
+}
+
+.sw-item > .icon {
+  width: 18px;
+  height: 18px;
+  margin: 0 5px;
+}
+
+.sw-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.sw-text > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sw-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.sw-item kbd {
+  font-size: 12px;
   color: var(--text-faint);
 }
