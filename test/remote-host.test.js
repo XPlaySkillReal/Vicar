@@ -24,9 +24,10 @@ const { shQuote } = await import('../src/shell.js');
 const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { detectHarnesses } = await import('../src/orchestrator/harnesses.js');
 const { sha256Fingerprint } = await import('../src/crypto.js');
+const { newKeyPair } = await import('../src/herdr/keypair.js');
 
 const { Server, utils } = ssh2;
-const hostKey = utils.generateKeyPairSync('ed25519');
+const hostKey = newKeyPair();
 const fingerprint = sha256Fingerprint(utils.parseKey(hostKey.private).getPublicSSH());
 
 function startSsh() {

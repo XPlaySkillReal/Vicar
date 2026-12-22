@@ -11,12 +11,13 @@ import { tempDir, fakeHerdr } from './helpers.js';
 import { SshTransport, HostKeyError } from '../src/herdr/transports.js';
 import { herdrRequest } from '../src/herdr/rpc.js';
 import { sha256Fingerprint } from '../src/crypto.js';
+import { newKeyPair } from '../src/herdr/keypair.js';
 
 const { Server, utils } = ssh2;
 const dir = tempDir();
 const herdrSock = path.join(dir, 'herdr.sock');
-const hostKey = utils.generateKeyPairSync('ed25519');
-const userKey = utils.generateKeyPairSync('ed25519');
+const hostKey = newKeyPair();
+const userKey = newKeyPair();
 const userPub = utils.parseKey(userKey.public);
 const hostFingerprint = sha256Fingerprint(utils.parseKey(hostKey.private).getPublicSSH());
 
@@ -110,4 +111,11 @@ test('SSH transport: a connection reset during the handshake is one rejected con
     process.off('uncaughtException', onUncaught);
     srv.close();
   }
+});
+
+test('a new key can be read back, also when ssh2 first writes one that cannot', () => {
+  const good = newKeyPair('vicar@test');
+  assert.match(good.public, /^ssh-ed25519 \S+ vicar@test/);
+  const made = [{ private: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n', public: '' }, good];
+  assert.equal(newKeyPair('', () => made.shift()), good);
 });

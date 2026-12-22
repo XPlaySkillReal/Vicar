@@ -18,6 +18,7 @@ import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './atta
 import { Usage } from './herdr/usage.js';
 import { readPane } from './herdr/pane.js';
 import { readChanges, readCommit } from './herdr/changes.js';
+import { newKeyPair } from './herdr/keypair.js';
 import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
@@ -699,7 +700,7 @@ export async function createApp() {
   r.on('POST', '/api/keys/generate', () => {
     const existing = vault.getKey('default');
     if (existing) return { publicKey: existing.publicKey };
-    const pair = ssh2.utils.generateKeyPairSync('ed25519', { comment: `vicar@${os.hostname()}` });
+    const pair = newKeyPair(`vicar@${os.hostname()}`);
     vault.setKey('default', { privateKey: pair.private, publicKey: pair.public.trim() });
     return { publicKey: pair.public.trim() };
   });
