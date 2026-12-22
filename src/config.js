@@ -14,6 +14,7 @@ export const paths = {
   auth: path.join(DATA_DIR, 'auth.json'),
   vault: path.join(DATA_DIR, 'vault.json'),
   tasks: path.join(DATA_DIR, 'tasks.json'),
+  cache: path.join(DATA_DIR, 'cache.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
   souffleurDir: path.join(DATA_DIR, 'souffleur'),
   tlsDir: path.join(DATA_DIR, 'tls'),

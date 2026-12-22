@@ -152,8 +152,11 @@ function claudeHome() {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
-/** { file, size, from, data } of bytes from `from` (negative: that many from the end), or null. */
-async function localTail({ id, file, from }) {
+/**
+ * { file, size, age, from, data } of bytes from `from` (negative: that many from
+ * the end), at most `max`, or null. `age`: ms since the file was written.
+ */
+async function localTail({ id, file, from, max = Infinity }) {
   if (!file) {
     const root = path.join(claudeHome(), 'projects');
     for (const d of await fs.promises.readdir(root).catch(() => [])) {
@@ -165,21 +168,22 @@ async function localTail({ id, file, from }) {
     }
     if (!file) return null;
   }
-  const { size } = await fs.promises.stat(file).catch(() => ({ size: -1 }));
+  const { size, mtimeMs } = await fs.promises.stat(file).catch(() => ({ size: -1 }));
   if (size < 0) return null;
+  const age = Math.max(0, Date.now() - mtimeMs);
   const start = from < 0 ? Math.max(0, size + from) : from;
-  if (start >= size) return { file, size, from: start, data: '' };
+  if (start >= size) return { file, size, age, from: start, data: '' };
   const fh = await fs.promises.open(file, 'r');
   try {
-    const buf = Buffer.alloc(size - start);
+    const buf = Buffer.alloc(Math.min(size - start, max));
     const { bytesRead } = await fh.read(buf, 0, buf.length, start);
-    return { file, size, from: start, data: buf.subarray(0, bytesRead).toString('utf8') };
+    return { file, size, age, from: start, data: buf.subarray(0, bytesRead).toString('utf8') };
   } finally {
     await fh.close();
   }
 }
 
-async function sshTail(machine, { id, file, from }) {
+async function sshTail(machine, { id, file, from, max = Infinity }) {
   const transport = machine.transport;
   if (!transport?.exec) return null;
   const script = [
@@ -188,15 +192,17 @@ async function sshTail(machine, { id, file, from }) {
     '[ -n "$f" ] && [ -f "$f" ] || exit 3',
     `s=$(wc -c < "$f" | tr -d ' ')`,
     from < 0 ? `o=$(( s > ${-from} ? s - ${-from} : 0 ))` : `o=${from}`,
-    `printf '%s %s %s\\n' "$s" "$o" "$f"`,
-    `[ "$s" -gt "$o" ] && tail -c +$((o + 1)) "$f" | head -c $((s - o))`,
+    // Its age by that machine's own clock (GNU stat, else BSD's).
+    `m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || date +%s)`,
+    `printf '%s %s %s %s\\n' "$s" "$o" "$(( $(date +%s) - m ))" "$f"`,
+    `[ "$s" -gt "$o" ] && tail -c +$((o + 1)) "$f" | head -c ${Number.isFinite(max) ? `$(( s - o < ${max} ? s - o : ${max} ))` : '$((s - o))'}`,
     'exit 0',
   ].join('\n');
   const out = await transport.exec(shWrap(script), 20000);
   const nl = out.indexOf('\n');
-  const m = /^(\d+) (\d+) (.+)$/.exec(out.slice(0, nl));
+  const m = /^(\d+) (\d+) (-?\d+) (.+)$/.exec(out.slice(0, nl));
   if (!m) return null;
-  return { size: Number(m[1]), from: Number(m[2]), file: m[3], data: out.slice(nl + 1) };
+  return { size: Number(m[1]), from: Number(m[2]), age: Math.max(0, Number(m[3]) * 1000), file: m[4], data: out.slice(nl + 1) };
 }
 
 // --- rendering --------------------------------------------------------------------
@@ -238,10 +244,18 @@ function tag(text, name) {
   return m ? m[1].trim() : null;
 }
 
-function userText(text) {
-  const t = String(text);
+// Claude Code wraps what was pasted (every longer prompt Vicar sends, too) in
+// tags of its own; the words inside are the user's.
+const PASTED = /\n*<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">\n*/g;
+// What Claude Code itself puts into a user entry.
+const INTERNAL = /^\s*<(?:system-reminder|task-notification|local-command-|command-|bash-|user-prompt-submit-hook)/;
+
+function userText(text, { human = false } = {}) {
+  const raw = String(text);
+  const t = raw.replace(PASTED, (_all, _id, words, at) => (at ? '\n\n' : '') + words + '\n\n').trimEnd();
   if (!t.trim()) return [];
-  if (t.trimStart().startsWith('<')) {
+  if (t.length < raw.trimEnd().length && raw.trimStart().startsWith('<pasted_content')) return [block('❯ ', t)];
+  if (t.trimStart().startsWith('<') && (!human || INTERNAL.test(t))) {
     const cmd = tag(t, 'command-name');
     if (cmd) return [block('❯ ', [cmd, tag(t, 'command-args')].filter(Boolean).join(' '))];
     const bash = tag(t, 'bash-input');
@@ -354,11 +368,12 @@ export function entryBlocks(entry, tools = new Map()) {
   if (peer) return [peer];
   if (entry.type === 'user') {
     if (entry.isMeta || entry.isCompactSummary || entry.isVisibleInTranscriptOnly) return [];
-    if (typeof content === 'string') return userText(content);
+    const human = entry.origin?.kind === 'human';
+    if (typeof content === 'string') return userText(content, { human });
     if (!Array.isArray(content)) return [];
     const out = [];
     const text = content.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
-    if (text) out.push(...userText(text));
+    if (text) out.push(...userText(text, { human }));
     for (const p of content) {
       if (p.type !== 'tool_result') continue;
       if (tools.get(p.tool_use_id) === ASK || entry.toolUseResult?.questions) {
@@ -393,6 +408,16 @@ export function entryBlocks(entry, tools = new Map()) {
  * input box's rule nothing is conversation. All of them when none matches.
  */
 export function blocksAbove(blocks, screen) {
+  const short = []; // "● OK": too little to search for, but it can stand right before what is found
+  const before = (i) => {
+    for (const key of short.reverse()) {
+      let j = i;
+      while (j > 0 && !blocks[j - 1].key) j--; // tool output in between
+      if (blocks[j - 1]?.key !== key) break;
+      i = j - 1;
+    }
+    return i;
+  };
   for (const raw of String(screen).split('\n')) {
     const line = raw.trimEnd();
     if (/^\s*─{10,}/.test(line)) break;
@@ -400,12 +425,15 @@ export function blocksAbove(blocks, screen) {
     if (!m) continue;
     // Claude Code shortens the other session's name, so only its words count.
     const key = lineKey(m[1] === '›' ? m[2].replace(/^Message from @.+?:\s+/, '') : m[2]);
-    if (key.length < 6) continue;
+    if (key.length < 6) {
+      if (key) short.push(key);
+      continue;
+    }
     for (let i = blocks.length - 1; i >= 0; i--) {
       const k = blocks[i].key;
       const n = Math.min(k.length, key.length);
-      if (n >= 6 && k.slice(0, n) === key.slice(0, n)) return i;
+      if (n >= 6 && k.slice(0, n) === key.slice(0, n)) return before(i);
     }
   }
-  return blocks.length;
+  return before(blocks.length);
 }

@@ -336,8 +336,8 @@ export class SessionView {
       h(
         'div.row',
         { style: { gap: '10px' } },
-        h('h1', sessionTitle(s)),
-        s.name && s.agent ? h('span.badge', agentName(s.agent)) : null,
+        h('h1', { title: s.topic && s.title ? s.title : null }, sessionTitle(s)),
+        (s.topic || s.name) && s.agent ? h('span.badge', agentName(s.agent)) : null,
         h(`span.dot.${s.status}`),
         STATUS_LABEL[s.status] ? h(`span.status-text.${s.status}`, tr(STATUS_LABEL[s.status])) : null,
       ),

@@ -16,6 +16,7 @@ export class Fleet extends EventEmitter {
     this.machines = new Map();
     this.changeTimer = null;
     this.hidden = () => false;
+    this.topicOf = () => null; // what a session is about (topic.js)
     vault.on('unlocked', () => this.syncFromVault());
     vault.on('machines', () => this.syncFromVault());
     vault.on('locked', () => this.dropVaultMachines());
@@ -131,6 +132,7 @@ export class Fleet extends EventEmitter {
       status: a.agent_status ?? 'unknown',
       cwd: a.foreground_cwd ?? a.cwd ?? null,
       title: a.terminal_title_stripped ?? null,
+      topic: this.topicOf(machine, a),
       focused: Boolean(a.focused),
     };
   }
@@ -171,6 +173,7 @@ export class Fleet extends EventEmitter {
                 orchestrator: this.hidden(m.id, p.pane_id) || undefined,
                 cwd: p.foreground_cwd ?? p.cwd ?? null,
                 title: p.terminal_title_stripped ?? null,
+                topic: a ? this.topicOf(m, a) : null,
               };
             }),
         })),

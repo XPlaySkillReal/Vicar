@@ -14,6 +14,9 @@ import { parseChat } from '../../web/js/chat-parse.js';
 export function lastReply(screen, agent = '', { max = 1500, prompts = [] } = {}) {
   const { blocks } = parseChat({ screen, agent, prompts });
   const after = blocks.slice(blocks.findLastIndex((b) => b.kind === 'user' || b.kind === 'peer') + 1);
+  // The screen can start in the middle of a long prompt nobody marked as one:
+  // what stands above the agent's own first message is not its reply.
+  if (after[0]?.kind === 'text' && after[0].cont && after.slice(1).some((b) => b.kind === 'text' && !b.cont)) after.shift();
   let text = after
     .filter((b) => b.kind === 'text')
     .map((b) => b.text.trim())

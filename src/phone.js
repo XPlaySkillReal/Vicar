@@ -16,7 +16,7 @@ import path from 'node:path';
 import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
 import { httpError } from './auth.js';
-import { harnessLabel } from './orchestrator/harnesses.js';
+import { sessionLabel } from './herdr/topic.js';
 import { tr } from '../web/js/i18n.js';
 
 /**
@@ -221,10 +221,6 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
     },
     deviceList,
   };
-}
-
-function sessionLabel(session) {
-  return `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
 }
 
 function questionEvent(q) {

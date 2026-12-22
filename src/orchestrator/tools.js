@@ -444,7 +444,7 @@ const IMPL = {
 };
 
 function labelOf(s) {
-  return tr('{who} on {machine}', { who: `${s.agent ?? tr('session')}${s.name ? ` "${s.name}"` : ''}`, machine: s.machine });
+  return tr('{who} on {machine}', { who: `${s.agent ?? tr('session')}${s.topic ?? s.name ? ` "${s.topic ?? s.name}"` : ''}`, machine: s.machine });
 }
 
 /** Plain-language confirmation text for risky tools. */

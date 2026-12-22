@@ -252,7 +252,7 @@ function handleMessage(msg) {
       break;
     case 'agent-status':
       if (msg.to === 'blocked' && !(state.view.kind === 'session' && state.view.id === msg.session.id)) {
-        toast(tr('{who} on {machine} needs your input.', { who: msg.session.name || agentName(msg.session.agent), machine: msg.session.machine }), {
+        toast(tr('{who} on {machine} needs your input.', { who: sessionTitle(msg.session), machine: msg.session.machine }), {
           level: 'warn',
           kicker: tr('Blocked'),
           action: { label: tr('Open'), run: () => navigate(`#/s/${encodeURIComponent(msg.session.id)}`) },
@@ -468,7 +468,7 @@ function renderSessions() {
             'button.session-row' + (active ? '.active' : ''),
             {
               role: 'listitem',
-              title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
+              title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''}${p.topic && p.title ? ` · ${p.title}` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
               onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
             },
             h('span.glyph', glyph(p.agent)),

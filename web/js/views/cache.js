@@ -23,13 +23,21 @@ export function cacheChip(sessionId) {
   const working = findSession(sessionId)?.status === 'working';
   const warm = working || left > 0;
   const n = tokensText(c.tokens);
+  // Not seen by Vicar: it may have run out long ago.
+  if (!working && warm && c.estimated) {
+    return h('span.cache-chip', { title: tr('Vicar has not seen an answer in this session yet. After the next one it knows.') }, h('span.dot'), tr('Cache not measured yet'));
+  }
+  const lasts = span(c.lifetime);
+  const title = [
+    warm
+      ? tr('The next message reuses the conversation so far (about {n} tokens) from the cache, which is much cheaper. Every message renews it.', { n })
+      : tr('The next message reads the whole conversation (about {n} tokens) in again, which uses more of your limit.', { n }),
+    c.measured ? tr('It lasts about {time} (measured pauses: {n}).', { n: c.measured, time: lasts }) : tr('Vicar has not measured a pause yet and assumes it lasts {time}.', { time: lasts }),
+    c.estimated ? tr('Vicar did not see the last answer itself; it may be cold for longer.') : '',
+  ];
   return h(
     `span.cache-chip.${warm ? 'warm' : 'cold'}`,
-    {
-      title: warm
-        ? tr('The next message reuses the conversation so far (about {n} tokens) from the cache, which is much cheaper. Every message renews it.', { n })
-        : tr('The next message reads the whole conversation (about {n} tokens) in again, which uses more of your limit.', { n }),
-    },
+    { title: title.join(' ').trim() },
     h('span.dot'),
     working ? tr('Cache warm') : warm ? tr('Cache warm, {time} left', { time: span(left) }) : tr('Cache cold for {time}', { time: span(-left) }),
   );

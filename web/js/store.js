@@ -79,8 +79,9 @@ export function tildify(dir) {
   return dir?.replace(/^\/(root|home\/[^/]+)/, '~');
 }
 
+/** What a session is called: what it is about (topic.js on the server), else its name or agent. */
 export function sessionTitle(s) {
-  return s.name || agentName(s.agent);
+  return s.topic || s.name || agentName(s.agent);
 }
 
 /** Which agent the orchestrator runs as, and where. */

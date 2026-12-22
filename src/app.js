@@ -22,6 +22,7 @@ import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { CacheWatch } from './herdr/cache.js';
+import { Topics, sessionLabel } from './herdr/topic.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
@@ -61,6 +62,7 @@ export async function createApp() {
   const questions = new Questions({ fleet });
   const usage = new Usage({ fleet });
   const cache = new CacheWatch({ fleet });
+  new Topics({ fleet });
   // "Send when done": prompts that wait for an agent's turn to end.
   const attachments = new Attachments();
   const later = new Later({
@@ -167,7 +169,7 @@ export async function createApp() {
     }
     if (noticedRecently(`${session.id}:${to}`)) return;
     const n = settings.get().notifications;
-    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
+    const label = sessionLabel(session);
     const where = tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace });
     // A turn ended: "done", or "idle" when its pane was in view in herdr.
     if (from === 'working' && (to === 'done' || to === 'idle') && n.announceDone) {
@@ -208,7 +210,7 @@ export async function createApp() {
   // A limit warning on an agent's screen ("Usage limit reached · resets 4pm").
   usage.on('warning', ({ session, text }) => {
     const n = settings.get().notifications;
-    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
+    const label = sessionLabel(session);
     const at = { label, machine: session.machine, id: session.id, text };
     if (shouldReport(n, true)) orchestrator.notify(`[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`, { label: tr('{label} on {machine}: {text}', at) });
     else notice(tr('{label} on {machine}: {text}', at), { level: 'warn' });
@@ -217,7 +219,7 @@ export async function createApp() {
   function whereIs(session) {
     const machine = fleet.get(session.machineId);
     if (!machine) return null;
-    const label = `${session.agent ? harnessLabel(session.agent) : 'Agent'}${session.name ? ` ${session.name}` : ''}`;
+    const label = sessionLabel(session);
     return { machine, paneId: session.paneId, sessionId: session.id, label, machineLabel: session.machine, agent: session.agent };
   }
 

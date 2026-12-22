@@ -7,79 +7,148 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
-import { CacheWatch, cacheFrom } from '../src/herdr/cache.js';
+import { CacheWatch, START_LIFETIME, foundInCache, lastAnswer, lifetimeFrom } from '../src/herdr/cache.js';
 import { heldAnswer } from '../src/orchestrator/confirm.js';
 import { Orchestrator } from '../src/orchestrator/orchestrator.js';
 
 const HOUR = 3600e3;
+const MIN = 60e3;
 const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
-const T0 = Date.parse('2026-01-02T10:00:00Z');
-const answer = (at, { read = 0, h1 = 0, m5 = 0, ...extra } = {}) =>
+let made = 0;
+// Claude's own time and lifetime are nonsense here: Vicar must not use them.
+const answer = (read, written, extra = {}) =>
   JSON.stringify({
     type: 'assistant',
-    timestamp: new Date(at).toISOString(),
-    message: { role: 'assistant', content: [], usage: { input_tokens: 2, cache_read_input_tokens: read, cache_creation_input_tokens: h1 + m5, cache_creation: { ephemeral_1h_input_tokens: h1, ephemeral_5m_input_tokens: m5 } } },
+    timestamp: '2001-01-01T00:00:00Z',
+    message: { id: `m${++made}`, model: 'opus', content: [], usage: { input_tokens: 0, cache_read_input_tokens: read, cache_creation_input_tokens: written, cache_creation: { ephemeral_5m_input_tokens: written } } },
     ...extra,
-  });
-const compacted = JSON.stringify({ type: 'system', subtype: 'compact_boundary' });
+  }) + '\n';
+const compacted = JSON.stringify({ type: 'system', subtype: 'compact_boundary' }) + '\n';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('the last answer tells how long the cache lives', () => {
-  assert.deepEqual(cacheFrom([answer(T0, { h1: 900 }), answer(T0 + 5000, { read: 900, h1: 98 }), ''].join('\n')), { at: T0 + 5000, ttl: HOUR, tokens: 1000 });
-  assert.equal(cacheFrom(answer(T0, { read: 10, m5: 5 })).ttl, 300e3);
-  // An answer that only read: the lifetime comes from the one before.
-  assert.deepEqual(cacheFrom([answer(T0, { h1: 900 }), answer(T0 + 9000, { read: 900 })].join('\n')), { at: T0 + 9000, ttl: HOUR, tokens: 902 });
-  // Subagents, errors without usage and half lines do not count.
-  assert.equal(cacheFrom([answer(T0, { h1: 5 }), answer(T0 + 1, { h1: 5, isSidechain: true }), answer(T0 + 2), '{"type":"assistant","message":{"usage"'].join('\n')).at, T0);
-  assert.equal(cacheFrom('{"type":"user"}\n'), null);
-  // Compacted since: what is cached is no longer the conversation.
-  assert.deepEqual(cacheFrom([answer(T0, { h1: 5 }), compacted].join('\n')), { compacted: true });
-  assert.equal(cacheFrom([compacted, answer(T0, { h1: 5 })].join('\n')).at, T0);
+test('the size of the conversation comes from its last answer', () => {
+  const a = answer(0, 900);
+  const id = `m${made}`;
+  assert.deepEqual(lastAnswer(a), { tokens: 900, model: 'opus', answer: id });
+  // Subagents, answers without usage and half lines do not count.
+  assert.equal(lastAnswer(a + answer(5, 5, { isSidechain: true }) + answer(0, 0) + '{"type":"assistant","message":{"usage"').answer, id);
+  assert.equal(lastAnswer('{"type":"user"}\n'), null);
+  assert.deepEqual(lastAnswer(a + compacted), { compacted: true });
 });
 
-test('the watch follows sessions, turns and new conversations', async () => {
+test('whether the cache survived a pause shows in the next answer', () => {
+  const before = { tokens: 100000, model: 'opus' };
+  assert.equal(foundInCache(answer(99000, 2000) + answer(0, 100000), before), true);
+  assert.equal(foundInCache(answer(19000, 83000), before), false);
+  assert.equal(foundInCache(answer(65000, 40000), before), null);
+  // Another reason to miss, or too small to tell from what all sessions share.
+  assert.equal(foundInCache(compacted + answer(19000, 9000), before), null);
+  assert.equal(foundInCache(answer(0, 100000), { ...before, model: 'haiku' }), null);
+  assert.equal(foundInCache(answer(19000, 2000), { ...before, tokens: 20000 }), null);
+  assert.equal(foundInCache('', before), null);
+});
+
+test('the lifetime follows the measured pauses', () => {
+  const s = (hit, ...min) => min.map((m) => ({ ms: m * MIN, hit }));
+  assert.equal(lifetimeFrom([]), START_LIFETIME);
+  // Fits the start value, odd ones included.
+  assert.equal(lifetimeFrom([...s(true, 5, 20, 50), ...s(false, 90, 200)]), START_LIFETIME);
+  assert.equal(lifetimeFrom([...s(true, 5, 20, 50), ...s(false, 12)]), START_LIFETIME);
+  // Clearly shorter, or longer.
+  assert.equal(lifetimeFrom([...s(true, 3, 4), ...s(false, 6, 10, 30)]), 5 * MIN);
+  assert.equal(lifetimeFrom([...s(true, 80, 100, 110), ...s(false, 130)]), 120 * MIN);
+  // It changed: the newer pauses win.
+  assert.equal(lifetimeFrom([...s(true, ...Array(20).fill(40)), ...s(false, ...Array(25).fill(8)), ...s(true, 4)]), 6 * MIN);
+});
+
+/** A herdr machine with one Claude session, its transcript and a clock to turn. */
+function world() {
   const home = tempDir('vicar-cache-');
-  const awake = setInterval(() => {}, 1000); // the watch's own timers do not keep a process running
   const old = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = home;
-  try {
-    const folder = path.join(home, 'projects', 'shop');
-    fs.mkdirSync(folder, { recursive: true });
-    const file = path.join(folder, `${ID}.jsonl`);
-    fs.writeFileSync(file, answer(T0, { h1: 500 }) + '\n');
-    const agent = { pane_id: 'p1', agent: 'claude', agent_status: 'idle', agent_session: { kind: 'id', value: ID } };
-    const machine = { id: 'local', def: { kind: 'local' }, snapshot: { agents: [agent, { pane_id: 'p2', agent: 'codex' }] } };
-    const fleet = Object.assign(new EventEmitter(), { list: () => [machine] });
-    const watch = new CacheWatch({ fleet, settleMs: 20 });
-    const change = () => new Promise((r) => watch.once('change', r));
-
-    let next = change();
-    fleet.emit('change');
-    assert.deepEqual(await next, { 'local/p1': { at: T0, ttl: HOUR, tokens: 502, expiresAt: T0 + HOUR } });
-
-    // A turn: warm the moment it ends, exact once the transcript is read.
-    agent.agent_status = 'working';
-    fleet.emit('change');
-    await sleep(60);
-    const at = Date.now() - 1000;
-    fs.appendFileSync(file, answer(at, { read: 502, h1: 98 }) + '\n');
-    agent.agent_status = 'idle';
-    fleet.emit('change');
-    assert.ok(watch.get('local/p1').expiresAt > Date.now());
-    await sleep(80);
-    assert.deepEqual([watch.get('local/p1').at, watch.get('local/p1').tokens], [at, 602]);
-
-    // /clear: another conversation without an answer yet.
-    agent.agent_session = { kind: 'id', value: ID.replace('0f', '1f') };
-    fleet.emit('change');
-    assert.equal(watch.get('local/p1'), null);
-    machine.snapshot.agents = [];
-    fleet.emit('change');
-    assert.deepEqual(watch.list(), {});
-  } finally {
+  fs.mkdirSync(path.join(home, 'projects', 'shop'), { recursive: true });
+  const file = path.join(home, 'projects', 'shop', `${ID}.jsonl`);
+  const agent = { pane_id: 'p1', agent: 'claude', agent_status: 'idle', agent_session: { kind: 'id', value: ID } };
+  const machine = { id: 'local', status: 'online', def: { kind: 'local' }, snapshot: { agents: [agent, { pane_id: 'p2', agent: 'codex' }] } };
+  const awake = setInterval(() => {}, 1000); // the watch's own timers do not keep a process running
+  const w = { file, agent, machine, t: Date.now() };
+  // Until the transcript has been read, however busy the computer is.
+  const settled = async (done) => {
+    for (let i = 0; i < 500 && !done(w.watch.sessions.get('local/p1')); i++) await sleep(10);
+    assert.ok(done(w.watch.sessions.get('local/p1')), 'the watch did not settle');
+  };
+  w.start = () => {
+    w.fleet = Object.assign(new EventEmitter(), { list: () => [machine] });
+    w.watch = new CacheWatch({ fleet: w.fleet, file: path.join(home, 'cache.json'), settleMs: 10, now: () => w.t });
+    w.fleet.emit('change');
+    return settled((s) => s?.info);
+  };
+  w.status = (st) => {
+    agent.agent_status = st;
+    w.fleet.emit('change');
+  };
+  w.turn = async (line, ms = 5000) => {
+    w.status('working');
+    w.t += ms;
+    if (line) fs.appendFileSync(file, line);
+    w.status('idle');
+    await settled((s) => s && !s.ended);
+  };
+  w.get = () => w.watch.get('local/p1');
+  w.end = () => {
     clearInterval(awake);
     if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = old;
+  };
+  return w;
+}
+
+test('Vicar measures with its own clock, and learns from pauses', async () => {
+  const w = world();
+  try {
+    fs.writeFileSync(w.file, answer(0, 100000));
+    const written = Date.now() - 3 * HOUR;
+    fs.utimesSync(w.file, written / 1000, written / 1000);
+    await w.start();
+    // Never seen before: a guess from the file's age, marked as one.
+    assert.ok(Math.abs(w.get().used - written) < 2000);
+    assert.deepEqual([w.get().estimated, w.get().tokens, w.get().measured], [true, 100000, 0]);
+
+    // A turn seen: exact. The estimated pause before it is no measurement.
+    await w.turn(answer(0, 101000));
+    assert.deepEqual([w.get().used, w.get().estimated, w.get().tokens, w.get().measured], [w.t, false, 101000, 0]);
+    assert.equal(w.get().expiresAt, w.t + START_LIFETIME);
+
+    // Pauses: still there after 4 minutes, gone after 6, 8 and 10.
+    for (const [min, line] of [[4, answer(101000, 500)], [6, answer(18000, 84000)], [8, answer(18000, 85000)], [10, answer(18000, 86000)]]) {
+      w.t += min * MIN;
+      await w.turn(line + answer(103000, 100));
+    }
+    assert.deepEqual(w.watch.samples.local.map((x) => [x.ms / MIN, x.hit]), [[4, true], [6, false], [8, false], [10, false]]);
+    assert.equal(w.get().lifetime, 5 * MIN);
+
+    // Stopped before an answer came: the cache was not used.
+    const { used } = w.get();
+    w.t += 3 * MIN;
+    await w.turn(null);
+    assert.equal(w.get().used, used);
+
+    // Vicar restarts: its measurements are still there, whatever the file's age.
+    fs.appendFileSync(w.file, '{"type":"last-prompt"}\n');
+    await w.start();
+    assert.deepEqual([w.get().used, w.get().estimated, w.get().lifetime], [used, false, 5 * MIN]);
+
+    // Compacted, then another conversation: nothing to say yet.
+    await w.turn(compacted);
+    assert.equal(w.get(), null);
+    w.agent.agent_session = { kind: 'id', value: ID.replace('0f', '1f') };
+    w.fleet.emit('change');
+    assert.equal(w.get(), null);
+    w.machine.snapshot.agents = [];
+    w.fleet.emit('change');
+    assert.deepEqual(w.watch.list(), {});
+  } finally {
+    w.end();
   }
 });
 

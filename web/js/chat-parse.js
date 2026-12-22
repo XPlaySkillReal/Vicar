@@ -77,22 +77,52 @@ export function parseChat({ history = '', screen = '', source = 'terminal', agen
   const side = sideColumn(screenLines);
   if (side) screenLines = trimSide(screenLines, side);
   const chrome = chromeStart(screenLines, agent);
-  const talk = screenLines.slice(0, chrome);
+  let talk = screenLines.slice(0, chrome);
   const opts = { agent, prompts };
   let blocks;
   if (source === 'transcript') {
     // Two sources: the transcript (markdown as written) and the screen below it.
     const above = parseLines(splitLines(history), { ...opts, markdown: true });
-    const below = parseLines(talk, opts);
     // The screen may start in the middle of a message the transcript already has.
+    const top = middleOf(talk);
+    const have = letters(above.slice(-3).map(blockText).join(' '));
+    if (top.within(have)) talk = talk.slice(top.end);
+    else talk = cutPrompt(talk, prompts, above);
+    const below = parseLines(talk, opts);
     const seen = above.slice(-3).map((b) => letters(blockText(b))).join(' ');
     while (below[0]?.cont && seen.includes(letters(blockText(below[0])).slice(-160))) below.shift();
     blocks = [...above, ...below];
   } else {
     // One terminal: what scrolled off continues on the screen.
-    blocks = parseLines([...splitLines(history), ...talk], opts);
+    const before = [];
+    if (!history.trim()) talk = cutPrompt(talk, prompts, before);
+    blocks = [...before, ...parseLines([...splitLines(history), ...talk], opts)];
   }
   return { blocks, chrome, side };
+}
+
+/** The lines at the top of the screen that belong to something that began above it. */
+function middleOf(lines) {
+  let end = 0;
+  while (end < lines.length && (!lines[end].trim() || /^\s{2}/.test(lines[end]))) end++;
+  const parts = [[]];
+  for (const l of lines.slice(0, end)) OMITTED.test(l) ? parts.push([]) : parts.at(-1).push(l);
+  const keys = parts.map((p) => letters(p.join(' '))).filter(Boolean);
+  return { end, size: keys.join('').length, within: (text) => keys.length > 0 && keys.every((k) => text.includes(k)) };
+}
+
+// Claude Code leaves out the middle of a very long prompt: "──── (123 lines hidden) ────".
+const OMITTED = /^\s*─{2,}\s+(\(\d+ lines hidden\))\s+─{2,}\s*$/;
+
+/** The end of a long prompt Vicar sent, at the top of the screen: shown as that prompt, not as the agent's words. */
+function cutPrompt(lines, prompts, blocks) {
+  const { end, size, within } = middleOf(lines);
+  if (size < 12) return lines;
+  const text = (prompts ?? []).findLast((p) => within(letters(p)));
+  if (text === undefined) return lines;
+  const b = block({ kind: 'user', text: String(text).trim(), shell: false });
+  if (!blocks.slice(-3).some((x) => x.key === b.key)) blocks.push(b);
+  return lines.slice(end);
 }
 
 // A rule of the input box, maybe with something right of it.
@@ -236,15 +266,24 @@ function findPrompts(lines, prompts) {
       let acc = k;
       let j = i + 1;
       let end = j;
+      let gap = false;
       while (j < lines.length && acc.length < p.key.length) {
+        if (OMITTED.test(lines[j])) {
+          gap = true;
+          j++;
+          continue;
+        }
         const n = lineLetters(lines[j]);
         if (!n) {
           // A blank line or a bare border inside the prompt.
           j++;
           continue;
         }
-        if (!p.key.startsWith(acc + n)) break;
-        acc += n;
+        // After a left out middle it goes on further down in the prompt.
+        const at = gap ? p.key.indexOf(n, acc.length) : acc.length;
+        if (at < 0 || !p.key.startsWith(n, at)) break;
+        acc = p.key.slice(0, at + n.length);
+        gap = false;
         end = ++j;
       }
       found.set(i, { end, text: p.text });
@@ -302,6 +341,8 @@ export function parseLines(lines, { markdown = false, agent = '', prompts = [] }
         blocks.push(rawBlock(box.lines));
         box = null;
       }
+    } else if (cur?.kind === 'user' && (m = OMITTED.exec(line))) {
+      cur.lines.push('', `  … ${m[1]}`, '');
     } else if ((m = TITLED_RULE.exec(line)) && indent <= 1) {
       close();
       blocks.push(block({ kind: 'divider', text: m[1] }));
