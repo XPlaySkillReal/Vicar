@@ -82,20 +82,27 @@ function firstVisibleChild(box, view) {
   return kids[lo];
 }
 
+// The key buttons, in groups: control, moving, answering.
 const KEYS = [
-  ['Enter', 'enter'],
-  ['Esc', 'esc'],
-  ['Ctrl+C', 'ctrl+c'],
-  ['↑', 'up'],
-  ['↓', 'down'],
-  ['PgUp', 'pageup'],
-  ['PgDn', 'pagedown'],
-  ['Tab', 'tab'],
-  ['1', '1'],
-  ['2', '2'],
-  ['3', '3'],
-  ['y', 'y'],
-  ['n', 'n'],
+  [
+    ['Enter', 'enter'],
+    ['Esc', 'esc'],
+    ['Tab', 'tab'],
+    ['Ctrl+C', 'ctrl+c'],
+  ],
+  [
+    ['↑', 'up'],
+    ['↓', 'down'],
+    ['PgUp', 'pageup'],
+    ['PgDn', 'pagedown'],
+  ],
+  [
+    ['1', '1'],
+    ['2', '2'],
+    ['3', '3'],
+    ['y', 'y'],
+    ['n', 'n'],
+  ],
 ];
 
 export class SessionView {
@@ -168,9 +175,8 @@ export class SessionView {
       if (touchY !== null && this.term.scrollTop <= 0 && ev.changedTouches[0].clientY - touchY > 60) this.pastTop();
       touchY = null;
     });
-    this.box = h('textarea.input', {
-      rows: 2,
-      style: { minHeight: '44px', height: '44px' },
+    this.box = h('textarea', {
+      rows: 1,
       placeholder: tr('Message this agent directly…'),
       onkeydown: (ev) => {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
@@ -183,10 +189,10 @@ export class SessionView {
         this.fitBox();
       },
     });
-    this.sendBtn = h('button.btn.primary', { 'aria-label': tr('Send'), onclick: () => this.send() }, icon('send'), h('span.hide-narrow', tr('Send')));
+    this.sendBtn = h('button.btn.primary', { type: 'button', title: tr('Send'), 'aria-label': tr('Send'), onclick: () => this.send() }, icon('send'), h('span.hide-narrow', tr('Send')));
     // While the agent works: hold the message until its turn is over.
     this.laterBtn = h(
-      'button.btn',
+      'button.btn.ghost',
       { type: 'button', hidden: true, title: tr('Send this when the agent is done with its current task'), onclick: () => this.sendLater() },
       icon('clock'),
       h('span.hide-narrow', tr('When done')),
@@ -202,13 +208,17 @@ export class SessionView {
     clear(
       compose,
       this.laterBox,
-      this.tray.el,
       this.liveLine,
-      h('div.row', { style: { alignItems: 'flex-end' } }, this.tray.button, this.mic, h('div.grow', this.box), this.laterBtn, this.sendBtn),
+      h('div.compose-box', this.tray.el, h('div.compose-row', this.tray.button, this.mic, this.box, this.laterBtn, this.sendBtn)),
       h(
         'div.keys',
-        h('span.faint', { style: { fontSize: '12px', alignSelf: 'center', marginRight: '4px' } }, tr('Keys')),
-        KEYS.map(([label, key]) => h('button.btn', { title: tr('Send {key}', { key: label }), onclick: () => this.key(key) }, label)),
+        { role: 'group', 'aria-label': tr('Keys') },
+        KEYS.map((group) =>
+          h(
+            'div.key-group',
+            group.map(([label, key]) => h('button.key', { type: 'button', title: tr('Send {key}', { key: label }), 'aria-label': tr('Send {key}', { key: label }), onclick: () => this.key(key) }, label)),
+          ),
+        ),
       ),
     );
     this.askBox = h('div.session-ask');
@@ -281,7 +291,7 @@ export class SessionView {
     // Measuring shrinks the box for a moment, the terminal above grows and
     // the browser cuts its scroll position: put it back at the bottom.
     this.box.style.height = 'auto';
-    this.box.style.height = Math.min(200, this.box.scrollHeight + 2) + 'px';
+    this.box.style.height = Math.min(200, this.box.scrollHeight) + 'px';
     if (this.stuck) this.toBottom();
   }
 
@@ -290,7 +300,7 @@ export class SessionView {
     if (draftText(this.id) === text) keepText(this.id, '');
     if (this.box.value !== text) return;
     this.box.value = '';
-    this.box.style.height = '44px';
+    this.box.style.height = '';
   }
 
   mounted() {
@@ -416,7 +426,11 @@ export class SessionView {
       this.renderMode();
       if (!first || this.screenAnsi || this.history) this.redraw();
     }
-    this.laterBtn.hidden = !(s.agent && (s.status === 'working' || s.status === 'blocked'));
+    const idle = !(s.agent && (s.status === 'working' || s.status === 'blocked'));
+    if (this.laterBtn.hidden !== idle) {
+      this.laterBtn.hidden = idle;
+      if (this.box.value) this.fitBox(); // the button takes width from the message
+    }
     this.tray.button.hidden = !s.agent; // a shell would run the file paths as commands
     this.el.classList.toggle('offline', s.machine.status !== 'online');
   }

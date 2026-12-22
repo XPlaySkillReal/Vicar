@@ -1771,15 +1771,66 @@ button.q-opt.q-decline:hover:not(:disabled) {
 }
 
 .session-compose {
-  padding: 12px 24px 20px;
+  padding: 12px 24px 16px;
 }
 
-.session-compose .row > .btn {
-  height: 44px;
+/* one box: files on top, then attach, talk, the message and send in a row */
+.compose-box {
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-sunken);
+  transition: border-color 0.15s;
+}
+
+.compose-box:hover {
+  border-color: color-mix(in srgb, var(--line-strong) 80%, var(--text));
+}
+
+.compose-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong));
+}
+
+.compose-box .att-tray {
+  margin: 3px 3px 8px;
+}
+
+.compose-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.compose-row textarea {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  max-height: 200px;
+  padding: 7px 8px;
+  border: 0;
+  outline: none;
+  background: none;
+  line-height: 22px;
+  resize: none;
+}
+
+.compose-row textarea::placeholder {
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.compose-row .icon-btn,
+.compose-row .btn {
+  flex: none;
+  height: 36px;
+  border-radius: 7px;
+}
+
+.compose-row .icon-btn {
+  width: 36px;
 }
 
 .session-mic {
-  height: 44px;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1833,18 +1884,71 @@ button.q-opt.q-decline:hover:not(:disabled) {
   white-space: nowrap;
 }
 
+/* keys for the agent's terminal */
 .keys {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px 20px;
+  margin-top: 12px;
 }
 
-.keys .btn {
+.key-group {
+  display: flex;
+  gap: 4px;
+}
+
+.key {
+  min-width: 28px;
   height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-family: ui-monospace, Menlo, monospace;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-bottom: 2px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font: 12px/1 ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.key:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.key:active {
+  border-bottom-width: 1px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* on a touch screen: one line to swipe, with room for a finger */
+@media (pointer: coarse), (max-width: 760px) {
+  .keys {
+    flex-wrap: nowrap;
+    gap: 16px;
+    margin-inline: -16px;
+    padding-inline: 16px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .keys::-webkit-scrollbar {
+    display: none;
+  }
+
+  .key-group {
+    flex: none;
+    gap: 6px;
+  }
+
+  .key {
+    min-width: 36px;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
 }
 
 /* ---------- memory view ---------- */
@@ -3250,12 +3354,10 @@ details.more summary:hover {
 
 .att-button {
   flex: none;
-  align-self: center;
 }
 
-.session-compose .att-button {
-  width: 40px;
-  height: 44px;
+.composer .att-button {
+  align-self: center;
 }
 
 .composer .att-button {
