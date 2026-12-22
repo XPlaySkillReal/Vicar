@@ -4,6 +4,7 @@
 
 import { WebSocketServer } from 'ws';
 import { tr } from '../web/js/i18n.js';
+import { speechBubble, trimBubble } from '../web/js/chat-parse.js';
 import { Transcript, transcriptRef } from './herdr/transcript.js';
 import { logger } from './log.js';
 
@@ -118,7 +119,7 @@ export class Hub {
         w.running = false;
         // Only news is sent, errors included; the scrollback only when it changed.
         const last = w.last;
-        if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more || next.prompts?.length !== last.prompts?.length || next.prompts?.at(-1) !== last.prompts?.at(-1)) {
+        if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more || next.below !== last.below || next.prompts?.length !== last.prompts?.length || next.prompts?.at(-1) !== last.prompts?.at(-1)) {
           // What the screen tells about usage (context, limit warnings).
           if (mode === 'screen' && !next.error && next.text !== last?.text) this.onScreen?.(sessionId, next.text);
           w.last = next;
@@ -189,12 +190,16 @@ export class Hub {
       return { text, more: lineCount(text) >= depth };
     }
     const text = await read({ source: 'visible', format: 'ansi', strip_ansi: false });
-    if (last && !last.error && last.text === text) return last;
-    const plain = stripAnsi(text);
+    // Under a speech bubble the transcript may still get the rest of a message.
+    if (last && !last.error && last.text === text && last.below === undefined) return last;
+    let plain = stripAnsi(text);
+    const bubble = tx && speechBubble(plain.split('\n'));
+    if (bubble) plain = trimBubble(plain.split('\n'), bubble).join('\n');
     if (tx && (await tx.refresh({ minGapMs: 1500 }))) {
-      const { text: history, more } = tx.render(tx.above(plain), depth);
+      const from = tx.above(plain);
+      const { text: history, more } = tx.render(from, depth);
       // A blank line between the conversation and the screen, as between messages.
-      return { text, history: history && history + '\n', more, source: 'transcript' };
+      return { text, history: history && history + '\n', more, source: 'transcript', ...(bubble ? { below: tx.renderFrom(from) } : {}) };
     }
     // Lots of scrollback is read only when asked for, and then not on every change.
     if (last?.history !== undefined && depth > BASE_DEPTH.screen && Date.now() - (last.readAt ?? 0) < 3000) return { ...last, text };
@@ -245,8 +250,9 @@ function lineCount(text) {
 
 /** What a browser gets: the scrollback only when it changed (or it is new). */
 function screenMessage(w, withHistory) {
-  const { text, error, history, more, source, prompts } = w.last;
+  const { text, error, history, more, source, prompts, below } = w.last;
   const msg = { type: 'screen', session: w.sessionId, mode: w.mode, text, error, more: Boolean(more), source: source ?? 'terminal', prompts: prompts ?? [] };
+  if (below !== undefined) msg.below = below;
   if (withHistory && history !== undefined) msg.history = history;
   return msg;
 }

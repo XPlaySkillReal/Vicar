@@ -384,6 +384,7 @@ export class SessionView {
     this.history = history;
     this.screenAnsi = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
     this.prompts = msg.prompts ?? [];
+    this.below = msg.below ?? '';
     // Claude Code can go on without an answer; its screen counts down.
     const auto = /auto-continue in (\d+)\s*s\b/.exec(this.screenAnsi.replace(/\x1b\[[0-9;:]*m/g, '').slice(-600));
     this.card?.countdown(auto ? Number(auto[1]) : null);
@@ -421,10 +422,10 @@ export class SessionView {
     }
     const plain = stripAnsi(this.screenAnsi);
     const prompts = this.prompts ?? [];
-    const sig = `${this.source}\u0000${prompts.length}\u0000${prompts.at(-1)}\u0000${this.history}\u0000${plain}`;
+    const sig = `${this.source}\u0000${prompts.length}\u0000${prompts.at(-1)}\u0000${this.history}\u0000${this.below}\u0000${plain}`;
     if (sig === this.chatSig) return;
     this.chatSig = sig;
-    const { blocks, chrome, side } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent, prompts });
+    const { blocks, chrome, side, bubble } = parseChat({ history: this.history, screen: plain, source: this.source, agent: this.session?.agent, prompts, below: this.below });
     const keys = blocks.map((b) => b.key);
     const anchor = this.stuck ? null : firstVisibleChild(this.chatList, this.term);
     const anchorTop = anchor?.getBoundingClientRect().top;
@@ -433,7 +434,8 @@ export class SessionView {
     // The input box: its rules and an empty prompt say nothing; a dialog or typed text does.
     const live = this.screenAnsi
       .split('\n')
-      // Without the figure beside the input area (Claude Code's /buddy).
+      // Without the figure beside the input area (Claude Code's /buddy) and what it says.
+      .map((l, i) => (bubble?.cols[i - bubble.from] === undefined ? l : cutAnsi(l, bubble.cols[i - bubble.from])))
       .map((l, i) => (side && i >= side.from && i < side.to ? cutAnsi(l, side.col) : l))
       .slice(chrome)
       .filter((l) => {

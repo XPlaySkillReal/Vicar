@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseChat, parseLines, chromeStart, reflow, markdownBlocks, inlineTokens, toolKind, sideColumn, trimSide } from '../web/js/chat-parse.js';
+import { parseChat, parseLines, chromeStart, reflow, markdownBlocks, inlineTokens, toolKind, sideColumn, trimSide, speechBubble, trimBubble } from '../web/js/chat-parse.js';
 import { cutAnsi } from '../web/js/ansi.js';
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/dialogs/${name}`, import.meta.url), 'utf8');
@@ -103,6 +103,47 @@ test("Claude Code's companion beside the input area is neither a prompt nor part
   assert.ok(JSON.stringify(w.blocks).includes('hinter die Figur'));
   // Without the figure: nothing is cut.
   assert.equal(sideColumn(trimSide(BUDDY_SCREEN.split('\n'), side)), null);
+});
+
+// What the companion says is drawn over the end of the last lines.
+const BUBBLE = [`╭${'─'.repeat(32)}╮`, `│ ${'*blinks* Twelve rules, and I'.padEnd(30)} │`, `│ ${'thought the disk was'.padEnd(30)} │`, `│ ${'the only full thing here.'.padEnd(30)} │`, `╰${'─'.repeat(32)}╯`];
+const COVERED = [
+  '● Noticed on the way',
+  '',
+  '  - The service list names the folder /srv/shop, which does not exist there any more.',
+  '  - The disk is 88 % full, 5.2 GB are free.',
+  '',
+  '  Still open: whether the changed rule has an effect will only show in the next session.',
+  '',
+  '✻ Churned for 33s · done 11:28 AM',
+  '',
+];
+const covered = () => {
+  const lines = [...COVERED];
+  BUBBLE.forEach((b, i) => (lines[2 + i] = lines[2 + i].slice(0, 50).padEnd(50) + b));
+  return [...lines, RULE, '❯', RULE, '  ? for shortcuts'];
+};
+
+test("the companion's speech bubble is not part of the answer, and the words under it come back", () => {
+  const screen = covered();
+  const bubble = speechBubble(screen);
+  assert.deepEqual(bubble, { from: 2, cols: [50, 50, 50, 50, 50] });
+  assert.ok(!/[│╭╮╰╯]|blinks/.test(trimBubble(screen, bubble).join('\n')));
+
+  const alone = parseChat({ screen: screen.join('\n'), agent: 'claude' });
+  assert.ok(!/[│╭╮╰╯]|blinks/.test(JSON.stringify(alone.blocks)));
+
+  // With the transcript: the whole message, once, and the screen's status line.
+  const { blocks } = parseChat({ screen: screen.join('\n'), agent: 'claude', source: 'transcript', below: COVERED.slice(0, 6).join('\n') });
+  assert.deepEqual(blocks.map((b) => b.kind), ['text', 'status']);
+  assert.match(blocks[0].text, /does not exist there any more\./);
+  assert.match(blocks[0].text, /will only show in the next session\./);
+  assert.ok(!/[│╭╮╰╯]|blinks/.test(blocks[0].text));
+
+  // Boxes that belong to the conversation stay.
+  assert.equal(speechBubble(['● Look:', '', ...BUBBLE.map((l) => `  ${l}`), RULE, '❯', RULE]), null);
+  assert.equal(speechBubble(['  ╭──────╮   ╭──────╮', '  │ web  │──▶│ api  │', '  ╰──────╯   ╰──────╯']), null);
+  assert.equal(speechBubble(COVERED), null);
 });
 
 test('a notice above the input box: Claude Code\'s is the input area\'s, other agents keep their text', () => {

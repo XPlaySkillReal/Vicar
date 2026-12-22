@@ -69,10 +69,14 @@ export function toolKind(name) {
  * @param {'transcript'|'terminal'} [p.source]
  * @param {string} [p.agent]   herdr's agent kind: claude, codex, opencode, …
  * @param {string[]} [p.prompts] what Vicar sent this agent, to find on the screen
+ * @param {string} [p.below] what the transcript has from the top of the screen on, sent while a speech bubble covers it
  * @returns {{blocks: object[], chrome: number}} `chrome`: the screen line where the input area starts
  */
-export function parseChat({ history = '', screen = '', source = 'terminal', agent = '', prompts = [] }) {
+export function parseChat({ history = '', screen = '', source = 'terminal', agent = '', prompts = [], below: whole = '' }) {
   let screenLines = splitLines(screen);
+  // What the companion says covers the end of some lines.
+  const bubble = agent === 'claude' ? speechBubble(screenLines) : null;
+  if (bubble) screenLines = trimBubble(screenLines, bubble);
   // A figure beside the input area is not part of anything said.
   const side = sideColumn(screenLines);
   if (side) screenLines = trimSide(screenLines, side);
@@ -84,29 +88,33 @@ export function parseChat({ history = '', screen = '', source = 'terminal', agen
     // Two sources: the transcript (markdown as written) and the screen below it.
     const above = parseLines(splitLines(history), { ...opts, markdown: true });
     // The screen may start in the middle of a message the transcript already has.
-    const top = middleOf(talk);
+    const top = middleOf(talk, Boolean(bubble));
     const have = letters(above.slice(-3).map(blockText).join(' '));
     if (top.within(have)) talk = talk.slice(top.end);
     else talk = cutPrompt(talk, prompts, above);
     const below = parseLines(talk, opts);
     const seen = above.slice(-3).map((b) => letters(blockText(b))).join(' ');
     while (below[0]?.cont && seen.includes(letters(blockText(below[0])).slice(-160))) below.shift();
-    blocks = [...above, ...below];
+    blocks = [...above, ...(bubble && whole ? uncovered(below, parseLines(splitLines(whole), { ...opts, markdown: true })) : below)];
   } else {
     // One terminal: what scrolled off continues on the screen.
     const before = [];
     if (!history.trim()) talk = cutPrompt(talk, prompts, before);
     blocks = [...before, ...parseLines([...splitLines(history), ...talk], opts)];
   }
-  return { blocks, chrome, side };
+  return { blocks, chrome, side, bubble };
 }
 
 /** The lines at the top of the screen that belong to something that began above it. */
-function middleOf(lines) {
+function middleOf(lines, covered = false) {
   let end = 0;
   while (end < lines.length && (!lines[end].trim() || /^\s{2}/.test(lines[end]))) end++;
   const parts = [[]];
-  for (const l of lines.slice(0, end)) OMITTED.test(l) ? parts.push([]) : parts.at(-1).push(l);
+  for (const l of lines.slice(0, end)) {
+    if (OMITTED.test(l)) parts.push([]);
+    else parts.at(-1).push(l);
+    if (covered) parts.push([]); // a line may lack its end: each for itself
+  }
   const keys = parts.map((p) => letters(p.join(' '))).filter(Boolean);
   return { end, size: keys.join('').length, within: (text) => keys.length > 0 && keys.every((k) => text.includes(k)) };
 }
@@ -123,6 +131,54 @@ function cutPrompt(lines, prompts, blocks) {
   const b = block({ kind: 'user', text: String(text).trim(), shell: false });
   if (!blocks.slice(-3).some((x) => x.key === b.key)) blocks.push(b);
   return lines.slice(end);
+}
+
+/**
+ * What Claude Code's companion says now and then: a box at the right, drawn
+ * over the last lines of the conversation. Returns { from, cols } (row from+i
+ * belongs to it from column cols[i] on), or null. A box in an answer is
+ * something else: nothing is said beside it, and it stands at the left.
+ */
+export function speechBubble(lines) {
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 30); i--) {
+    const top = /╭(─{4,42})╮\s*$/.exec(lines[i]);
+    if (!top || top.index < 8) continue;
+    const width = top[1].length;
+    const cols = [top.index];
+    for (let j = i + 1; j < lines.length && cols.length < 14; j++) {
+      const end = /╰(─{4,42})╯\s*$/.exec(lines[j]);
+      // Wide characters (emoji) count as one here, so the columns can be off a little.
+      const row = end ?? /│([^│]*)│\s*$/.exec(lines[j]);
+      if (!row || Math.abs(row[1].length - width) > 3 || Math.abs(row.index - top.index) > 6) break;
+      cols.push(row.index);
+      if (!end) continue;
+      const beside = cols.map((c, k) => lines[i + k].slice(0, c));
+      if (cols.length < 3 || beside.some((l) => /[│╭╮╰╯┌┐└┘├┤]/.test(l))) break;
+      const bubble = { from: i, cols };
+      if (beside.some((l) => l.trim()) || sideColumn(trimBubble(lines, bubble))) return bubble;
+      break;
+    }
+  }
+  return null;
+}
+
+/** The lines without the speech bubble; what it covered is missing. */
+export function trimBubble(lines, bubble) {
+  return lines.map((l, i) => (bubble.cols[i - bubble.from] === undefined ? l : l.slice(0, bubble.cols[i - bubble.from]).replace(/\s+$/, '')));
+}
+
+/** Messages the bubble covers in part, whole again from the transcript. */
+function uncovered(blocks, whole) {
+  let next = 0;
+  return blocks.map((b) => {
+    if (b.kind !== 'text' && b.kind !== 'user') return b;
+    const key = letters(b.text).slice(0, 12);
+    if (!key) return b;
+    const at = whole.findIndex((w, i) => i >= next && w.kind === b.kind && letters(w.text).startsWith(key));
+    if (at < 0) return b;
+    next = at + 1;
+    return whole[at];
+  });
 }
 
 // A rule of the input box, maybe with something right of it.
@@ -166,6 +222,15 @@ export function sideColumn(lines) {
 /** The lines without what stands in that column. */
 export function trimSide(lines, side) {
   return lines.map((l, i) => (i >= side.from && i < side.to ? l.slice(0, side.col).replace(/\s+$/, '') : l));
+}
+
+/** A screen without Claude Code's companion: neither the figure nor what it says. */
+export function withoutCompanion(text) {
+  let lines = String(text ?? '').replace(/\r/g, '').split('\n');
+  const bubble = speechBubble(lines);
+  if (bubble) lines = trimBubble(lines, bubble);
+  const side = sideColumn(lines);
+  return (side ? trimSide(lines, side) : lines).join('\n');
 }
 
 function letters(text) {

@@ -177,6 +177,33 @@ test('screens of Claude Code take the conversation from the transcript, others m
   assert.equal(deeper.history.split('\n').at(-1), 'line 2999');
 });
 
+test("under the companion's speech bubble the transcript has the words", async (t) => {
+  const home = tempDir();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home;
+  t.after(() => (prev === undefined ? delete process.env.CLAUDE_CONFIG_DIR : (process.env.CLAUDE_CONFIG_DIR = prev)));
+  const dir = path.join(home, 'projects', 'p');
+  fs.mkdirSync(dir, { recursive: true });
+  const answer = 'The disk is nearly full, so the next backup may fail tonight.';
+  fs.writeFileSync(path.join(dir, `${ID}.jsonl`), [user('How is the disk?'), assistant(text(answer))].map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const plain = ['❯ How is the disk?', '', `● ${answer}`, '', '✻ Churned for 3s', ''];
+  const said = [...plain];
+  [`╭${'─'.repeat(12)}╮`, '│ *blinks*   │', '│ how full   │', `╰${'─'.repeat(12)}╯`].forEach((b, i) => (said[1 + i] = said[1 + i].slice(0, 40).padEnd(40) + b));
+  let screen = said;
+  const machine = {
+    def: { kind: 'local' },
+    snapshot: { agents: [{ pane_id: 'p1', agent: 'claude', agent_session: { kind: 'id', value: ID } }] },
+    call: async () => ({ read: { text: screen.join('\n') } }),
+  };
+  const hub = new Hub({ fleet: { locate: () => ({ machine, paneId: 'p1' }) } });
+  const over = await hub.readScreen('m/p1', 'screen');
+  assert.equal(over.history, '');
+  assert.equal(over.below, `❯ How is the disk?\n\n● ${answer}`);
+  screen = plain;
+  assert.equal((await hub.readScreen('m/p1', 'screen', over)).below, undefined);
+});
+
 test('over SSH the transcript is found and read with one sh command', async (t) => {
   const home = tempDir();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

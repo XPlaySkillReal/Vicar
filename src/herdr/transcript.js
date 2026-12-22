@@ -136,6 +136,11 @@ export class Transcript {
     return { text: shown.join('\n'), more: cut > 0 || this.truncated };
   }
 
+  /** The blocks from `from` on, as text. */
+  renderFrom(from) {
+    return this.blocks.slice(from).flatMap((b, i) => [...(i && !b.attached ? [''] : []), ...b.lines]).join('\n');
+  }
+
   lineCount() {
     return this.blocks.reduce((n, b) => n + b.lines.length + (b.attached ? 0 : 1), 0);
   }
