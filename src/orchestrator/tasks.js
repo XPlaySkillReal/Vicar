@@ -5,6 +5,8 @@ import { paths, readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 
 const MAX_TASKS = 200;
+const MAX_RESULT = 1500;
+const OPEN = ['sent', 'working', 'blocked'];
 
 export class Tasks {
   constructor(file = paths.tasks) {
@@ -44,22 +46,32 @@ export class Tasks {
 
   /** Apply an agent status transition. Returns the task it completed/blocked, if any. */
   onAgentStatus(sessionId, to) {
-    const task = [...this.items].reverse().find((t) => t.sessionId === sessionId && ['sent', 'working', 'blocked'].includes(t.state));
+    const task = [...this.items].reverse().find((t) => t.sessionId === sessionId && OPEN.includes(t.state));
     if (!task) return null;
     const before = task.state;
     if (to === 'working') task.state = 'working';
     else if (to === 'blocked') task.state = 'blocked';
     else if ((to === 'done' || to === 'idle') && before !== 'sent') task.state = 'done';
     else return null;
+    if (task.state === 'done') task.endedAt = Date.now();
     if (task.state === before) return null;
     task.updatedAt = Date.now();
     this.save();
     return task;
   }
 
+  /** What the agent answered at the end. */
+  setResult(id, text) {
+    const task = this.items.find((t) => t.id === id);
+    const result = String(text ?? '').trim();
+    if (!task || !result) return;
+    task.result = result.length > MAX_RESULT ? result.slice(0, MAX_RESULT) + '…' : result;
+    this.save();
+  }
+
   /** You closed the session: its open task will not finish any more. */
   closed(sessionId) {
-    const open = this.items.filter((t) => t.sessionId === sessionId && ['sent', 'working', 'blocked'].includes(t.state));
+    const open = this.items.filter((t) => t.sessionId === sessionId && OPEN.includes(t.state));
     for (const t of open) t.state = 'dismissed';
     if (open.length) this.save();
   }
@@ -70,6 +82,14 @@ export class Tasks {
       t.state = 'dismissed';
       this.save();
     }
+  }
+
+  /** Everything that is over leaves the list; what still runs stays. */
+  dismissFinished() {
+    const over = this.items.filter((t) => t.state !== 'dismissed' && !OPEN.includes(t.state));
+    for (const t of over) t.state = 'dismissed';
+    if (over.length) this.save();
+    return over.length;
   }
 
   recent(limit = 30) {

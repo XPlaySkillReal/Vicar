@@ -94,6 +94,15 @@ export function timeAgo(ts) {
   return new Date(ts).toLocaleDateString(locale());
 }
 
+/** How long something took: "40 s", "12 min", "2 h 5 min". */
+export function duration(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return tr('{n} s', { n: s });
+  const min = Math.round(s / 60);
+  if (min < 60) return tr('{n} min', { n: min });
+  return tr('{h} h {m} min', { h: Math.floor(min / 60), m: min % 60 });
+}
+
 /** "16:40", with the day when it is not today. */
 export function clockTime(ts) {
   const d = new Date(ts);

@@ -184,6 +184,11 @@ export async function createApp() {
     const task = ours ? null : tasks.onAgentStatus(session.id, to);
     hub.broadcast({ type: 'agent-status', session, from, to, task });
     if (ours) return;
+    // What it answered: for the task list, and for the report below.
+    const ended = from === 'working' && (to === 'done' || to === 'idle');
+    let read = null;
+    const reply = () => (read ??= replyOf(session));
+    if (ended && task) reply().then((r) => tasks.setResult(task.id, r.text), (err) => log.warn(`reading the reply of ${session.id} failed: ${err.message}`));
     phones.agentStatus(session, from, to, task);
     if (from === 'blocked' && to !== 'blocked') questions.clear(session.id);
     if (to === 'blocked') {
@@ -196,30 +201,33 @@ export async function createApp() {
     const label = sessionLabel(session);
     const where = tr('{label} on {machine} (session {id}, workspace {workspace})', { label, machine: session.machine, id: session.id, workspace: session.workspace });
     // A turn ended: "done", or "idle" when its pane was in view in herdr.
-    if (from === 'working' && (to === 'done' || to === 'idle') && n.announceDone) {
+    if (ended && n.announceDone) {
       if (shouldReport(n, task)) {
-        reportDone(session, task, where, label).catch((err) => log.warn(`reporting on ${session.id} failed: ${err.message}`));
+        reportDone(session, task, where, label, reply).catch((err) => log.warn(`reporting on ${session.id} failed: ${err.message}`));
       } else if (to === 'done' || task) {
         notice(tr('{label} on {machine} is done.', { label, machine: session.machine }), { speak: Boolean(task) || n.speakUntracked === true });
       }
     }
   });
 
+  /** The last reply of a session, as its transcript or its screen has it. */
+  async function replyOf(session) {
+    const { machine, paneId } = fleet.locate(session.id);
+    if (!machine) return { text: '', tools: 0 };
+    return readReply(machine, paneId, {
+      agent: session.agent ?? '',
+      prompts: machine.promptsFor?.(paneId) ?? [],
+      onScreen: (screen) => usage.observe(session, screen),
+    });
+  }
+
   /**
    * An agent finished: the orchestrator gets what it was asked and what it
    * answered, and reports to you (thinking along, see prompt.js).
    */
-  async function reportDone(session, task, where, label) {
+  async function reportDone(session, task, where, label, read) {
     const endedAt = Date.now();
-    const { machine, paneId } = fleet.locate(session.id);
-    let reply = { text: '', tools: 0 };
-    if (machine) {
-      reply = await readReply(machine, paneId, {
-        agent: session.agent ?? '',
-        prompts: machine.promptsFor?.(paneId) ?? [],
-        onScreen: (screen) => usage.observe(session, screen),
-      });
-    }
+    const reply = await read();
     const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
     const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
     if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
@@ -899,6 +907,7 @@ export async function createApp() {
   });
 
   // Tasks
+  r.on('POST', '/api/tasks/dismiss-finished', () => ({ dismissed: tasks.dismissFinished() }));
   r.on('POST', '/api/tasks/:id/dismiss', (ctx) => {
     tasks.dismiss(ctx.params.id);
     return { ok: true };

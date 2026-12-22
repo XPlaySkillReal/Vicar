@@ -1654,6 +1654,43 @@ button.q-opt.q-decline:hover:not(:disabled) {
   overflow: hidden;
 }
 
+.task-who {
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+.task-x {
+  width: 24px;
+  height: 24px;
+}
+
+.task-x .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.task-filter {
+  margin-top: 4px;
+}
+
+.task-result summary {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.task-answer {
+  max-height: 260px;
+  margin-bottom: 6px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- session view ---------- */
 
 .session-view {

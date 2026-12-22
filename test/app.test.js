@@ -2,7 +2,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanUp, herdrWorld, startVicar, until } from './app-helpers.js';
+import { cleanUp, dir, herdrWorld, startVicar, until } from './app-helpers.js';
 
 const world = herdrWorld();
 const CLAUDE = encodeURIComponent('local/w1:p1');
@@ -78,4 +78,35 @@ test('folders to offer: open sessions first, then known projects, of that machin
   const s = (id, cwd, over = {}) => ({ machine: { id }, cwd, agent: 'claude', ...over });
   const projects = [{ machineId: 'a', cwd: '/p/old' }, { machineId: 'a', cwd: '/p/open' }, { machineId: 'b', cwd: '/p/b' }];
   assert.deepEqual(knownFolders('a', [s('a', '/p/open'), s('b', '/x'), s('a', '/brain', { orchestrator: true }), s('a', '/sh', { agent: null })], projects), ['/p/open', '/p/old']);
+});
+
+test('a finished task keeps its answer and how long it took, and can be taken off the list', async () => {
+  const { Tasks } = await import('../src/orchestrator/tasks.js');
+  const task = async (text) => (await boot()).tasks.find((t) => t.text === text);
+  const { session } = (await v.api('POST', '/api/sessions', { cwd: '/srv/hello', kind: 'claude', prompt: 'Say hello' })).body;
+  const pane = session.split('/')[1];
+  world.screens?.set?.(pane, '● Hello from Claude.');
+  await until(() => task('Say hello'), 10000);
+  world.status(pane, 'working');
+  await until(async () => (await task('Say hello')).state === 'working');
+  world.status(pane, 'idle');
+  await until(async () => (await task('Say hello')).result, 8000);
+  const done = await task('Say hello');
+  assert.equal(done.state, 'done');
+  assert.match(done.result, /Hello from Claude/);
+  assert.ok(done.endedAt >= done.createdAt);
+  await v.api('POST', `/api/tasks/${done.id}/dismiss`);
+  assert.equal(await task('Say hello'), undefined);
+
+  const { pickTasks } = await import('../web/js/views/task-list.js');
+  const tasks = new Tasks(`${dir}/some-tasks.json`);
+  const a = tasks.create({ sessionId: 'a', sessionLabel: 'a', text: 'a' });
+  tasks.create({ sessionId: 'b', sessionLabel: 'b', text: 'b' });
+  tasks.onAgentStatus('a', 'working');
+  tasks.onAgentStatus('a', 'done');
+  tasks.setResult(a.id, 'x'.repeat(5000));
+  assert.ok(tasks.recent()[1].result.length <= 1501);
+  assert.deepEqual(['open', 'done', 'all'].map((f) => pickTasks(tasks.recent(), f).map((t) => t.text).join()), ['b', 'a', 'b,a']);
+  assert.equal(tasks.dismissFinished(), 1);
+  assert.deepEqual(tasks.recent().map((t) => t.text), ['b']);
 });

@@ -8,6 +8,7 @@ import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
+import { taskList } from './task-list.js';
 import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
 
@@ -439,7 +440,6 @@ export class OrchestratorView {
   renderSide() {
     const blocked = allSessions().filter((s) => s.status === 'blocked');
     const asks = new Map((state.questions ?? []).filter((q) => !q.orchestrator).map((q) => [q.sessionId, q]));
-    const tasks = state.tasks.slice(0, 12);
     const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
     this.strip.hidden = !blocked.length;
     clear(
@@ -467,21 +467,7 @@ export class OrchestratorView {
         : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, tr('Nothing is waiting for you.')),
       h('div.panel-title.row', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('All'))),
       usageOverview({ compact: true }),
-      h('div.panel-title', tr('Delegated tasks')),
-      tasks.length
-        ? tasks.map((t) =>
-            h(
-              'div.task',
-              h(
-                'div.head',
-                h('button.btn.ghost.small', { style: { padding: 0, height: 'auto' }, onclick: () => open(t.sessionId) }, t.sessionLabel ?? t.sessionId),
-                h(`span.status-text.${t.state === 'blocked' ? 'blocked' : t.state === 'done' ? 'done' : t.state === 'working' || t.state === 'sent' ? 'working' : ''}`, tr(t.state)),
-              ),
-              h('div.what', t.text),
-              h('div.faint', { style: { fontSize: '12px' } }, timeAgo(t.updatedAt)),
-            ),
-          )
-        : h('p.faint', { style: { fontSize: '13px', margin: 0 } }, tr('Tasks you give through Vicar show up here.')),
+      taskList({ open, redraw: () => this.renderSide() }),
     );
   }
 }
