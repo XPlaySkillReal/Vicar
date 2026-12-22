@@ -5,7 +5,8 @@
 //
 // One prompt per finished turn: after one is sent the agent works again, and
 // the next waits for that turn to end. A question the agent asks in between
-// ("blocked") holds the queue until it is answered.
+// ("blocked") holds the queue until it is answered, and an agent stopped at
+// its usage limit gets the next prompt only after the reset (`limit`).
 
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
@@ -25,19 +26,25 @@ export class Later extends EventEmitter {
    * @param {object} opts
    * @param {object} opts.fleet  resolve(id) -> {machine, session}; emits 'agent-status' and 'change'
    * @param {(session: object, text: string) => Promise<void>} opts.send
+   * @param {(session: object) => Promise<number|null>} [opts.limit]  until when it is stopped at a usage limit
    * @param {string} [opts.file]  where they are kept over a restart; without it, in memory only
    */
-  constructor({ fleet, send, file = null }) {
+  constructor({ fleet, send, file = null, limit = async () => null }) {
     super();
+    this.limit = limit;
+    this.timers = new Map(); // session id -> wakes its queue after the reset
     this.fleet = fleet;
     this.sendPrompt = send;
     this.file = file;
-    this.items = this.load(); // {id, sessionId, text, at, error?, held?}
+    this.items = this.load(); // {id, sessionId, text, at, error?, held?, waitUntil?, task?}
     this.sentAt = new Map(); // session id -> time the last queued prompt went out
     this.onStatus = ({ session, to }) => {
       if (!READY.has(to)) return;
       this.sentAt.delete(session.id); // that turn is over
-      for (const i of this.items) if (i.sessionId === session.id) delete i.failedAt; // and worth a new try
+      for (const i of this.items) if (i.sessionId === session.id) {
+        delete i.failedAt; // and worth a new try
+        delete i.waitUntil;
+      }
       this.flush(session.id);
     };
     this.onChange = () => {
@@ -53,7 +60,7 @@ export class Later extends EventEmitter {
       const saved = readJson(this.file, []);
       return (Array.isArray(saved) ? saved : [])
         .filter((i) => i && [i.id, i.sessionId, i.text].every((v) => typeof v === 'string'))
-        .map(({ id, sessionId, text, at }) => ({ id, sessionId, text, at, held: true }));
+        .map(({ id, sessionId, text, at, task }) => ({ id, sessionId, text, at, ...(task ? { task } : {}), held: true }));
     } catch (err) {
       log.warn(err.message);
       return [];
@@ -61,7 +68,7 @@ export class Later extends EventEmitter {
   }
 
   list() {
-    return this.items.map(({ id, sessionId, text, at, error, held }) => ({ id, sessionId, text, at, ...(error ? { error } : {}), ...(held ? { held } : {}) }));
+    return this.items.map(({ id, sessionId, text, at, error, held, waitUntil }) => ({ id, sessionId, text, at, ...(error ? { error } : {}), ...(held ? { held } : {}), ...(waitUntil > Date.now() ? { waitUntil } : {}) }));
   }
 
   /** Held back since a restart: it may go out after all. */
@@ -74,15 +81,15 @@ export class Later extends EventEmitter {
     return true;
   }
 
-  /** Queue `text` for a session; it goes out at once if the agent is not busy. */
-  add(sessionId, text) {
+  /** Queue `text` for a session; it goes out at once if the agent is not busy. `task`: the orchestrator handed it out. */
+  add(sessionId, text, { task = false } = {}) {
     const t = String(text ?? '').trim();
     if (!t) throw new Error(tr('Empty message.'));
     const { session } = this.fleet.resolve(sessionId);
     if (this.items.filter((i) => i.sessionId === session.id).length >= MAX_PER_SESSION) {
       throw new Error(tr('{n} messages are already waiting for this agent.', { n: MAX_PER_SESSION }));
     }
-    const item = { id: crypto.randomBytes(6).toString('hex'), sessionId: session.id, text: String(text), at: Date.now() };
+    const item = { id: crypto.randomBytes(6).toString('hex'), sessionId: session.id, text: String(text), at: Date.now(), ...(task ? { task } : {}) };
     this.items.push(item);
     this.changed();
     this.flush(session.id);
@@ -119,8 +126,21 @@ export class Later extends EventEmitter {
     if (item.failedAt && Date.now() - item.failedAt < RETRY_MS) return;
     const sent = this.sentAt.get(sessionId);
     if (sent && Date.now() - sent < SETTLE_MS) return; // the last one may not have started yet
+    if (item.waitUntil > Date.now()) return;
     (this.sending ??= new Set()).add(sessionId);
     try {
+      const until = await this.limit(session).catch(() => null);
+      if (!this.items.includes(item)) return; // cancelled meanwhile
+      if (until > Date.now()) {
+        item.waitUntil = until;
+        clearTimeout(this.timers.get(sessionId));
+        const timer = setTimeout(() => this.flush(sessionId), Math.min(until - Date.now() + 50, 2 ** 31 - 1));
+        timer.unref?.();
+        this.timers.set(sessionId, timer);
+        log.info(`${sessionId} is at its usage limit; its next prompt waits until ${new Date(until).toISOString()}`);
+        return;
+      }
+      if (!READY.has(this.fleet.resolve(sessionId).session.status)) return; // started something meanwhile
       await this.sendPrompt(session, item.text);
       this.items = this.items.filter((i) => i !== item);
       this.sentAt.set(sessionId, Date.now());
@@ -143,7 +163,7 @@ export class Later extends EventEmitter {
 
   save() {
     if (!this.file) return;
-    const text = JSON.stringify(this.items.map(({ id, sessionId, text: t, at }) => ({ id, sessionId, text: t, at })));
+    const text = JSON.stringify(this.items.map(({ id, sessionId, text: t, at, task }) => ({ id, sessionId, text: t, at, ...(task ? { task } : {}) })));
     if (text === this.saved) return;
     this.saved = text;
     try {
@@ -154,6 +174,7 @@ export class Later extends EventEmitter {
   }
 
   close() {
+    for (const t of this.timers.values()) clearTimeout(t);
     this.fleet.off('agent-status', this.onStatus);
     this.fleet.off('change', this.onChange);
   }

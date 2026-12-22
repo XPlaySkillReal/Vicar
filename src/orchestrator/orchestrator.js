@@ -27,7 +27,7 @@ const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null, file = null }) {
+  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null, later = null, file = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -48,6 +48,7 @@ export class Orchestrator extends EventEmitter {
       usage,
       attachments,
       souffleur,
+      later,
       hostFor: (m) => this.hostFor(m),
       confirm: (ask) => this.requestConfirm(ask),
     });

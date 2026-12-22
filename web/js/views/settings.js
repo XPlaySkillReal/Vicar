@@ -672,6 +672,8 @@ class SettingsModal {
           [['', tr('The one the machine uses most')], ...kinds.map((k) => [k.kind, k.installed ? k.label : `${k.label} (${tr('not found')})`])].map(([v, text]) => h('option', { value: v, selected: v === cfg.agent }, text)),
         ),
       ),
+      h('label.switch', h('input', { type: 'checkbox', checked: Boolean(cfg.continueAfterLimit), onchange: (ev) => save({ continueAfterLimit: ev.target.checked }) }), tr('After a usage limit resets, tell agents that stopped at it to continue')),
+      h('p.hint', tr('Without you, so it uses your next limit, too. Off: a stopped session offers it with a button.')),
       h('div.label', tr('Model and effort level per agent')),
       kinds.filter(here).map(row),
       others.length ? h('details.more', h('summary', tr('Other agents')), others.map(row)) : null,

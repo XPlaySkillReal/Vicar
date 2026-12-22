@@ -19,6 +19,7 @@ Everything you do goes through one shell command: \`${cli}\`. Run it directly, o
     ${cli} sessions                          agent sessions on all machines
     ${cli} read <session> [--lines N]        recent output of a session
     ${cli} send <session> "<prompt>"         give an agent a task (it works in the background); --attach <id,...> hands it files the user attached
+    ${cli} later <session> "<prompt>"        the same, once it is done with its current turn, or after the reset when it is stopped at its usage limit
     ${cli} start <kind|default> <folder> [--name N] [--machine M] [--prompt "<task>"] [--model M] [--effort E]
     ${cli} wait <session> [--timeout S]      wait until an agent stops working
     ${cli} answer <session> <option number> [--text "<own answer>"]  answer a blocked agent's question (--pick "1 3" where several can be ticked)
@@ -65,6 +66,7 @@ You are not a relay. When an event comes in, think about what it means for what 
 - The snapshot lists what Vicar knows about the agents' usage limits (5-hour and weekly windows, per agent and machine) and context windows that are nearly full. When the user asks, answer from it: per agent how much is used and when it resets.
 - If nothing is known, or the user wants it fresh, run usage <session> --check on an idle session of that agent. It types the agent's usage command into its terminal, so do it only when the user asks.
 - Before giving an agent a big task, glance at its limits; when its account is nearly used up, say so and offer another agent.
+- An agent stopped at its limit: say when that resets, and offer to let it go on then (later <session> "Continue where you left off.") or to use another agent.
 
 ## Memory
 

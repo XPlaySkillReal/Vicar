@@ -16,6 +16,7 @@ import { Questions } from './herdr/questions.js';
 import { Later } from './herdr/later.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './herdr/usage.js';
+import { readPane } from './herdr/pane.js';
 import { readReply } from './herdr/recent.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
@@ -69,11 +70,29 @@ export async function createApp() {
   const later = new Later({
     fleet,
     file: paths.later,
+    limit: async (session) => (await readStop(session))?.until ?? null,
     send: async (session, text) => {
       const { machine, paneId, agent } = findSession(session.id);
       if (agent) await machine.call('agent.prompt', { target: paneId, text });
       else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
     },
+  });
+  /** Is this agent stopped at its usage limit? Read from its screen now. */
+  async function readStop(session) {
+    const { machine, paneId } = fleet.locate(session.id);
+    const screen = machine && session.agent ? await readPane(machine, paneId, { source: 'visible' }) : '';
+    if (screen) usage.observe(session, screen);
+    return usage.stoppedUntil(session.id);
+  }
+  const continueText = () => tr('Continue where you left off.');
+  /** Go on after the reset, if the setting says so and nothing else is planned there. */
+  async function continueLater(session) {
+    if (!settings.get().sessions.continueAfterLimit) return;
+    const stop = await readStop(session);
+    if (stop && !stop.self && !later.list().some((i) => i.sessionId === session.id)) later.add(session.id, continueText());
+  }
+  later.on('sent', ({ item, session }) => {
+    if (item.task) tasks.create({ sessionId: session.id, sessionLabel: `${session.agent ?? ''} "${sessionLabel(session)}"`.trim(), text: item.text });
   });
   const souffleur = new Souffleur({
     settings,
@@ -82,7 +101,7 @@ export async function createApp() {
     // Where the orchestrator runs, Claude Code is signed in.
     engine: claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' }),
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, file: paths.transcript });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, file: paths.transcript });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
@@ -169,6 +188,7 @@ export async function createApp() {
       onBlocked(session, task).catch((err) => log.warn(`reading the question of ${session.id} failed: ${err.message}`));
       return;
     }
+    if (from === 'working' && session.agent) continueLater(session).catch((err) => log.warn(`going on after the limit: ${err.message}`));
     if (noticedRecently(`${session.id}:${to}`)) return;
     const n = settings.get().notifications;
     const label = sessionLabel(session);
@@ -615,14 +635,15 @@ export async function createApp() {
       clean.souffleur = Object.fromEntries(Object.entries({ orchestrator: on, learning, model: name }).filter(([, v]) => v !== undefined));
     }
     if (clean.sessions) {
-      const { agent, models = {}, efforts = {} } = clean.sessions;
+      const { agent, models = {}, efforts = {}, continueAfterLimit } = clean.sessions;
+      if (continueAfterLimit !== undefined && typeof continueAfterLimit !== 'boolean') throw httpError(400, 'Expected true or false.');
       if (agent && !isKnownKind(agent)) throw httpError(400, 'Unknown agent.');
       for (const [kind, v] of [...Object.entries(models), ...Object.entries(efforts)]) {
         if (!isKnownKind(kind) || typeof v !== 'string') throw httpError(400, 'Unknown agent.');
       }
       for (const m of Object.values(models)) if (m && !MODEL_NAME.test(m)) throw httpError(400, tr('That is not a model name.'));
       for (const [kind, e] of Object.entries(efforts)) if (e && !modelSupport(kind).efforts.includes(e)) throw httpError(400, 'Unknown effort level.');
-      clean.sessions = { ...(agent !== undefined ? { agent: agent || '' } : {}), models, efforts };
+      clean.sessions = { ...(agent !== undefined ? { agent: agent || '' } : {}), ...(continueAfterLimit !== undefined ? { continueAfterLimit } : {}), models, efforts };
     }
     const next = settings.update(clean);
     if (clean.voice?.stt) {
@@ -789,6 +810,13 @@ export async function createApp() {
     orchestrator.detach(ctx.params.id);
     attachments.remove(ctx.params.id);
     return { ok: true };
+  });
+  // Stopped at its usage limit: go on once that resets.
+  r.on('POST', '/api/sessions/:id/continue', async (ctx) => {
+    const session = fleet.sessions().find((s) => s.id === ctx.params.id);
+    if (!session) throw httpError(404, tr('Session not found.'));
+    if (!(await readStop(session))) throw httpError(409, tr('This agent is not stopped at a usage limit (any more).'));
+    return { item: later.add(session.id, continueText()) };
   });
   // Held back since a restart: send it after all.
   r.on('POST', '/api/later/:id/release', (ctx) => {

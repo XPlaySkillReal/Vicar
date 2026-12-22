@@ -59,6 +59,8 @@ export const DEFAULT_SETTINGS = {
     agent: '',
     models: {},
     efforts: {},
+    // An agent that stopped at its usage limit is told to go on after the reset.
+    continueAfterLimit: false,
   },
   voice: {
     // ptt = push to talk, handsfree = continuous listening

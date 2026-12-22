@@ -19,6 +19,7 @@ const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|l
 const RULES = {
   read_session: { required: ['session'] },
   send_prompt: { required: ['session', 'text'] },
+  send_later: { required: ['session', 'text'] },
   start_agent: { required: ['kind', 'cwd'] },
   wait_for_session: { required: ['session'] },
   answer_session: {
@@ -233,6 +234,13 @@ const IMPL = {
       ctx.souffleur.finish(prepared, { session });
       return out + ctx.souffleur.describe(prepared);
     });
+  },
+
+  async send_later({ session, text }, { fleet, later }) {
+    if (!later) throw new Error('Sending later is not available here.');
+    const { session: s } = fleet.resolve(session);
+    later.add(s.id, text, { task: true });
+    return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
   },
 
   async start_agent({ machine: machineRef, kind: wanted, cwd, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor }) {

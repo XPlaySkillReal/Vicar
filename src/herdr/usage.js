@@ -219,6 +219,66 @@ export function limitLine(text) {
   return hit ? tidyWarning(hit) : null;
 }
 
+const STOPPED = /^[^\p{L}\p{N}]*you(?:'ve| have) (?:hit|reached) your usage limit\b/iu; // Codex: a sentence, "try again at 3:45 PM"
+
+/** The agent stopped at a limit and has said nothing since: that line and what follows it, or null. */
+export function limitStop(text) {
+  const lines = withoutCompanion(text).split('\n').map((l) => l.trim()).filter(Boolean).slice(-14);
+  const i = lines.findLastIndex((l) => LIMIT_LINE.test(l) || STOPPED.test(l));
+  if (i < 0 || lines.slice(i + 1).some((l) => /^[●•⏺✦]\s/.test(l))) return null;
+  return lines.slice(i, i + 3).join(' ');
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const UNIT_MS = { d: 86400e3, h: 3600e3, m: 60e3 };
+
+/** The time on the wall in `zone` (undefined: here) as a timestamp. */
+function wallTime(y, mo, d, h, mi, zone) {
+  if (!zone) return new Date(y, mo, d, h, mi).getTime();
+  const utc = Date.UTC(y, mo, d, h, mi);
+  const p = wallParts(utc, zone);
+  return utc - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - utc);
+}
+
+function wallParts(ts, zone) {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  return Object.fromEntries(f.formatToParts(ts).filter((p) => p.type !== 'literal').map((p) => [p.type, Number(p.value)]));
+}
+
+/**
+ * When a limit resets, from the agent's own words: "resets 4:40pm
+ * (Europe/Berlin)", "resets Dec 24, 9am", "try again in 2 hours 5 minutes".
+ * Null when they name no time. A bare clock time more than half a day ahead
+ * is one that has just passed, on a screen nobody touched since.
+ */
+export function resetTime(text, now = Date.now()) {
+  const span = /\bin\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m)\b[\s,]*(?:and\s+)?)+)/i.exec(text);
+  if (span) return [...span[1].matchAll(/(\d+)\s*([dhm])/gi)].reduce((t, [, n, u]) => t + Number(n) * UNIT_MS[u.toLowerCase()], now);
+  const c = /\b(?:resets?|again|automatically|at)\b[^\d]*?(?:(?<mon>[a-z]{3})[a-z]*\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:\d{4},?\s+)?(?:at\s+)?)?(?<h>\d{1,2})(?::(?<min>\d\d))?\s?(?<ap>[ap]m)?\b/i.exec(text)?.groups;
+  if (!c || (!c.min && !c.ap)) return null;
+  let hour = Number(c.h);
+  if (c.ap) hour = (hour % 12) + (/p/i.test(c.ap) ? 12 : 0);
+  if (hour > 23) return null;
+  let zone = /\(([A-Za-z_]+\/[A-Za-z_/]+|UTC)\)/.exec(text)?.[1];
+  let today;
+  try {
+    today = wallParts(now, zone);
+  } catch {
+    zone = undefined;
+    today = wallParts(now, zone);
+  }
+  const month = c.mon ? MONTHS.indexOf(c.mon.toLowerCase()) : -1;
+  const min = Number(c.min ?? 0);
+  if (month >= 0) {
+    const at = wallTime(today.year, month, Number(c.day), hour, min, zone);
+    return at < now - 180 * 86400e3 ? wallTime(today.year + 1, month, Number(c.day), hour, min, zone) : at;
+  }
+  const at = wallTime(today.year, today.month - 1, today.day, hour, min, zone);
+  if (at >= now) return at - now > 12 * 3600e3 ? now : at;
+  const next = wallTime(today.year, today.month - 1, today.day + 1, hour, min, zone);
+  return next - now > 12 * 3600e3 ? at : next;
+}
+
 /**
  * Whether the agent's input line is empty (or shows only its grey
  * placeholder): Vicar types a command only there. Null when no input line
@@ -285,6 +345,9 @@ const SESSION_TTL_MS = 30 * 60 * 1000;
 const WARNING_TTL_MS = 6 * 3600 * 1000;
 const WARN_AGAIN_MS = 3 * 3600 * 1000;
 const TOUCH_MS = 8000;
+const UNKNOWN_RESET_MS = 3600 * 1000; // no time on the screen: try again after an hour
+const AFTER_RESET_MS = 60 * 1000;
+const STOP_TTL_MS = 6 * 3600 * 1000;
 
 export class Usage extends EventEmitter {
   constructor({ fleet, now = () => Date.now() }) {
@@ -294,6 +357,7 @@ export class Usage extends EventEmitter {
     this.accounts = new Map(); // `${machineId}/${kind}` -> { key, machineId, machine, kind, limits, plan, at, warning }
     this.contexts = new Map(); // sessionId -> { used, at }
     this.warnings = new Map(); // sessionId -> { text, at }
+    this.stops = new Map(); // sessionId -> { key, until, self }: stopped at a limit
     this.checking = new Set();
     this.checkedAt = new Map(); // sessionId -> when Vicar last closed its usage view there
     this.announced = new Map(); // `${sessionId}|${newsKey(text)}` -> when it was last reported
@@ -310,6 +374,7 @@ export class Usage extends EventEmitter {
       this.contexts.set(session.id, { ...context, at: now });
       changed = true;
     }
+    changed = this.noteStop(session.id, limitStop(plain), now) || changed;
     const before = this.warnings.get(session.id)?.text ?? null;
     if (warning !== before) {
       if (warning) this.warnings.set(session.id, { text: warning, at: now });
@@ -329,6 +394,24 @@ export class Usage extends EventEmitter {
       if (got) changed = this.store(session, got) || changed;
     }
     if (changed) this.changed();
+  }
+
+  /** `self`: the agent says it goes on by itself then. */
+  noteStop(sessionId, text, now) {
+    const had = this.stops.get(sessionId);
+    if (!text) return this.stops.delete(sessionId);
+    const key = newsKey(text);
+    // The same words later on are the same stop: its time does not move to tomorrow.
+    if (had?.key === key && now - had.until < STOP_TTL_MS) return false;
+    const at = resetTime(text, now);
+    this.stops.set(sessionId, { key, until: at === null ? now + UNKNOWN_RESET_MS : at + AFTER_RESET_MS, self: /automatically/i.test(text) });
+    return true;
+  }
+
+  /** Until when a session is stopped at its limit (as last read), or null. */
+  stoppedUntil(sessionId) {
+    const s = this.stops.get(sessionId);
+    return s && s.until > this.now() ? s : null;
   }
 
   account(machineId, machineLabel, kind) {
@@ -411,7 +494,7 @@ export class Usage extends EventEmitter {
   }
 
   forgetSession(sessionId) {
-    const had = this.contexts.delete(sessionId) | this.warnings.delete(sessionId);
+    const had = this.contexts.delete(sessionId) | this.warnings.delete(sessionId) | this.stops.delete(sessionId);
     if (had) this.changed();
   }
 
@@ -430,6 +513,7 @@ export class Usage extends EventEmitter {
       accounts: [...this.accounts.values()].filter((a) => a.limits.length || a.warning),
       contexts: fresh(this.contexts),
       warnings: fresh(this.warnings),
+      stops: Object.fromEntries([...this.stops].filter(([, s]) => s.until > now).map(([id, { until, self }]) => [id, { until, self }])),
       checkable: Object.keys(USAGE_VIEWS),
     };
   }

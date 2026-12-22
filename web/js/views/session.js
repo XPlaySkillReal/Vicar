@@ -1,4 +1,4 @@
-import { h, clear, icon } from '../dom.js';
+import { h, clear, clockTime, icon } from '../dom.js';
 import { post, del } from '../api.js';
 import { ansiToHtml, cutAnsi } from '../ansi.js';
 import { parseChat } from '../chat-parse.js';
@@ -210,7 +210,7 @@ export class SessionView {
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
       on('questions', () => this.renderAsk()),
-      on('later', () => this.renderLater()),
+      on(['later', 'usage'], () => this.renderLater()),
       on('screen', (_v, msg) => this.onScreen(msg)),
       on('rewatch', () => this.watch()),
     );
@@ -577,13 +577,22 @@ export class SessionView {
   /** Messages waiting for this agent to finish, oldest first. */
   renderLater() {
     const items = (state.later ?? []).filter((i) => i.sessionId === this.id);
+    const stop = state.usage?.stops?.[this.id];
     clear(
       this.laterBox,
+      stop && !stop.self && !items.length && stop.until > Date.now()
+        ? h(
+            'div.later-item',
+            h('span.later-text', tr('Stopped at its usage limit until {time}.', { time: clockTime(stop.until) })),
+            h('button.btn.small', { type: 'button', onclick: () => this.continueLater() }, icon('clock'), tr('Go on then')),
+          )
+        : null,
       items.length ? h('div.later-head', icon('clock'), tr('Sent when {name} is done:', { name: this.session ? sessionTitle(this.session) : tr('the agent') })) : null,
       items.map((i) =>
         h(
           'div.later-item',
           h('span.later-text', { title: i.text }, i.text),
+          i.waitUntil ? h('span.badge', { title: tr('This agent is stopped at its usage limit.') }, tr('after the limit resets, {time}', { time: clockTime(i.waitUntil) })) : null,
           i.held ? h('button.btn.small', { type: 'button', title: tr('Vicar restarted since you wrote this, so it waits for your OK.'), onclick: () => this.releaseLater(i.id) }, icon('send'), tr('Still send it')) : null,
           i.error ? h('span.badge.warn', { title: i.error }, tr('not sent yet')) : null,
           h('button.icon-btn', { type: 'button', title: tr('Don’t send'), 'aria-label': tr('Don’t send'), onclick: () => this.cancelLater(i.id) }, icon('close')),
@@ -608,6 +617,14 @@ export class SessionView {
     } finally {
       this.laterBtn.disabled = false;
       this.box.focus();
+    }
+  }
+
+  async continueLater() {
+    try {
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/continue`);
+    } catch (err) {
+      toastError(err);
     }
   }
 

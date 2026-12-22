@@ -21,6 +21,13 @@ const COMMANDS = {
     usage: 'send <session> "<prompt>" [--attach <attachment id,...>]',
     help: 'Give an agent a task. It works in the background; Vicar tells you when it is done. --attach copies files the user attached into its folder and names them in the prompt.',
   },
+  later: {
+    tool: 'send_later',
+    pos: ['session'],
+    rest: 'text',
+    usage: 'later <session> "<prompt>"',
+    help: 'Give a busy agent its next task: it goes out when the current turn ends, or after the reset when the agent is stopped at its usage limit.',
+  },
   start: {
     tool: 'start_agent',
     pos: ['kind', 'cwd'],

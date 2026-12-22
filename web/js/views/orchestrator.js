@@ -15,6 +15,7 @@ const TOOL_LABELS = {
   list_machines: 'Checked machines',
   read_session: 'Read session',
   send_prompt: 'Sent prompt',
+  send_later: 'Planned a prompt',
   start_agent: 'Started agent',
   wait_for_session: 'Waited',
   answer_session: 'Answered',

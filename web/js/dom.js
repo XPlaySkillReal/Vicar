@@ -94,6 +94,13 @@ export function timeAgo(ts) {
   return new Date(ts).toLocaleDateString(locale());
 }
 
+/** "16:40", with the day when it is not today. */
+export function clockTime(ts) {
+  const d = new Date(ts);
+  const day = d.toDateString() === new Date().toDateString() ? {} : { weekday: 'short', day: 'numeric', month: 'short' };
+  return d.toLocaleString(locale(), { ...day, hour: 'numeric', minute: '2-digit' });
+}
+
 export function debounce(fn, ms) {
   let t;
   return (...args) => {

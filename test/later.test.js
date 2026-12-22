@@ -129,3 +129,41 @@ test('a restart keeps waiting prompts, but they go out only once you say so', as
   fs.writeFileSync(file, '{ broken');
   assert.deepEqual(new Later({ fleet, send, file }).list(), []);
 });
+
+test('an agent at its usage limit gets the next prompt only after the reset', async () => {
+  const fleet = fakeFleet('working');
+  const sent = [];
+  let until = Date.now() + 120;
+  let looks = 0;
+  const later = new Later({ fleet, send: async (_s, text) => sent.push(text), limit: async () => (looks++, until) });
+  later.add('local/w1:p1', 'go on', { task: true });
+  fleet.finish('idle');
+  await tick();
+  assert.deepEqual(sent, []);
+  assert.equal(later.list()[0].waitUntil, until);
+  for (let i = 0; i < 5; i++) fleet.emit('change');
+  await tick();
+  assert.equal(looks, 1, 'no look at the screen for every change meanwhile');
+  let item = null;
+  later.once('sent', (e) => (item = e.item));
+  for (let i = 0; i < 100 && !item; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(item?.task, true);
+  assert.deepEqual(sent, ['go on']);
+
+  // Cancelled while Vicar looks: not sent. A screen that cannot be read holds nothing up.
+  fleet.finish('done');
+  later.limit = async () => {
+    later.cancel(later.list()[0].id);
+    return null;
+  };
+  later.add('local/w1:p1', 'never mind');
+  await tick();
+  later.limit = async () => {
+    throw new Error('offline');
+  };
+  fleet.finish('done');
+  later.add('local/w1:p1', 'still goes');
+  await tick();
+  assert.deepEqual(sent, ['go on', 'still goes']);
+  later.close();
+});

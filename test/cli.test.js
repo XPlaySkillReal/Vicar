@@ -179,3 +179,16 @@ test('the endpoint accepts JSON and form posts, nothing else', async () => {
     bridge.stop();
   }
 });
+
+test('vicar later queues a prompt as a task', async () => {
+  const { ToolRunner } = await import('../src/orchestrator/tools.js');
+  const queued = [];
+  const runner = new ToolRunner({
+    settings: { get: () => ({ orchestrator: {} }) },
+    fleet: { resolve: () => ({ session: { id: 'local/w1:p1', agent: 'claude', machine: 'dev' } }) },
+    later: { add: (...a) => queued.push(a) },
+  });
+  const res = await runCli(['later', 'api', 'then', 'test', 'it'], undefined, { runTool: (n, a) => runner.run(n, a) });
+  assert.equal(res.ok, true, res.text);
+  assert.deepEqual(queued, [['local/w1:p1', 'then test it', { task: true }]]);
+});

@@ -230,3 +230,46 @@ test('events wait while the orchestrator is busy, come together, and drop out wh
   assert.equal(seen.length, 1);
   o.stop();
 });
+
+test('when a limit resets, in the words agents use', async () => {
+  const { resetTime } = await import('../src/herdr/usage.js');
+  const now = new Date(2026, 11, 22, 14, 0).getTime();
+  const at = (...a) => new Date(2026, 11, ...a).getTime();
+  assert.equal(resetTime('Usage limit reached · resets 4:40pm', now), at(22, 16, 40));
+  assert.equal(resetTime('set to continue automatically at 16:05', now), at(22, 16, 5));
+  assert.equal(resetTime('limit reached · resets 1am', now), at(23, 1, 0));
+  assert.equal(resetTime('limit reached · resets Dec 24, 9am', now), at(24, 9, 0));
+  assert.equal(resetTime('limit reached · resets Jan 2 at 9am', now), new Date(2027, 0, 2, 9).getTime());
+  assert.equal(resetTime('Try again in 2 hours 5 minutes.', now), now + 125 * 60e3);
+  assert.equal(resetTime('try again in 1 day 3 hours', now), now + 27 * 3600e3);
+  // Just passed, still on the screen: not tomorrow.
+  assert.ok(resetTime('limit reached · resets 1:55pm', now) <= now);
+  assert.equal(resetTime('You have hit your usage limit.', now), null);
+  // The agent's own time zone.
+  const utc = Date.UTC(2026, 11, 22, 13, 0);
+  assert.equal(resetTime('resets 4pm (Europe/Berlin)', utc), Date.UTC(2026, 11, 22, 15, 0));
+  assert.equal(resetTime('resets 9am (America/New_York)', utc), Date.UTC(2026, 11, 22, 14, 0));
+});
+
+test('stopped at a limit: from its last words until a minute after the reset, then over for good', async () => {
+  const { Usage, limitStop } = await import('../src/herdr/usage.js');
+  assert.equal(limitStop('● Usage limit reached · resets 4pm\n❯ hi\n● Hello again.\n❯ '), null, 'it has answered since');
+  assert.match(limitStop("■ You've hit your usage limit. Upgrade to Pro or\n  try again at 3:45 PM.\n\n› "), /3:45 PM/);
+  assert.equal(limitStop('● I wrote a test for "usage limit reached".\n❯ '), null);
+  let now = new Date(2026, 11, 22, 14, 0).getTime();
+  const usage = new Usage({ fleet: {}, now: () => now });
+  const s = { id: 'm/p1', machineId: 'm', machine: 'dev', agent: 'claude' };
+  const screen = "● Working\n  ⎿  You've hit your session limit · resets 4pm\n❯ ";
+  usage.observe(s, screen);
+  const reset = new Date(2026, 11, 22, 16, 0).getTime();
+  assert.equal(usage.stoppedUntil(s.id).until, reset + 60e3);
+  assert.deepEqual(usage.list().stops, { 'm/p1': { until: reset + 60e3, self: false } });
+  now = reset + 10 * 60e3;
+  usage.observe(s, screen); // nobody touched it
+  assert.equal(usage.stoppedUntil(s.id), null);
+  assert.deepEqual(usage.list().stops, {});
+  usage.observe(s, '● Usage limit reached · set to continue automatically at 9pm\n❯ ');
+  assert.equal(usage.stoppedUntil(s.id).self, true);
+  usage.observe(s, '● All done.\n❯ ');
+  assert.equal(usage.stoppedUntil(s.id), null);
+});
