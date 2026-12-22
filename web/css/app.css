@@ -1497,7 +1497,18 @@ button.q-opt.q-decline:hover:not(:disabled) {
   gap: 8px;
 }
 
+.composer {
+  align-items: flex-end;
+}
+
 .composer .input {
+  height: 40px;
+  min-height: 40px;
+  padding: 8px 12px;
+  resize: none;
+}
+
+.composer .btn.primary {
   height: 40px;
 }
 

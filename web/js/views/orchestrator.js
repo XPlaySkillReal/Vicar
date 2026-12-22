@@ -83,15 +83,17 @@ export class OrchestratorView {
     // dock
     this.talk = h('button.talk', { 'aria-label': tr('Hold to talk') }, icon('mic'));
     this.liveLine = h('div.live-line');
-    this.input = h('input.input', {
+    this.input = h('textarea.input', {
+      rows: 1,
       placeholder: tr('Or type a task for your agents…'),
       'aria-label': tr('Message the orchestrator'),
       onkeydown: (ev) => {
-        if (ev.key === 'Enter' && !ev.shiftKey) {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
           ev.preventDefault();
           this.send();
         }
       },
+      oninput: () => this.setText(this.input.value),
     });
     // Files wait on the server for your next message, typed or spoken.
     this.tray = new AttachTray({ to: 'orchestrator', pasteTarget: this.input });
@@ -107,7 +109,7 @@ export class OrchestratorView {
           'div.dock-right',
           this.liveLine,
           this.tray.el,
-          h('div.composer', this.tray.button, this.input, h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send'))),
+          h('div.composer', this.tray.button, this.input, (this.sendBtn = h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send')))),
           h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, h('span.grow'), h('span.kbd-hint', tr('Hold Space to talk · Esc to stop'))),
         ),
       ),
@@ -132,6 +134,7 @@ export class OrchestratorView {
       on(['fleet', 'tasks', 'questions', 'usage'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
+      on('voicedraft', () => this.takeDraft()),
       on('voicelevel', (level) => this.talk.style.setProperty('--level', String(level))),
       on(['settings', 'voice'], () => {
         this.renderMode();
@@ -157,6 +160,7 @@ export class OrchestratorView {
   mounted() {
     this.scrollToEnd(true);
     if (matchMedia('(pointer: fine)').matches) this.input.focus();
+    this.takeDraft();
   }
 
   destroy() {
@@ -165,12 +169,33 @@ export class OrchestratorView {
     if (this.voice.phase === 'listening' && !this.voice.continuous) this.voice.cancel();
   }
 
+  /** The box grows with its text, so a longer message can be read before it goes. */
+  setText(text) {
+    if (this.input.value !== text) this.input.value = text;
+    if (!text.trim()) this.spoken = false;
+    this.input.style.height = '';
+    if (text) this.input.style.height = `${Math.min(180, this.input.scrollHeight + 2)}px`;
+    this.renderVoice();
+  }
+
+  /** What you said goes into the box; you send it. */
+  takeDraft() {
+    const said = state.voicedraft;
+    if (!said) return;
+    state.voicedraft = '';
+    this.spoken = true;
+    this.setText([this.input.value.trim(), said].filter(Boolean).join(' '));
+    this.input.scrollTop = this.input.scrollHeight;
+    // Enter sends, and Space still talks. Not on a phone: nothing should pop up there.
+    if (matchMedia('(pointer: fine)').matches) this.sendBtn.focus();
+  }
+
   async send() {
     const text = this.input.value.trim();
     if (!text && !this.tray.hasFiles()) return;
     this.voice.speaker.ensure();
     this.voice.hush();
-    this.input.value = '';
+    this.setText('');
     // The files are on the server once uploaded; the message takes them along.
     await this.tray.settled();
     this.tray.dropFailed();
@@ -244,8 +269,9 @@ export class OrchestratorView {
     else if (v.phase === 'finishing') line = v.live || tr('Got it…');
     else {
       hint = true;
+      const ready = this.spoken && this.input.value.trim();
       const stt = state.voice?.stt;
-      line = stt?.installed || state.settings.voice.stt.engine === 'browser'
+      line = ready ? tr('Check your message, then send it.') : stt?.installed || state.settings.voice.stt.engine === 'browser'
         ? handsfree
           ? tr('Tap the microphone and talk. Vicar answers when you pause.')
           : tr('Hold the microphone (or Space) while you talk.')
@@ -302,7 +328,7 @@ export class OrchestratorView {
           {
             onclick: () => {
               // Back into the box, to change or keep it.
-              this.input.value = [m.text.replace(/\n/g, ' '), this.input.value].filter(Boolean).join(' ');
+              this.setText([m.text, this.input.value].filter(Boolean).join('\n'));
               choose('discard');
               this.input.focus();
             },
@@ -332,7 +358,7 @@ export class OrchestratorView {
           s.blocked ? tr('{n} waiting for you', { n: s.blocked }) : null,
         ].filter(Boolean).join(', ') + '.'
       : tr('No agents are running yet.');
-    const ask = (t) => h('li', h('button.btn.ghost.small', { onclick: () => ((this.input.value = t), this.input.focus()) }, `“${t}”`));
+    const ask = (t) => h('li', h('button.btn.ghost.small', { onclick: () => (this.setText(t), this.input.focus()) }, `“${t}”`));
     return h(
       'div.welcome',
       h('h2', tr('What should your agents do?')),

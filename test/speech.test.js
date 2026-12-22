@@ -50,3 +50,41 @@ test('German: abbreviations, versions and file names are read out as words', () 
   assert.equal(spellOutGerman('Das betrifft z. B. app.js und ggf. Version 2.1.'), 'Das betrifft zum Beispiel app Punkt J S und gegebenenfalls Version 2 Punkt 1.');
   assert.equal(spellOutGerman('1.000 Zeilen um 14:30 Uhr, 3,5 Stunden. fertig.'), '1.000 Zeilen um 14:30 Uhr, 3,5 Stunden. fertig.');
 });
+
+test('turning the microphone off hands the words over to send, an answer to an open question counts at once', async () => {
+  const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
+  const o = new Orchestrator({ settings: { get: () => ({ language: 'de', orchestrator: {} }) }, fleet: { setHidden() {}, get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
+  const said = [];
+  const voice = new VoicePipeline({ orchestrator: o, settings: { get: () => ({ voice: { tts: { engine: 'off' } } }) } });
+  const say = o.say.bind(o);
+  o.say = (text, how) => (said.push([text, how.source]), say(text, how));
+  o.runTurn = async () => {};
+  const sent = [];
+  const client = { send: (m) => sent.push(m) };
+  const stop = (finals, partial = '') => {
+    voice.listening.set(client, { stream: { finish: async () => {}, close() {} }, finals, partial });
+    return voice.stopListening(client, { submit: true });
+  };
+
+  await stop(['Starte die Tests'], 'im Shop');
+  await stop([]);
+  await stop(['Ja']); // nothing is asked: just words
+  assert.deepEqual(sent.splice(0), [
+    { type: 'stt.final', text: 'Starte die Tests im Shop', draft: true },
+    { type: 'stt.final', text: '', draft: false },
+    { type: 'stt.final', text: 'Ja', draft: true },
+  ]);
+  assert.deepEqual(said, []);
+
+  const asked = o.requestConfirm({ title: 'Sitzung schließen' });
+  await stop(['Ja, aber erst die Tests']);
+  assert.equal(sent.pop().draft, true);
+  await stop(['Ja']);
+  assert.equal(sent.pop().draft, false);
+  assert.equal(await asked, true);
+  assert.deepEqual(said, [['Ja', 'voice']]);
+
+  o.held = { id: 'h', text: 'x', attachments: [] };
+  assert.equal(o.isAnswer('neue Sitzung'), true);
+  assert.equal(o.isAnswer('und die Tests'), false);
+});

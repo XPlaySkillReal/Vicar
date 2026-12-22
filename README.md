@@ -67,7 +67,7 @@ sequenceDiagram
 
 ## Using it
 
-**Talk.** Hold the mic button or Space while you speak, or switch to *Hands-free*. Talk over Vicar to interrupt; Esc stops it. Try:
+**Talk.** Hold the mic button or Space while you speak, or switch to *Hands-free*. What you said lands in the message box when you let go, to check and send; only hands-free sends by itself when you pause. Talk over Vicar to interrupt; Esc stops it. Try:
 
 > "What's everyone working on?" · "Start Claude in the shop project and have it fix the failing tests." · "Who needs my input?" · "Remember that I always want pnpm."
 

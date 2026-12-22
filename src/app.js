@@ -338,6 +338,9 @@ export async function createApp() {
       case 'stt.stop':
         voice.stopListening(client, { submit: true });
         break;
+      case 'stt.text': // the browser recognized it
+        voice.heard(client, msg.text);
+        break;
       case 'stt.cancel':
         voice.stopListening(client, { submit: false });
         break;

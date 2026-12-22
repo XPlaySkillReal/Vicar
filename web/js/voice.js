@@ -81,16 +81,22 @@ export class Voice {
       }
     } else if (BrowserRecognizer.supported) {
       const lang = LANG_TAGS[state.settings?.voice?.stt?.language] ?? 'en-US';
-      this.recognizer = new BrowserRecognizer({
+      const rec = new BrowserRecognizer({
         lang,
         continuous,
         onPartial: (text) => this.update({ live: text }),
         onFinal: (text) => {
-          if (text) this.socket.send({ type: 'say', text });
-          if (!continuous) {
-            this.recognizer = null;
-            this.update({ phase: 'idle', live: '' });
-          } else this.update({ live: '' });
+          if (rec.dropped) return;
+          // Hands-free and still listening: every pause sends. Otherwise the
+          // microphone is off, and the server says what becomes of it (onFinal).
+          if (continuous && this.recognizer === rec) {
+            if (text) this.socket.send({ type: 'say', text });
+            this.update({ live: '' });
+            return;
+          }
+          if (this.recognizer === rec) this.recognizer = null;
+          if (text) this.socket.send({ type: 'stt.text', text });
+          else if (!continuous) this.update({ phase: 'idle', live: '' });
         },
         onError: (code) => {
           if (code === 'no-speech' || code === 'aborted') return;
@@ -98,8 +104,9 @@ export class Voice {
           this.cancel();
         },
       });
+      this.recognizer = rec;
       try {
-        this.recognizer.start();
+        rec.start();
       } catch (err) {
         this.micFailed(err);
       }
@@ -144,6 +151,7 @@ export class Voice {
   }
 
   cancel() {
+    if (this.recognizer) this.recognizer.dropped = true;
     this.recognizer?.stop();
     this.recognizer = null;
     if (this.mic.active) {
@@ -170,12 +178,13 @@ export class Voice {
     if (this.phase !== 'idle') this.update({ live: text });
   }
 
-  onFinal(text) {
+  onFinal(text, draft = false) {
+    if (text && draft) set('voicedraft', [state.voicedraft, text].filter(Boolean).join(' '));
     if (this.continuous && this.phase === 'listening') {
       this.update({ live: '' });
       return;
     }
-    this.update({ phase: 'idle', live: '' });
+    if (this.phase !== 'listening') this.update({ phase: 'idle', live: '' });
     if (!text) toast(tr("I didn't catch that."), { timeout: 2500 });
   }
 

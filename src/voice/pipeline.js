@@ -136,7 +136,7 @@ export class VoicePipeline {
     state.stream.write(f32);
   }
 
-  /** End of push-to-talk: let Kroko finalize the last words, then submit. */
+  /** The microphone was turned off: let Kroko finalize the last words, then hand them over. */
   async stopListening(client, { submit = true } = {}) {
     const state = this.listening.get(client);
     if (!state) return;
@@ -147,13 +147,19 @@ export class VoicePipeline {
       if (submit) await state.stream.finish();
       state.stream.close();
     }
-    const text = [...state.finals, state.partial].filter(Boolean).join(' ').trim();
-    if (submit && text) {
-      client.send({ type: 'stt.final', text });
-      this.orchestrator.say(text, { source: 'voice' });
-    } else if (submit) {
-      client.send({ type: 'stt.final', text: '' });
-    }
+    if (submit) this.heard(client, [...state.finals, state.partial].filter(Boolean).join(' '));
+  }
+
+  /**
+   * What you said until you turned the microphone off goes into the message
+   * box, to check and send yourself. Only the answer to a question Vicar just
+   * asked aloud (yes, no, new session) counts at once.
+   */
+  heard(client, words) {
+    const text = String(words ?? '').trim();
+    const draft = Boolean(text) && !this.orchestrator.isAnswer(text);
+    client.send({ type: 'stt.final', text, draft });
+    if (text && !draft) this.orchestrator.say(text, { source: 'voice' });
   }
 
   dropClient(client) {

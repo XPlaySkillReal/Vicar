@@ -290,7 +290,7 @@ function handleMessage(msg) {
       voice.onPartial(msg.text);
       break;
     case 'stt.final':
-      voice.onFinal(msg.text);
+      voice.onFinal(msg.text, msg.draft);
       break;
     case 'stt.error':
       voice.onError(msg.message);

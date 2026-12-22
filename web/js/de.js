@@ -944,5 +944,6 @@ export default {
   "This ends the agent and closes its terminal on {machine}. Files it changed stay as they are.": "Das beendet den Agenten und schließt sein Terminal auf {machine}. Geänderte Dateien bleiben, wie sie sind.",
   "This closes the terminal on {machine} and ends what runs in it.": "Das schließt das Terminal auf {machine} und beendet, was darin läuft.",
   "This is the orchestrator itself. Use “New conversation” to start it afresh.": "Das ist der Orchestrator selbst. Mit „Neues Gespräch“ startest du ihn frisch.",
+  "Check your message, then send it.": "Prüfe deine Nachricht und sende sie dann ab.",
   "Which levels work depends on the model. Sessions that already run keep theirs.": "Welche Stufen gehen, hängt vom Modell ab. Laufende Sitzungen behalten ihre.",
 };

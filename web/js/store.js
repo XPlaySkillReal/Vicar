@@ -19,6 +19,7 @@ export const state = {
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   souffleur: { fallback: null, proposed: 0 }, // what happened to the last task (souffleur.js on the server)
   voice: null,
+  voicedraft: '', // what you said, on its way into the orchestrator's message box
   vicarKey: null,
   view: { kind: 'orchestrator' },
   socket: 'connecting',

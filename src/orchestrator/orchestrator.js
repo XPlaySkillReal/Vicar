@@ -166,6 +166,14 @@ export class Orchestrator extends EventEmitter {
     if (this.pending.length !== before) this.emitState();
   }
 
+  /** Would `say` take this as the answer to a question of Vicar's own that is open now? */
+  isAnswer(text) {
+    const s = this.settings.get();
+    const languages = [s.language, s.voice?.stt?.language];
+    if (this.confirms.size && languages.some((l) => ['yes', 'no'].includes(confirmationAnswer(text, l)))) return true;
+    return Boolean(this.held) && languages.some((l) => heldAnswer(text, l));
+  }
+
   /** Something the user said or typed. */
   say(text, { source = 'text' } = {}) {
     const t = String(text ?? '').trim();
