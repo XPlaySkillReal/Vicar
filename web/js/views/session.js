@@ -8,6 +8,7 @@ import { toast, toastError } from '../toast.js';
 import { questionCard } from './question-card.js';
 import { usageStrip } from './usage.js';
 import { askCloseSession } from './close-session.js';
+import { renameButton } from './rename-session.js';
 import { AttachTray } from './attach.js';
 import { ChangesPane } from './changes.js';
 import { draftFiles, draftText, keepText } from '../drafts.js';
@@ -127,6 +128,7 @@ export class SessionView {
       this.head,
       this.modeSeg,
       h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
+      (this.renameBox = h('span.rename-box')),
       (this.closeBtn = h('button.btn.small.ghost', { title: tr('Delete session'), 'aria-label': tr('Delete session'), onclick: () => askCloseSession(this.id) }, icon('trash'))),
     );
     this.pre = h('pre');
@@ -394,6 +396,7 @@ export class SessionView {
   renderHead() {
     const s = this.session;
     this.closeBtn.hidden = !s || Boolean(s.orchestrator) || s.machine.status !== 'online';
+    clear(this.renameBox, s?.agent && !this.closeBtn.hidden ? renameButton(this.id, 'btn.small.ghost') : null);
     if (!s) {
       clear(this.head, h('h1', tr('Session not found')), h('div.sub', tr('It may have been closed. Pick another one on the left.')));
       this.glyph.textContent = '?';

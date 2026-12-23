@@ -575,10 +575,11 @@ textarea.input {
   text-align: left;
 }
 
-/* deleting shows on hover, in place of the status; on a phone it is in the session's header */
+/* renaming and deleting show on hover, in place of the status; on a phone they are in the session's header */
 .session-item {
   position: relative;
 }
+.session-item > .session-rename,
 .session-del {
   position: absolute;
   top: 50%;
@@ -590,20 +591,33 @@ textarea.input {
   opacity: 0;
   pointer-events: none;
 }
+.session-item > .session-rename:focus-visible,
+.session-item > .session-rename.busy,
 .session-del:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
+.session-item > .session-rename {
+  right: 34px;
+}
 @media (hover: hover) {
+  .session-item:hover > .session-rename,
   .session-item:hover .session-del {
     opacity: 1;
     pointer-events: auto;
   }
 }
 @media (hover: none) {
+  .session-item > .session-rename,
   .session-del {
     display: none;
   }
+}
+.session-rename.busy .icon {
+  animation: spin 1.1s linear infinite;
+}
+.rename-box:empty {
+  display: none;
 }
 .close-dialog p {
   margin: 0 0 12px;

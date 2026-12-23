@@ -10,6 +10,7 @@ import { notifyBrowser } from './browser-notify.js';
 import { openSwitcher } from './switcher.js';
 import { askNewSession } from './views/new-session.js';
 import { askCloseSession } from './views/close-session.js';
+import { renameButton } from './views/rename-session.js';
 import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
 import { openUsage } from './views/usage.js';
@@ -521,7 +522,7 @@ function renderSessions() {
         );
         const name = sessionTitle(p);
         const del = m.status === 'online' && h('button.icon-btn.session-del', { type: 'button', title: tr('Delete session'), 'aria-label': tr('Delete “{name}”?', { name }), onclick: () => askCloseSession(p.id) }, icon('trash'));
-        rows.push(h('div.session-item', { role: 'listitem' }, row, del || null));
+        rows.push(h('div.session-item', { role: 'listitem' }, row, m.status === 'online' && p.agent && !p.orchestrator ? renameButton(p.id, 'icon-btn') : null, del || null));
       }
     }
     const err = m.status !== 'online' ? (m.error ?? (m.status === 'connecting' ? tr('Connecting…') : tr(m.status))) : null;

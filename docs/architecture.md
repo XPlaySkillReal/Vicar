@@ -136,6 +136,8 @@ Vicar reads the agents' usage limits the way it reads everything else, from what
 
 A session is called by its subject (`herdr/topic.js`): at most four words from the title the agent gives its terminal, or, without one, from its first prompt. A name given to it (`vicar start --name`, `vicar rename`, herdr) goes first, unless it only repeats the agent or the folder. No model is asked.
 
+The pencil on a session (`POST /api/sessions/:id/rename`, `herdr/rename.js`) does ask one: the Souffleur's engine reads the agent's last reply and suggests two to four words. The result is made into a name herdr accepts (lowercase letters, digits and hyphens, at most 32 characters, unique on that server) and set with `agent.rename`, so it replaces the name the session had. If there is no reply, or the model cannot be reached, the old name stays. The orchestrator's own session cannot be renamed.
+
 ## At a usage limit
 
 A limit an agent shows on its screen is reported once per session and reset time, in whatever words, and without Claude Code's companion (`/buddy`) that stands or speaks beside it. When the orchestrator's own agent is at its limit it cannot answer: the turn ends with that message, and for 20 minutes, or until it answers you again, events are only shown in the conversation and not sent to it.

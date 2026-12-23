@@ -73,6 +73,8 @@ sequenceDiagram
 
 Before risky actions (interrupting, closing, running a command) Vicar asks. Only a plain yes runs them; "ok, but first…" goes to the orchestrator instead.
 
+**Rename a session** with the pencil in its header, or next to it in the list: Claude reads the agent's last reply and gives the session a short name such as `login-redirect-fix`.
+
 **Delete a session** with the bin in its header, or next to it in the list. Vicar asks first; files stay as they are.
 
 **Prompt cache.** For Claude Code, every session and the orchestrator show whether the prompt cache is still warm, as measured by Vicar. Before a message goes to an orchestrator with a cold cache, Vicar asks whether you would rather start a new session. The orchestrator does the same before it gives a task to a session whose cache is cold.

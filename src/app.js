@@ -22,6 +22,7 @@ import { mayInterrupt, quietPatch } from '../web/js/quiet.js';
 import { Schedules } from './schedules.js';
 import { newKeyPair } from './herdr/keypair.js';
 import { readReply } from './herdr/recent.js';
+import { renameFromReply } from './herdr/rename.js';
 import { describeQuestion } from './herdr/question.js';
 import { createTransport } from './herdr/transports.js';
 import { Tasks } from './orchestrator/tasks.js';
@@ -98,12 +99,13 @@ export async function createApp() {
   later.on('sent', ({ item, session }) => {
     if (item.task) tasks.create({ sessionId: session.id, sessionLabel: `${session.agent ?? ''} "${sessionLabel(session)}"`.trim(), text: item.text });
   });
+  // Where the orchestrator runs, Claude Code is signed in.
+  const engine = claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' });
   const souffleur = new Souffleur({
     settings,
     memory,
     store: new SouffleurStore(),
-    // Where the orchestrator runs, Claude Code is signed in.
-    engine: claudeEngine({ host: () => orchestrator.host(), model: () => settings.get().souffleur.model || 'sonnet' }),
+    engine,
   });
   const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, file: paths.transcript });
   const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
@@ -963,6 +965,17 @@ export async function createApp() {
       else await machine.call('pane.send_keys', { pane_id: paneId, keys: run.keys });
     }
     return { ok: true };
+  });
+  // A new name from what its agent said last.
+  r.on('POST', '/api/sessions/:id/rename', async (ctx) => {
+    const { machine, paneId } = findSession(ctx.params.id);
+    // The orchestrator is found by its name.
+    if (fleet.hidden(machine.id, paneId)) throw httpError(409, tr('The orchestrator keeps its name.'));
+    try {
+      return { name: await renameFromReply({ machine, paneId, engine }) };
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
   });
   // You close a session yourself (the web UI asked first).
   r.on('DELETE', '/api/sessions/:id', async (ctx) => {
