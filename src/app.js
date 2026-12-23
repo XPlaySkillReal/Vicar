@@ -108,7 +108,21 @@ export async function createApp() {
     engine,
   });
   const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, file: paths.transcript });
-  const reflector = new Reflector({ memory, settings, reflect: (job) => orchestrator.reflect(job) });
+  // The review has a model call of its own. Without Claude Code there, the
+  // orchestrator's agent does it as a quiet message.
+  const think = async (job) => {
+    try {
+      return await engine(job);
+    } catch (err) {
+      if (!['missing', 'login', 'offline'].includes(err.code)) throw err;
+      const { system, input, schema } = job;
+      const out = await orchestrator.reflect({ system, prompt: JSON.stringify(input, null, 1), schema });
+      if (!out) throw err;
+      return out;
+    }
+  };
+  const reflector = new Reflector({ memory, settings, think });
+  settings.onChange(() => reflector.schedule());
   const hub = new Hub({ fleet });
   hub.onScreen = (sessionId, text) => {
     const session = fleet.sessions().find((s) => s.id === sessionId);
@@ -1020,7 +1034,13 @@ export async function createApp() {
     if (res.error) throw httpError(400, res.error);
     return res;
   });
-  r.on('POST', '/api/memory/reflect', async () => reflector.run({ force: true }));
+  r.on('POST', '/api/memory/reflect', async () => {
+    try {
+      return await reflector.run();
+    } catch (err) {
+      throw httpError(502, err.message);
+    }
+  });
   r.on('DELETE', '/api/memory/projects/:key', (ctx) => {
     memory.projects = memory.projects.filter((p) => p.key !== ctx.params.key);
     memory.saveProjects();
@@ -1198,6 +1218,7 @@ export async function createApp() {
   async function shutdown() {
     later.close();
     schedules.stop();
+    reflector.stop();
     notifier.closeAll();
     hub.closeAll();
     orchestrator.stop();

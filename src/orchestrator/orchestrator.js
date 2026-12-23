@@ -1,8 +1,8 @@
 // The conversation loop: queues what the user says (and fleet events), hands
 // one message at a time to the orchestrator agent in herdr (brain.js), streams
 // what it says to the UI and the voice, and handles confirmations for risky
-// commands. Background memory reflection runs through the same agent as a
-// quiet "maintenance" message when the user is not talking.
+// commands. Where Claude Code is not available for the memory review
+// (memory/reflect.js), the same agent does it as a quiet "maintenance" message.
 
 import { EventEmitter } from 'node:events';
 import { HerdrBrain } from './brain.js';
@@ -291,6 +291,7 @@ export class Orchestrator extends EventEmitter {
     const held = this.held;
     this.held = null;
     this.cancel();
+    this.memory?.conversationEnded?.();
     const closed = this.brain.reset().catch(() => {});
     this.lastContext = null;
     this.addEntry({ role: 'system', text: tr('New conversation') });

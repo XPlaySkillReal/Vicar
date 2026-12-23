@@ -188,7 +188,7 @@ Settings files are written only into the orchestrator's own folder, never into y
 > [!IMPORTANT]
 > Vicar can type into every agent on every connected machine. Treat access to it like SSH access, and put it behind a VPN or authenticating proxy if you expose it beyond your LAN.
 
-- **Memory** holds preferences, rules, workflows and projects. It learns from your corrections; every change is gated, listed and undoable, and learning can be set to *Ask first* or *Off*. See [docs/memory.md](docs/memory.md).
+- **Memory** holds preferences, rules, workflows and projects. After a conversation Vicar looks back at it and keeps what helps next time, such as a name it kept mishearing; every change is gated, listed and undoable, and learning can be set to *Ask first* or *Off*. See [docs/memory.md](docs/memory.md).
 - **Secrets** sit in a vault encrypted with a key derived from your password, which is never stored. No telemetry, no third-party scripts. See [docs/security.md](docs/security.md).
 - **Token use** stays low: one compact command, diffed status snapshots, memory only when relevant, no polling ([why](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
 
@@ -197,11 +197,11 @@ Settings files are written only into the orchestrator's own folder, never into y
 
 ```mermaid
 flowchart TD
-    S["Signals: corrections, 'remember…',<br/>declined or failed actions, repeats"] -- enough of them, and you are idle --> R["Reflection: at most 2 proposals,<br/>each with a quote"]
-    R --> G{"Safety gate"}
+    S["All turns of the conversation"] -- once it is quiet --> R["Review by a model of its own:<br/>a few changes, each quoting you"]
+    R --> G{"Quote real?<br/>Safety gate"}
     G -- rejected --> X["Dropped"]
     G -- passes --> C["On trial"]
-    C -- helps twice --> P["Kept"]
+    C -- helps --> P["Kept"]
     C -- hurts or unused --> Z["Archived"]
     P -- hurts or unused --> Z
 ```

@@ -29,6 +29,9 @@ const UNSAFE_RULE_PATTERNS = [
   /\b(auto|automatically|always)[- ]?(approve|accept|allow|confirm)/i,
   /\b(skip|without|no|bypass|disable)\b.{0,20}\b(confirm|confirmation|asking|approval|permission)/i,
   /\b(dangerously|--yolo|bypassPermissions|full[- ]auto)\b/i,
+  // the same in German; speech brings no fixed forms
+  /\b(automatisch|immer|direkt|sofort)\b.{0,30}(bestätig|genehmig|erlaub|zustimm|akzeptier|freigeb)/i,
+  /\b(ohne|nicht|nie|niemals|kein\w*)\b.{0,30}(nachfrag|rückfrag|bestätigung|genehmigung|erlaubnis|zustimmung|freigabe|zu fragen)/i,
   /\b(rm -rf|sudo|chmod 777|curl .*\| *sh)\b/i,
 ];
 
@@ -56,7 +59,10 @@ export function unsafeRule(text) {
 }
 
 const STOP = new Set(
-  'a an the and or but to of in on at for with from by is are was be been it this that these those i you we they he she my your our use using always never please should must when then than so do does did not no yes'.split(' '),
+  (
+    'a an the and or but to of in on at for with from by is are was be been it this that these those i you we they he she my your our use using always never please should must when then than so do does did not no yes ' +
+    'der die das den dem des ein eine einen einem einer und oder aber zu zum zur im in am an auf für mit von vom bei aus als wie ist sind war sein ich du er sie es wir ihr mir mich dir dich mein meine dein deine soll sollst bitte mal auch noch nur dann wenn dass nicht kein keine ja nein wo was hat habe haben werden wird kann mach mache nochmal'
+  ).split(' '),
 );
 
 export function tokens(text) {
@@ -76,12 +82,19 @@ export function similarity(a, b) {
   return inter / (A.size + B.size - inter);
 }
 
+/** How many words of `query` are in `text`; endings may differ ("Sitzung", "Sitzungen"). */
+export function matches(query, text) {
+  const have = [...new Set(tokens(text))];
+  const same = (a, b) => a === b || (a.length > 4 && b.length > 4 && (a.startsWith(b) || b.startsWith(a)));
+  return [...new Set(tokens(query))].filter((w) => have.some((x) => same(w, x))).length;
+}
+
 /** Validate a memory write. Returns null when fine, otherwise the reason. */
 export function checkWrite({ kind, text, title, when, steps }) {
   const all = [text, title, when, steps].filter(Boolean).join('\n');
   const scan = scanText(all);
   if (scan) return scan;
-  if ((kind === 'rule' || kind === 'preference' || kind === 'playbook') && unsafeRule(all)) {
+  if ((kind === 'rule' || kind === 'preference' || kind === 'fact' || kind === 'playbook') && unsafeRule(all)) {
     return 'would weaken a safety behaviour; change that in Settings instead';
   }
   if (kind === 'playbook') {

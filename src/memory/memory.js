@@ -2,31 +2,28 @@
 // how to get things done, and how it gets better at that over time.
 //
 // Tiers
-//   core       preferences + standing rules. Small, hard-capped, shown at the
-//              start of every conversation (frozen there, so it caches).
+//   core       preferences, standing rules and facts (what your words mean,
+//              how your setup is). Small, capped, at the start of every
+//              conversation; changes follow as they happen.
 //   atlas      projects: which folder on which machine, which agents you use
 //              there. Learned deterministically from what happens in herdr.
-//   playbooks  short procedures learned from experience. Only a one-line index
-//              enters the context when relevant; full steps come via `recall`.
-//   notes      anything else worth keeping; searchable, never preloaded.
-//   journal    append-only record of every turn with outcome signals. Never
-//              injected; input for reflection and for `recall`.
+//   playbooks  short procedures learned from experience. One index line each
+//              at the start of a conversation; the steps come via `recall`.
+//   notes      anything else worth keeping; shown when your words touch them.
+//   journal    append-only record of every turn. Never injected; read by the
+//              review and searched by `recall`.
 //
-// Learning loop (see reflect.js): turns are scored for salience from hard
-// signals (corrections, declined actions, errors that were recovered,
-// repeated workflows). Only when enough salience piles up does a background
-// reflection run on a small model, proposing at most two structured changes
-// that must cite journal evidence and pass gate.js. Every memory item tracks
-// how often it was shown and whether the turn after it went well; that
-// evidence promotes tentative items, demotes unhelpful ones and archives
-// stale ones. Every change is written to a ledger and can be undone.
+// Learning (see reflect.js): a model of its own, outside the conversation,
+// reads every turn afterwards. It proposes a few changes, each resting on your
+// words, and says which memories helped or got in the way. gate.js checks
+// them; every change is written to a ledger and can be undone.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { checkWrite, similarity, tokens } from './gate.js';
+import { checkWrite, matches, similarity, tokens } from './gate.js';
 import { tr } from '../../web/js/i18n.js';
 
 const DIR = path.join(DATA_DIR, 'memory');
@@ -37,11 +34,13 @@ const FILES = {
   ledger: path.join(DIR, 'ledger.jsonl'),
   state: path.join(DIR, 'state.json'),
 };
-const CORE_BUDGET = 1400; // characters of always-loaded preferences + rules
+export const CORE_BUDGET = 2400; // characters of always-loaded preferences, rules and facts
+const CORE_KINDS = new Set(['preference', 'rule', 'fact']);
+const REMIND_TURNS = 30; // a long conversation gets compacted: say the core again
+const MAX_BOOKS = 12; // playbooks in the index
 const DAY = 24 * 3600 * 1000;
 
-const CORRECTION = /^(no\b|nope|not that|that'?s (wrong|not)|wrong|i meant|i said|actually,? |nein|falsch|nicht (das|so)|ich meinte|eigentlich)/i;
-const EXPLICIT = /\b(remember|from now on|in (the )?future|always|never|don'?t ever|merk dir|ab jetzt|künftig|immer|niemals|nie wieder)\b/i;
+export const isCore = (i) => CORE_KINDS.has(i.kind);
 
 export class Memory extends EventEmitter {
   constructor({ settings, fleet = null } = {}) {
@@ -51,12 +50,11 @@ export class Memory extends EventEmitter {
     ensureDir(DIR);
     this.items = readJson(FILES.items, { items: [] }).items;
     this.projects = readJson(FILES.projects, { projects: [] }).projects;
-    this.state = readJson(FILES.state, { reflectedUntil: 0, lastReflection: 0 });
-    this.recentJournal = this.loadJournalTail(80);
-    for (const r of this.recentJournal) if (r.ts <= this.state.reflectedUntil) r.reflected = true;
-    this.pendingSalience = this.recentJournal.filter((r) => !r.reflected).reduce((s, r) => s + (r.salience ?? 0), 0);
-    this.conversation = { shown: new Set(), started: false };
-    this.lastTurn = null; // { attributed: [itemIds] }
+    this.state = readJson(FILES.state, {});
+    this.state.reviewedUntil ??= 0;
+    this.recentJournal = this.loadJournalTail(200);
+    this.conversation = newConversation();
+    this.inPlay = new Set(); // memories looked up in this turn
     this.maintain();
   }
 
@@ -82,7 +80,7 @@ export class Memory extends EventEmitter {
   appendJournal(rec) {
     fs.appendFileSync(FILES.journal, JSON.stringify(rec) + '\n', { mode: 0o600 });
     this.recentJournal.push(rec);
-    if (this.recentJournal.length > 200) this.recentJournal.splice(0, this.recentJournal.length - 200);
+    if (this.recentJournal.length > 400) this.recentJournal.splice(0, this.recentJournal.length - 400);
     // Rotate at ~5 MB, keep one old file.
     try {
       if (fs.statSync(FILES.journal).size > 5e6) fs.renameSync(FILES.journal, FILES.journal + '.1');
@@ -118,14 +116,18 @@ export class Memory extends EventEmitter {
    * Add a memory item after passing the gate. `actor` is user | live | reflection.
    * Returns { item } or { error }.
    */
-  add({ kind, text, title, when, steps, actor = 'live', evidence = [], status }) {
+  add({ kind, text, title, when, steps, actor = 'live', evidence = [], status, replaces = null }) {
     const reason = checkWrite({ kind, text, title, when, steps });
     if (reason) return { error: tr('Not saved: {reason}.', { reason: tr(reason) }) };
     const probe = kind === 'playbook' ? `${title} ${when ?? ''}` : text;
     const dup = this.items.find(
       (i) => i.status !== 'archived' && i.kind === kind && similarity(probe, i.kind === 'playbook' ? `${i.title} ${i.when ?? ''}` : i.text) >= 0.6,
     );
-    if (dup) {
+    if (dup && status === 'proposed') {
+      if (dup.status === 'proposed') return { error: tr('Already proposed.') };
+      replaces ??= dup.id;
+    } else if (dup) {
+      if (dup.pinned && actor === 'reflection') return { error: tr('Already known.') };
       // Same idea already known: refresh it instead of adding a near-copy.
       return this.update(dup.id, kind === 'playbook' ? { steps, when } : { text }, { actor, reason: 'merged near-duplicate' });
     }
@@ -141,6 +143,7 @@ export class Memory extends EventEmitter {
       pinned: false,
       source: actor,
       evidence,
+      ...(replaces ? { replaces } : {}),
       createdAt: now,
       updatedAt: now,
       lastUsed: now,
@@ -166,6 +169,12 @@ export class Memory extends EventEmitter {
     }
     const before = structuredClone(item);
     Object.assign(item, next, { updatedAt: Date.now() });
+    // An approved proposal takes the place of what it improves on.
+    if (item.replaces && before.status === 'proposed' && item.status === 'active') {
+      const old = item.replaces;
+      delete item.replaces;
+      if (this.items.some((i) => i.id === old)) this.archive(old, { actor, reason: `replaced by ${id}` });
+    }
     this.ledger({ actor, op: 'update', itemId: id, before, after: structuredClone(item), reason });
     this.saveItems();
     if (actor !== 'user') this.emit('learned', { item, actor, updated: true });
@@ -203,10 +212,14 @@ export class Memory extends EventEmitter {
     return { ok: true, undone: entry };
   }
 
+  coreSize() {
+    return this.active().filter(isCore).reduce((s, i) => s + i.text.length + 3, 0);
+  }
+
   /** Keep the always-loaded core small: demote the weakest unpinned items to notes. */
   enforceCoreBudget() {
-    const core = this.active().filter((i) => i.kind === 'preference' || i.kind === 'rule');
-    let size = core.reduce((s, i) => s + i.text.length + 3, 0);
+    const core = this.active().filter(isCore);
+    let size = this.coreSize();
     if (size <= CORE_BUDGET) return;
     const victims = core.filter((i) => !i.pinned).sort((a, b) => this.rank(a) - this.rank(b));
     for (const v of victims) {
@@ -218,17 +231,18 @@ export class Memory extends EventEmitter {
     }
   }
 
-  /** Daily upkeep: archive stale or unhelpful items, promote proven candidates. */
+  /** Upkeep, daily and after each review: archive stale or unhelpful items, promote proven candidates. */
   maintain() {
     const now = Date.now();
     let changed = false;
     for (const i of this.items) {
       if (i.status === 'archived' || i.pinned) continue;
       const before = structuredClone(i);
-      if (i.status === 'candidate' && i.helped >= 2 && i.hurt === 0) i.status = 'active';
-      else if (i.hurt >= 2 && i.hurt > i.helped) i.status = 'archived';
-      else if (now - (i.lastUsed ?? i.createdAt) > 60 * DAY) i.status = 'archived';
-      else if (i.helped + i.hurt >= 4 && this.rank(i) < 0.25) i.status = 'archived';
+      const age = now - i.createdAt;
+      if (i.hurt >= 2 && i.hurt > i.helped) i.status = 'archived';
+      else if (i.status === 'candidate' && !i.hurt && (i.helped >= 1 || (isCore(i) && age > 14 * DAY && i.shown >= 5))) i.status = 'active';
+      // What you like stays true unused; a procedure or note nobody needs fades.
+      else if (!isCore(i) && i.status !== 'proposed' && now - (i.lastUsed ?? i.createdAt) > 60 * DAY) i.status = 'archived';
       if (i.status !== before.status) {
         changed = true;
         this.ledger({ actor: 'vicar', op: 'update', itemId: i.id, before, after: structuredClone(i), reason: `maintenance: ${before.status} -> ${i.status}` });
@@ -288,64 +302,80 @@ export class Memory extends EventEmitter {
   // --- context injection ----------------------------------------------------
 
   /**
-   * Memory to put in front of a user turn, or null. Each item enters a
-   * conversation at most once; the core is frozen per conversation and only
-   * changes are added later.
+   * Memory to put in front of a turn, or null. An item is said once per
+   * conversation, again when it changed, and taken back when it is gone. The
+   * core is repeated in long conversations, whose start the agent may have
+   * compacted away.
    */
   contextBlock(utterance, { fresh = false } = {}) {
     if (this.config.enabled === false) return null;
-    if (fresh) this.conversation = { shown: new Set(), started: false };
+    if (fresh) this.conversation = newConversation();
     const conv = this.conversation;
+    const again = conv.turns > 0 && conv.turns % REMIND_TURNS === 0;
+    const first = conv.turns === 0;
+    conv.turns += 1;
     const lines = [];
-    const attributed = [];
+    const live = this.active();
+    const say = (i, line) => {
+      lines.push(line);
+      conv.shown.set(i.id, sayingOf(i));
+      i.shown += 1;
+    };
+    const news = (i) => conv.shown.get(i.id) !== sayingOf(i);
 
-    const core = this.active().filter((i) => i.kind === 'preference' || i.kind === 'rule');
-    const coreNew = core.filter((i) => !conv.shown.has(i.id));
-    if (coreNew.length) {
-      lines.push(!conv.started ? 'What you know about the user (follow these):' : 'Newly learned (follow these):');
-      for (const i of coreNew) {
-        lines.push(`- ${i.text}${i.status === 'candidate' ? ' (tentative)' : ''}`);
-        conv.shown.add(i.id);
-        attributed.push(i.id);
+    const gone = [...conv.shown].filter(([id]) => !live.some((i) => i.id === id));
+    if (gone.length) {
+      lines.push('No longer applies:');
+      for (const [id, text] of gone) {
+        lines.push(`- ${text}`);
+        conv.shown.delete(id);
       }
     }
-    conv.started = true;
+
+    const core = live.filter((i) => isCore(i) && (again || news(i)));
+    if (core.length) {
+      lines.push(first || again ? 'What you know about the user (follow these):' : 'New or changed (follow these):');
+      for (const i of core) say(i, `- ${i.text}${i.status === 'candidate' ? ' (tentative)' : ''}`);
+    }
 
     // Projects: the most used few at conversation start, plus any the user names.
     const words = new Set(tokens(utterance));
     const mentioned = this.projects.filter((p) => words.has(p.name.toLowerCase()));
     const top = fresh ? [...this.projects].sort((a, b) => b.seen - a.seen).slice(0, 6) : [];
-    const projects = [...new Map([...mentioned, ...top].map((p) => [p.key, p])).values()].filter((p) => !conv.shown.has(p.key));
+    const projects = [...new Map([...mentioned, ...top].map((p) => [p.key, p])).values()].filter((p) => !conv.projects.has(p.key));
     if (projects.length) {
       lines.push('Known projects:');
       for (const p of projects.slice(0, 8)) {
         lines.push(`- ${this.projectLine(p)}`);
-        conv.shown.add(p.key);
+        conv.projects.add(p.key);
       }
     }
 
-    // Playbooks: index lines only, and only the relevant ones.
-    const books = this.active('playbook')
-      .map((b) => ({ b, score: similarity(utterance, `${b.title} ${b.when ?? ''}`) }))
-      .filter((x) => x.score >= 0.12 && !conv.shown.has(x.b.id))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 3);
+    // Playbooks: one line each, whatever the words; the agent sees which fits.
+    const books = live
+      .filter((i) => i.kind === 'playbook')
+      .sort((a, b) => this.rank(b) - this.rank(a))
+      .slice(0, MAX_BOOKS)
+      .filter((i) => again || news(i));
     if (books.length) {
-      lines.push('Playbooks that may apply (call recall with the id for the steps):');
-      for (const { b } of books) {
-        lines.push(`- ${b.id}: ${b.title}${b.when ? ` (when ${b.when})` : ''}`);
-        conv.shown.add(b.id);
-        attributed.push(b.id);
+      lines.push('Playbooks (when one fits, recall it by id for the steps first):');
+      for (const b of books) say(b, `- ${b.id}: ${sayingOf(b)}`);
+    }
+
+    const notes = live
+      .filter((i) => i.kind === 'note' && news(i))
+      .map((i) => ({ i, n: matches(utterance, i.text) }))
+      .filter((x) => x.n >= 2)
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 3);
+    if (notes.length) {
+      lines.push('Notes that may matter here:');
+      for (const { i } of notes) {
+        i.lastUsed = Date.now();
+        say(i, `- ${i.text}`);
       }
     }
 
-    for (const id of attributed) {
-      const it = this.items.find((x) => x.id === id);
-      if (it) {
-        it.shown += 1;
-      }
-    }
-    this.pendingAttribution = attributed;
     if (!lines.length) return null;
     return `<vicar-memory>\n${lines.join('\n')}\n</vicar-memory>`;
   }
@@ -357,17 +387,16 @@ export class Memory extends EventEmitter {
     const byId = this.items.find((i) => i.id === q);
     const hits = byId
       ? [byId]
-      : this.items
-          .filter((i) => i.status !== 'archived')
-          .map((i) => ({ i, s: similarity(q, [i.text, i.title, i.when, i.steps].filter(Boolean).join(' ')) }))
-          .filter((x) => x.s > 0.05)
-          .sort((a, b) => b.s - a.s)
+      : this.active()
+          .map((i) => ({ i, n: matches(q, [i.text, i.title, i.when, i.steps].filter(Boolean).join(' ')) }))
+          .filter((x) => x.n > 0)
+          .sort((a, b) => b.n - a.n)
           .slice(0, 5)
           .map((x) => x.i);
     const out = [];
     for (const i of hits) {
       i.lastUsed = Date.now();
-      (this.pendingAttribution ??= []).push(i.id);
+      this.inPlay.add(i.id);
       if (i.kind === 'playbook') out.push(`[${i.id}] playbook "${i.title}"${i.when ? ` (when ${i.when})` : ''}:\n${i.steps}`);
       else out.push(`[${i.id}] ${i.kind}: ${i.text}`);
     }
@@ -377,13 +406,23 @@ export class Memory extends EventEmitter {
       .sort((a, b) => b.s - a.s)
       .slice(0, 4);
     for (const { p } of projects) out.push(`project ${this.projectLine(p)}`);
-    const past = this.recentJournal
-      .filter((r) => r.kind === 'user' && similarity(q, r.text) > 0.2)
-      .slice(-3)
-      .map((r) => `earlier (${new Date(r.ts).toISOString().slice(0, 10)}): user said "${r.text.slice(0, 140)}"`);
-    out.push(...past);
+    if (!byId) out.push(...this.searchJournal(q));
     if (hits.length) this.saveItems();
     return out.length ? out.join('\n') : 'Nothing relevant in memory.';
+  }
+
+  /** Earlier turns, however long ago, that share the rarest words with the query. */
+  searchJournal(query, limit = 4) {
+    const want = [...new Set(tokens(query))];
+    if (!want.length) return [];
+    const all = [...readJsonlTail(FILES.journal + '.1', 20000), ...readJsonlTail(FILES.journal, 20000)];
+    const found = all.map((r) => ({ r, hit: want.filter((w) => matches(w, `${r.text} ${r.reply}`)) })).filter((x) => x.hit.length);
+    const weight = Object.fromEntries(want.map((w) => [w, Math.log(1 + all.length / (1 + found.filter((x) => x.hit.includes(w)).length))]));
+    return found
+      .map((x) => ({ r: x.r, score: x.hit.reduce((s, w) => s + weight[w], 0) }))
+      .sort((a, b) => b.score - a.score || b.r.ts - a.r.ts)
+      .slice(0, limit)
+      .map(({ r }) => `earlier (${new Date(r.ts).toISOString().slice(0, 10)}): ${r.kind === 'user' ? 'user said' : 'event'} "${r.text.slice(0, 200)}", you answered "${(r.reply ?? '').slice(0, 200)}"`);
   }
 
   forget(query) {
@@ -402,58 +441,27 @@ export class Memory extends EventEmitter {
 
   // --- learning signals -------------------------------------------------------
 
-  /** Record a finished turn, score its salience and credit/blame shown memories. */
+  /** Record a finished turn, for the review and for `recall`. */
   observeTurn({ kind, text, reply, tools = [], error }) {
     const signals = [];
-    if (kind === 'user') {
-      if (CORRECTION.test(text)) signals.push('correction');
-      if (EXPLICIT.test(text)) signals.push('explicit');
-      // Credit assignment for the previous turn's memories.
-      if (this.lastTurn?.attributed.length) {
-        const good = !signals.includes('correction');
-        for (const id of this.lastTurn.attributed) {
-          const it = this.items.find((x) => x.id === id);
-          if (it) {
-            if (good) it.helped += 1;
-            else it.hurt += 1;
-            it.lastUsed = Date.now();
-          }
-        }
-        this.saveItems();
-      }
-      if (signals.includes('correction')) {
-        const prev = [...this.recentJournal].reverse().find((r) => r.kind === 'user');
-        if (prev) prev.correctedBy = true;
-      }
-    }
-    const errors = tools.filter((t) => !t.ok);
-    if (errors.some((t) => /declined/i.test(t.result ?? ''))) signals.push('declined');
-    else if (errors.length) signals.push('tool_error');
-    if (errors.length && tools.some((t, idx) => t.ok && tools.slice(0, idx).some((e) => !e.ok && e.name === t.name))) signals.push('recovered');
-    if (tools.filter((t) => t.ok).length >= 3) signals.push('workflow');
+    const failed = tools.filter((t) => !t.ok);
+    if (failed.some((t) => /declined/i.test(t.result ?? ''))) signals.push('declined');
+    else if (failed.length) signals.push('tool_error');
+    if (failed.length && tools.some((t, idx) => t.ok && tools.slice(0, idx).some((e) => !e.ok && e.name === t.name))) signals.push('recovered');
     if (error) signals.push('failed');
-    if (kind === 'user' && tools.length) {
-      const similarBefore = this.recentJournal.filter((r) => r.kind === 'user' && r.tools?.length && similarity(r.text, text) >= 0.5);
-      if (similarBefore.length >= 1) signals.push('repeated');
-    }
-
-    const weights = { correction: 3, explicit: 1, declined: 2, tool_error: 1, recovered: 2, workflow: 1, failed: 1, repeated: 2 };
-    const salience = signals.reduce((s, k) => s + (weights[k] ?? 0), 0);
     const rec = {
       id: 'j_' + randomToken(5),
-      ts: Date.now(),
+      ts: Math.max(Date.now(), (this.recentJournal.at(-1)?.ts ?? 0) + 1), // the review goes by it
       kind,
-      text: String(text).slice(0, 300),
-      reply: String(reply ?? '').slice(0, 240),
+      text: String(text).slice(0, 1000),
+      reply: String(reply ?? '').slice(0, 600),
       tools: tools.map((t) => ({ name: t.name, ok: t.ok, args: summarizeArgs(t.input), result: t.ok ? undefined : String(t.result ?? '').slice(0, 160) })),
       error: error ? String(error).slice(0, 160) : undefined,
       signals,
-      salience,
+      ...(this.inPlay.size ? { recalled: [...this.inPlay] } : {}),
     };
+    this.inPlay.clear();
     this.appendJournal(rec);
-    this.pendingSalience += salience;
-    this.lastTurn = { attributed: this.pendingAttribution ?? [] };
-    this.pendingAttribution = [];
 
     // Deterministic project learning from tool calls.
     for (const t of tools) {
@@ -469,33 +477,65 @@ export class Memory extends EventEmitter {
     this.emit('turn', rec);
   }
 
-  /** Journal records that haven't been reflected on yet and carry signal. */
-  unreflected() {
-    return this.recentJournal.filter((r) => !r.reflected && (r.salience > 0 || r.correctedBy));
+  /** Turns the review has not read yet, oldest first. */
+  unreviewed() {
+    return this.recentJournal.filter((r) => r.ts > this.state.reviewedUntil);
   }
 
-  markReflected(ids) {
-    const set = new Set(ids);
-    for (const r of this.recentJournal) {
-      if (set.has(r.id)) {
-        r.reflected = true;
-        this.state.reflectedUntil = Math.max(this.state.reflectedUntil, r.ts);
-      }
-    }
-    this.state.lastReflection = Date.now();
+  /** The review read everything up to `ts`. */
+  markReviewed(ts) {
+    this.saveState({ reviewedUntil: Math.max(this.state.reviewedUntil, ts) });
+  }
+
+  saveState(patch) {
+    Object.assign(this.state, patch);
     writeFileAtomic(FILES.state, JSON.stringify(this.state));
-    this.pendingSalience = this.unreflected().reduce((s, r) => s + (r.salience ?? 0), 0);
+    this.emit('change');
+  }
+
+  /** What the review thinks an item did in a conversation. */
+  credit(id, effect) {
+    const item = this.items.find((i) => i.id === id && i.status !== 'archived');
+    if (!item) return;
+    item[effect === 'hurt' ? 'hurt' : 'helped'] += 1;
+    if (effect !== 'hurt') item.lastUsed = Date.now();
+    this.saveItems();
+  }
+
+  /** What you deleted, turned down or took back: not to be learned again. */
+  turnedDown() {
+    const kept = new Set(this.active().map((i) => i.id));
+    return this.readLedger(500)
+      .filter((e) => (e.op === 'delete' || (e.op === 'undo' && !e.after) || (e.op === 'update' && e.after?.status === 'archived' && e.actor !== 'vicar' && e.actor !== 'reflection')) && !kept.has(e.itemId) && !/^replaced by/.test(e.reason ?? ''))
+      .map((e) => e.before?.text ?? e.before?.title)
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+
+  /** The conversation is over: a good moment to look back at it. */
+  conversationEnded() {
+    this.emit('ended');
   }
 
   publicState() {
     return {
       items: this.items.map((i) => ({ ...i, rank: Number(this.rank(i).toFixed(2)) })),
       projects: [...this.projects].sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0)).slice(0, 100),
-      pendingSalience: this.pendingSalience,
+      review: {
+        waiting: this.unreviewed().filter((r) => r.kind === 'user').length,
+        last: this.state.lastReview ?? null,
+        error: this.state.reviewError ?? null,
+      },
+      core: { used: this.coreSize(), max: CORE_BUDGET },
       ledger: this.readLedger(40),
     };
   }
 }
+
+const newConversation = () => ({ shown: new Map(), projects: new Set(), turns: 0 });
+
+/** The one line that stands for an item in a conversation. */
+const sayingOf = (i) => (i.kind === 'playbook' ? `${i.title}${i.when ? ` (when ${i.when})` : ''}` : i.text);
 
 /** The last `n` records of a JSON-lines file; none when it cannot be read. */
 function readJsonlTail(file, n) {
@@ -509,5 +549,5 @@ function readJsonlTail(file, n) {
 function summarizeArgs(input) {
   if (!input || typeof input !== 'object') return undefined;
   const s = JSON.stringify(input);
-  return s.length > 160 ? s.slice(0, 160) + '…' : s;
+  return s.length > 400 ? s.slice(0, 400) + '…' : s;
 }

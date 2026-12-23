@@ -157,9 +157,9 @@ It sends nothing to find out. The strip above a session and the orchestrator's h
 
 If the orchestrator's cache is cold, `Orchestrator.say` holds your message, typed or spoken, and asks: a new session, send it anyway, or not at all. Events and background jobs are not held. A new conversation started meanwhile takes the message along.
 
-## Attachments
-
 The orchestrator does not give a task to a resting session with a cold cache either: `send` and `later` (`tools.js`) send nothing and tell it to suggest a new session to you. If you want the old session all the same, it repeats the command with `--anyway`. Sessions that are working, or whose cache is not known, get their task as usual, and so does everything you type into a session yourself.
+
+## Attachments
 
 Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents the only way they can: as a file on their machine whose path is in the prompt (`src/attachments.js`).
 

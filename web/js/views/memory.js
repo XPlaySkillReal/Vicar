@@ -5,7 +5,7 @@ import { saveSettings } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { tr } from '../i18n.js';
 
-const KIND_LABEL = { preference: 'Preference', rule: 'Rule', note: 'Note', playbook: 'Playbook' };
+const KIND_LABEL = { preference: 'Preference', rule: 'Rule', fact: 'Fact', note: 'Note', playbook: 'Playbook' };
 const OP_LABEL = { add: 'added', update: 'changed', delete: 'deleted', undo: 'undid' };
 
 export class MemoryView {
@@ -41,7 +41,7 @@ export class MemoryView {
     const opt = (v, label, title) => h('button', { class: cur === v ? 'on' : '', onclick: () => pick(v), title }, label);
     clear(
       this.mode,
-      opt('auto', tr('Automatic'), tr('Vicar learns on its own from corrections and repeated workflows; everything is listed below and can be undone.')),
+      opt('auto', tr('Automatic'), tr('Vicar looks back at your conversations and remembers what helps next time; everything is listed below and can be undone.')),
       opt('propose', tr('Ask first'), tr('Vicar proposes what to remember; you approve it here.')),
       opt('off', tr('Off'), tr('Vicar only remembers what you tell it to.')),
     );
@@ -58,6 +58,7 @@ export class MemoryView {
 
   async reflect() {
     try {
+      toast(tr('Vicar looks back at your last conversations…'), { timeout: 3000 });
       const res = await post('/api/memory/reflect');
       toast(res?.applied?.length ? tr('Reflection made {n} change(s).', { n: res.applied.length }) : res?.skipped ? tr('Nothing to do: {reason}.', { reason: tr(res.skipped) }) : tr('Nothing new to learn right now.'));
       this.load();
@@ -70,28 +71,40 @@ export class MemoryView {
     const items = this.data.items;
     const proposed = items.filter((i) => i.status === 'proposed');
     const live = items.filter((i) => i.status === 'active' || i.status === 'candidate');
-    const core = live.filter((i) => i.kind === 'preference' || i.kind === 'rule');
+    const core = live.filter((i) => i.kind === 'preference' || i.kind === 'rule' || i.kind === 'fact');
     const playbooks = live.filter((i) => i.kind === 'playbook');
     const notes = live.filter((i) => i.kind === 'note');
     const archived = items.filter((i) => i.status === 'archived').slice(-20).reverse();
 
     clear(
       this.body,
+      this.reviewEl(),
       proposed.length
         ? h('div.section', h('h2', tr('Waiting for your approval')), h('p', tr('Vicar noticed these and would like to remember them.')), proposed.map((i) => this.itemEl(i, { proposed: true })))
         : null,
       h(
         'div.section',
-        h('h2', tr('Preferences and rules')),
-        h('p', tr('Always in mind. Kept short on purpose, so every conversation stays cheap.')),
+        h('h2', tr('Preferences, rules and facts')),
+        h('p', tr('Always in mind. Kept short on purpose, so every conversation stays cheap.'), ` ${tr('{p}% full.', { p: Math.round((this.data.core.used / this.data.core.max) * 100) })}`),
         core.length ? core.map((i) => this.itemEl(i)) : h('p.faint', tr('Nothing yet. Say “remember that I…” or correct Vicar, and it learns.')),
         this.addForm(),
       ),
-      h('div.section', h('h2', tr('Playbooks')), h('p', tr('Step-by-step workflows Vicar picked up. Pulled in only when a request matches.')), playbooks.length ? playbooks.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
-      h('div.section', h('h2', tr('Notes')), h('p', tr('Facts Vicar looks up when they are relevant.')), notes.length ? notes.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
+      h('div.section', h('h2', tr('Playbooks')), h('p', tr('Step-by-step workflows Vicar picked up. It knows their titles and looks up the steps when one fits.')), playbooks.length ? playbooks.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
+      h('div.section', h('h2', tr('Notes')), h('p', tr('Shown to Vicar when your words touch them.')), notes.length ? notes.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
       this.projectsEl(),
       this.ledgerEl(),
       archived.length ? h('div.section', h('h2', tr('Archived')), h('p', tr('Unused or unhelpful items fade out here. Restore any of them.')), archived.map((i) => this.itemEl(i, { archived: true }))) : null,
+    );
+  }
+
+  /** Whether it learns at all: when it last looked back, and what came of it. */
+  reviewEl() {
+    const { last, waiting, error } = this.data.review;
+    return h(
+      'p.faint',
+      last ? tr('Last look back {when}: {n} messages, {c} changes.', { when: timeAgo(last.ts), n: last.turns, c: last.changes }) : tr('Vicar has not looked back at your conversations yet.'),
+      waiting ? ` ${tr('{n} messages not looked at yet.', { n: waiting })}` : null,
+      error ? h('span.err', ` ${tr('The last try failed: {error}', { error: error.text })}`) : null,
     );
   }
 
@@ -130,7 +143,7 @@ export class MemoryView {
   }
 
   addForm() {
-    const kind = h('select.input', { style: { width: '150px' } }, h('option', { value: 'preference' }, tr('Preference')), h('option', { value: 'rule' }, tr('Rule')), h('option', { value: 'note' }, tr('Note')));
+    const kind = h('select.input', { style: { width: '150px' } }, h('option', { value: 'preference' }, tr('Preference')), h('option', { value: 'rule' }, tr('Rule')), h('option', { value: 'fact' }, tr('Fact')), h('option', { value: 'note' }, tr('Note')));
     const text = h('input.input', { placeholder: tr('e.g. Use pnpm, not npm, in all my JavaScript projects.'), maxLength: 300 });
     return h(
       'form.row.mem-add',

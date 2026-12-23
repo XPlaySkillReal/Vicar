@@ -6,22 +6,26 @@ The orchestrator should get better at working *for you*: your words for things, 
 
 | Tier | Examples | When the model sees it |
 |---|---|---|
-| **Preferences and rules** | "Keep spoken answers short." "Use codex for database migrations." | Once per conversation, within a 1,400-character budget |
-| **Projects** | `shop: ~/projects/shop on build (usually claude)` | Learned automatically from session folders. The most recent few at the start of a conversation, plus any you mention |
-| **Playbooks** | "Release the blog: tests, build, tag, push, tell me the URL." | One index line when your request matches; full steps via `recall` |
-| **Notes** | "The staging server is called stage-2." | Only via `recall` |
-| **Journal** | Every turn: what you said, the tools used, errors | Never directly; it feeds reflection |
+| **Preferences, rules and facts** | "Keep spoken answers short." "Use codex for database migrations." "'Shob' and 'Chop' mean the project shop." | At the start of a conversation, within a 2,400-character budget; changes as they happen; all of it again every 30 turns, because agents compact long conversations |
+| **Projects** | `shop: ~/projects/shop on build (usually claude)` | Learned automatically from session folders. The most used few at the start of a conversation, plus any you mention |
+| **Playbooks** | "Release the blog: tests, build, tag, push, tell me the URL." | One index line each at the start of a conversation; full steps via `recall` |
+| **Notes** | "The staging server is called stage-2." | When your words touch them, or via `recall` |
+| **Journal** | Every turn: what you said, the tools used, errors | Never directly; the review reads it and `recall` searches it, however old |
 
-The orchestrator also has three tools: `remember` (when you ask it to), `recall` and `forget`.
+The orchestrator also has three tools: `remember` (which it uses on its own, too), `recall` and `forget`.
 
 ## How it learns
 
-1. **Signals.** Each turn is scored for salience. Corrections ("no, I meant…") and explicit requests ("from now on…") weigh most. Declined confirmations, failed tools, recoveries after a failure, multi-step workflows and repeated requests add smaller amounts.
-2. **Credit.** If the next turn corrects or repeats the previous one, the memory items that were in play get a *hurt* mark. If it moves on, they get a *helped* mark.
-3. **Reflection.** Once enough salience has built up and you have been idle for a minute (and at most every ten minutes), the orchestrator agent gets a scrubbed digest of the unreviewed journal as a quiet maintenance message (nothing is spoken, and anything you say stops it) and answers with `vicar submit`. It may propose **at most two** operations: add a preference, rule, note or playbook, update an item, or archive one. Each must quote evidence from the digest and state a confidence.
-4. **Gate.** Proposals are rejected if they lack evidence, have low confidence, contain secrets or injection patterns, would weaken safety (auto-approve, skip confirmations, destructive commands), touch pinned items or items you wrote, or try to add a preference or rule without your own words behind it.
-5. **Trial.** Learned items start as *candidates*. Two helpful uses with no harm promote them. Items that hurt more than they help, go unused for 60 days, or rank too low are archived.
-6. **Ledger.** Every change, by you or by Vicar, is appended to a ledger with the before and after state. *Memory → Recent changes* lets you undo any of Vicar's changes.
+1. **Look back.** A model reads *every* turn afterwards. Nothing is filtered by keywords: what you correct, repeat or explain rarely comes in fixed phrases, least of all spoken and in several languages. It happens a minute after you go quiet once six messages have come together or you start a new conversation, otherwise after 20 quiet minutes, and at most every ten minutes.
+2. **Apart from the conversation.** The review is one `claude -p` call without tools, on the machine the orchestrator runs on, with the Souffleur's model. It does not use up the orchestrator's context or prompt cache. Only where Claude Code is not available does the orchestrator's own agent do it, as a quiet maintenance message.
+3. **What it looks for.** Names speech recognition gets wrong, corrections in any form, questions Vicar need not have asked, habits, lasting facts, and procedures. It proposes at most five changes: add, update or archive.
+4. **Founded on your words.** Every change names the turns it rests on and quotes you. Vicar checks that the quote really is in one of those messages. Something you never said but keep doing needs at least two turns. Only playbooks may rest on what commands did instead.
+5. **Gate.** Rejected are secrets, injection patterns, anything that would weaken safety (auto-approve, skip confirmations, in English and German), changes to pinned items, archiving what you wrote, and whatever you deleted or turned down before. A change the gate rejects for its wording goes back to the model once, with the reason.
+6. **Trial.** Learned items start as *candidates*. The review also says which memories visibly helped or got in the way; that an item was merely there counts for nothing. One that helped is kept, one that hurts more than it helps is archived. Playbooks and notes nobody needs for 60 days fade; preferences, rules and facts do not.
+7. **Upkeep.** The review sees all of memory and how full it is, and merges entries that overlap.
+8. **Ledger.** Every change, by you or by Vicar, is appended to a ledger with the before and after state. *Memory → Recent changes* lets you undo any of Vicar's changes.
+
+If a review fails (no sign-in, usage limit, no usable answer), its turns wait for the next try half an hour later. The Memory page shows when Vicar last looked back, what came of it, and an error if there was one.
 
 Modes: **Automatic** (the default), **Ask first** (proposals wait for your approval) and **Off** (only what you explicitly ask to remember).
 
@@ -32,7 +36,7 @@ They are separate on purpose. Memory shapes how the *orchestrator* acts; the Sou
 ## Why it's built this way
 
 - **Small and always cheap.** The always-loaded part has a hard budget, so memory never makes every turn expensive.
-- **Evidence over intuition.** A model reflecting on its own work tends to invent lessons. Requiring quotes, user-originated evidence for rules, and a trial period keeps the memory grounded.
+- **A model judges, code checks.** Whether something is worth remembering takes understanding, so no word list decides it. But a model reflecting on conversations tends to invent lessons, so code checks the quotes and the gate, and new items are on trial.
 - **Inspectable and reversible.** Everything is plain JSON in `data/memory/`, every change is in the ledger, and nothing is hidden from the UI.
 
 ## Prior art
@@ -41,3 +45,5 @@ Before designing this, we read the public documentation of two agents with self-
 
 - OpenClaw: [memory](https://docs.openclaw.ai/concepts/memory.md), [dreaming](https://docs.openclaw.ai/concepts/dreaming), [self-learning](https://docs.openclaw.ai/tools/self-learning), [skills](https://docs.openclaw.ai/tools/skills)
 - Hermes Agent: [memory](https://hermesagent.com/docs/user-guide/features/memory), [skills](https://hermesagent.com/docs/user-guide/features/skills), [curator](https://hermesagent.com/docs/user-guide/features/curator)
+
+What Hermes Agent's documentation suggested here: a review apart from the conversation, a small curated memory instead of a growing one, an index of procedures whose steps are looked up, a search over earlier conversations, and archiving instead of deleting.
