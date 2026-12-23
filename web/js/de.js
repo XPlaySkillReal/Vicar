@@ -184,6 +184,7 @@ export default {
   "Checked machines": "Maschinen geprüft",
   "Read session": "Sitzung gelesen",
   "Sent prompt": "Auftrag geschickt",
+  "Not sent yet": "Noch nicht geschickt",
   "Started agent": "Agent gestartet",
   "Waited": "Gewartet",
   "Answered": "Geantwortet",

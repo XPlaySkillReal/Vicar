@@ -75,7 +75,7 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Delete a session** with the bin in its header, or next to it in the list. Vicar asks first; files stay as they are.
 
-**Prompt cache.** For Claude Code, every session and the orchestrator show whether the prompt cache is still warm, as measured by Vicar. Before a message goes to an orchestrator with a cold cache, Vicar asks whether you would rather start a new session.
+**Prompt cache.** For Claude Code, every session and the orchestrator show whether the prompt cache is still warm, as measured by Vicar. Before a message goes to an orchestrator with a cold cache, Vicar asks whether you would rather start a new session. The orchestrator does the same before it gives a task to a session whose cache is cold.
 
 **Start an agent yourself** with the + next to *Sessions*: folder, machine, agent and, if you like, a first task. It works without the orchestrator.
 

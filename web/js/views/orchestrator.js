@@ -34,7 +34,9 @@ const TOOL_LABELS = {
 };
 
 function toolLabel(t) {
-  const base = tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
+  // Held back (a cold cache, or an unclear task): the orchestrator asks you first.
+  const held = ['send_prompt', 'send_later'].includes(t.name) && /^(The task was )?NOT sent/.test(t.result ?? '');
+  const base = held ? tr('Not sent yet') : tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
   let target = t.input?.session ?? t.input?.name ?? t.input?.machine ?? null;
   if (target) {
     const s = findSession(String(target));

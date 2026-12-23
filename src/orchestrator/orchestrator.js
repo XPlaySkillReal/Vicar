@@ -51,6 +51,7 @@ export class Orchestrator extends EventEmitter {
       usage,
       attachments,
       souffleur,
+      cache,
       later,
       hostFor: (m) => this.hostFor(m),
       confirm: (ask) => this.requestConfirm(ask),

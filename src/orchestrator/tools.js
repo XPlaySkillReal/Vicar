@@ -148,6 +148,25 @@ async function deliverPrompt({ text, attach }, { tasks, attachments }, { machine
   return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
 }
 
+/**
+ * A session at rest whose prompt cache ran out: a task there makes its agent
+ * read the whole conversation again at full price, so nothing is sent and the
+ * orchestrator suggests a new session. Null while the cache is warm or unknown
+ * (other agents than Claude Code), or a running turn renews it anyway.
+ */
+function coldSession({ machine, s, attach }, cache) {
+  if (s.status !== 'idle' && s.status !== 'done') return null;
+  const c = cache?.get(s.id);
+  if (!c || c.expiresAt > Date.now()) return null;
+  const start = `start ${s.agent ?? 'default'} ${s.cwd ? `"${s.cwd}"` : '<folder>'} --machine ${machine.id} --name <task> --prompt "<task>"`;
+  return [
+    `NOT sent: the prompt cache of ${labelOf(s)} is cold, so its agent would first read its whole conversation again (about ${Math.max(1, Math.round(c.tokens / 1000))}k tokens) at full price.`,
+    'Suggest a new session to the user instead, in one short question, and wait for the answer. If the task builds on what was said in the old session, mention that the new one does not know it.',
+    `New session: ${start}, with everything the agent needs to know in the prompt.${attachmentIds(attach).length ? ' Start it without --prompt, then use send with --attach there, so it gets the files.' : ''}`,
+    'Only if the user wants this session all the same: the same command again with --anyway.',
+  ].join('\n');
+}
+
 /** The agent for "default": the one set in the settings, else the one this machine uses most, else the first installed. */
 async function defaultKind(machine, settings, hostFor) {
   const set = settings.get().sessions?.agent;
@@ -214,6 +233,8 @@ const IMPL = {
   async send_prompt(args, ctx) {
     const { machine, session: s } = ctx.fleet.resolve(args.session);
     if (!args.text?.trim()) throw new Error('Prompt text is empty');
+    const cold = args.anyway ? null : coldSession({ machine, s, attach: args.attach }, ctx.cache);
+    if (cold) return cold;
     if (!ctx.souffleur?.covers(s.agent)) return deliverPrompt(args, ctx, { machine, s });
     // Prompt rules are on: improve the text first, in order per session.
     return ctx.souffleur.inOrder(s.id, async () => {
@@ -236,9 +257,11 @@ const IMPL = {
     });
   },
 
-  async send_later({ session, text }, { fleet, later }) {
+  async send_later({ session, text, anyway }, { fleet, later, cache }) {
     if (!later) throw new Error('Sending later is not available here.');
-    const { session: s } = fleet.resolve(session);
+    const { machine, session: s } = fleet.resolve(session);
+    const cold = anyway ? null : coldSession({ machine, s }, cache);
+    if (cold) return cold;
     later.add(s.id, text, { task: true });
     return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
   },

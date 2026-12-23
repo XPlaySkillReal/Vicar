@@ -224,3 +224,44 @@ test('the held message starts the new session, once the old agent is gone', asyn
     assert.equal(turns[0].text, 'look at the shop');
   }
 });
+
+test('a task for a session with a cold cache is not sent: the orchestrator suggests a new session', async () => {
+  const session = { id: 'local/w1:p2', machineId: 'local', machine: 'dev', paneId: 'w1:p2', agent: 'claude', name: 'shop', status: 'idle', cwd: '/home/me/shop' };
+  const sent = [];
+  const queued = [];
+  const machine = { id: 'local', label: 'dev', call: async (method, args) => sent.push([method, args.text]) };
+  const cache = { info: { expiresAt: Date.now() - HOUR, tokens: 84000 }, get: (id) => (id === session.id ? cache.info : null) };
+  const o = new Orchestrator({
+    settings: { get: () => ({ language: 'en', orchestrator: {} }) },
+    fleet: { setHidden() {}, get: () => null, list: () => [], sessions: () => [session], resolve: () => ({ machine, session }) },
+    tasks: { create: () => ({ id: 't_1' }) },
+    later: { add: (id, text) => queued.push(text) },
+    cache,
+  });
+  const vicar = (...argv) => o.runCliCommand(argv);
+
+  for (const command of ['send', 'later']) {
+    const { text } = await vicar(command, 'shop', 'fix the cart');
+    assert.match(text, /^NOT sent: .*cold.*84k tokens/);
+    assert.match(text, /start claude "\/home\/me\/shop" --machine local/);
+    assert.match(text, /--anyway/);
+  }
+  assert.match((await vicar('send', 'shop', 'fix the cart', '--attach', 'a1')).text, /without --prompt, then use send with --attach/);
+  assert.deepEqual([sent, queued], [[], []]);
+
+  // The user wants that session all the same.
+  assert.match((await vicar('send', 'shop', 'fix the cart', '--anyway')).text, /^Sent to/);
+  await vicar('later', 'shop', 'then test it', '--anyway');
+  assert.deepEqual([sent, queued], [[['agent.prompt', 'fix the cart']], ['then test it']]);
+
+  // Its running turn renews the cache.
+  session.status = 'working';
+  await vicar('later', 'shop', 'working');
+  session.status = 'done';
+  // Warm, or unknown (another agent): straight through.
+  cache.info = { expiresAt: Date.now() + HOUR, tokens: 84000 };
+  await vicar('send', 'shop', 'warm');
+  cache.info = null;
+  await vicar('send', 'shop', 'unknown');
+  assert.deepEqual([sent.slice(1).map((c) => c[1]), queued.slice(1)], [['warm', 'unknown'], ['working']]);
+});

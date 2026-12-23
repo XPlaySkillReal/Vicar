@@ -157,6 +157,8 @@ If the orchestrator's cache is cold, `Orchestrator.say` holds your message, type
 
 ## Attachments
 
+The orchestrator does not give a task to a resting session with a cold cache either: `send` and `later` (`tools.js`) send nothing and tell it to suggest a new session to you. If you want the old session all the same, it repeats the command with `--anyway`. Sessions that are working, or whose cache is not known, get their task as usual, and so does everything you type into a session yourself.
+
 Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents the only way they can: as a file on their machine whose path is in the prompt (`src/attachments.js`).
 
 - **Adding them:** the paperclip next to a composer, dropping files on the session or the conversation, or pasting a screenshot. Each file uploads at once (`POST /api/attachments?name=…`, the body is the file, at most 25 MB and 10 per message) and Vicar keeps it for a week in `data/attachments/<id>/`. Only pictures (PNG, JPEG, GIF, WebP) are ever served back inline, for the previews; anything else only as a download.
