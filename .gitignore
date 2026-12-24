@@ -12,3 +12,6 @@ dist/
 *.apk
 *.aab
 *.ipa
+
+# Rust build output (scripts/build-desktop.sh)
+desktop/target/

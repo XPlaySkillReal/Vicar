@@ -1,7 +1,8 @@
 # Vicar
 
 Node.js server (`bin/`, `src/`) and web UI (`web/`), plain ES modules without a
-build step, plus a Flutter phone app (`app/`). How it fits together:
+build step, plus a Flutter phone app (`app/`)
+and a Rust desktop app for Linux (`desktop/`). How it fits together:
 [docs/architecture.md](docs/architecture.md).
 
 ## Start
@@ -36,6 +37,10 @@ modules sets `VICAR_DATA_DIR` to a temp dir before the import (`test/helpers.js`
 
 Phone app, needs Flutter (`app/README.md`): `flutter test` and `flutter analyze`
 in `app/`; `scripts/build-android.sh` builds the APK into `dist/`.
+
+Desktop app, needs Rust and WebKitGTK (`desktop/README.md`): `cargo test` and
+`cargo clippy` in `desktop/`; `scripts/build-desktop.sh` builds it into `dist/`.
+It loads the web UI live, so web changes need no new build.
 
 ## Conventions
 

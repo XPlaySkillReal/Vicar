@@ -36,6 +36,17 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **The app's proxy** listens on `127.0.0.1` only. Other apps on the phone could reach it, so every request must carry a random key that the app hands only to its web view (as an `HttpOnly` cookie); without it the proxy answers 403. The token itself never reaches the page.
 - **Notifications** carry the question or task text. They show on the lock screen according to the phone's own settings.
 
+## Desktop app
+
+- **App password:** everything the app stores on the PC (the session cookie, view settings, drafts, Vicar's address and certificate) is in one file, encrypted with XChaCha20-Poly1305. The key comes from the app password through Argon2id (256 MiB, 3 passes) and is only in memory while the app is unlocked. The file is readable by your user only; a changed byte makes it unreadable.
+- **Nothing else on disk:** WebKit keeps cookies, storage and cache in memory only.
+- **Lock:** with Ctrl L, after 15 minutes without input, with the PC's screen lock and before sleep. Locking ends the page's processes, wipes the key and takes back the notifications.
+- **Connection:** https only. Before anything is sent, the app compares Vicar's certificate with the one it was installed with, and refuses every other, also one the PC would trust. (With a certificate from an authority there is no pin; the PC's trust store decides.) A changed address or certificate has to be confirmed after unlocking, and the old sign-in is not sent there.
+- **Installing** goes over SSH, which vouches for the program, the address and the certificate. The installer runs on Vicar's machine with your SSH user and only reads.
+- **The page** runs in WebKit's sandbox (bubblewrap) without access to your files; if the sandbox does not start, the app stays closed. Only Vicar's own origin loads in the window. It may use the microphone and notifications without asking; the camera and location are refused, and the developer tools are off.
+- **The process** cannot be read or debugged by other programs of the same user, and neither it nor WebKit's processes leave memory dumps.
+- **Not protected:** what you download (plain files in your download folder), notifications while the app is unlocked, and memory the system moves to an unencrypted swap or hibernation file. Malware running as your user can still watch the screen and keyboard or replace the app; root can do anything. The session at Vicar itself ends only by signing out, a password change or a restart of Vicar.
+
 ## SSH
 
 - Host keys are pinned as SHA-256 fingerprints. The first connection is refused until you confirm the fingerprint in the UI. A changed key is refused and reported as a mismatch.
