@@ -9,16 +9,12 @@ import { tr } from '../i18n.js';
 
 const OPEN = ['sent', 'working', 'blocked'];
 const SHOWN = 12;
-const FILTERS = { all: 'All', open: 'Unfinished', done: 'Finished' };
-let filter = 'all';
 let more = false;
+let showDone = false; // the finished ones, below the open ones
 const unfolded = new Set(); // tasks whose result you opened; survives redraws
 
-/** The tasks a filter shows. */
-export function pickTasks(tasks, which) {
-  if (which === 'all') return tasks;
-  return tasks.filter((t) => OPEN.includes(t.state) === (which === 'open'));
-}
+export const openTasks = (tasks) => tasks.filter((t) => OPEN.includes(t.state));
+export const endedTasks = (tasks) => tasks.filter((t) => !OPEN.includes(t.state));
 
 const act = (path) => post(path).catch(toastError);
 
@@ -41,20 +37,25 @@ function taskEl(t, open) {
 }
 
 export function taskList({ open, redraw }) {
-  const all = state.tasks;
-  const picked = pickTasks(all, filter);
-  const over = all.length - pickTasks(all, 'open').length;
+  const now = openTasks(state.tasks);
+  const ended = endedTasks(state.tasks);
   return h(
     'div',
-    h('div.panel-title.row', h('span.grow', tr('Delegated tasks')), over ? h('button.btn.small.ghost', { type: 'button', title: tr('Remove finished tasks from the list'), onclick: () => act('/api/tasks/dismiss-finished') }, tr('Clear')) : null),
-    all.length
+    h('div.panel-title', tr('Delegated tasks')),
+    now.map((t) => taskEl(t, open)),
+    now.length ? null : h('p.faint.task-none', ended.length ? tr('Nothing is running.') : tr('Tasks you give through Vicar show up here.')),
+    ended.length
       ? h(
-          'div.segmented.task-filter',
-          Object.entries(FILTERS).map(([k, label]) => h('button', { type: 'button', class: filter === k ? 'on' : '', 'aria-pressed': String(filter === k), onclick: () => ((filter = k), redraw()) }, tr(label))),
+          'details.task-done',
+          { open: showDone, ontoggle: (ev) => (showDone = ev.target.open) },
+          h('summary', icon('chevron'), h('span.grow', `${tr('Finished')} (${ended.length})`)),
+          ended.slice(0, more ? undefined : SHOWN).map((t) => taskEl(t, open)),
+          h(
+            'div.row',
+            ended.length > SHOWN && !more ? h('button.btn.small.ghost', { type: 'button', onclick: () => ((more = true), redraw()) }, tr('Show all {n}', { n: ended.length })) : null,
+            h('button.btn.small.ghost', { type: 'button', title: tr('Remove finished tasks from the list'), onclick: () => act('/api/tasks/dismiss-finished') }, tr('Clear')),
+          ),
         )
       : null,
-    picked.slice(0, more ? undefined : SHOWN).map((t) => taskEl(t, open)),
-    picked.length > SHOWN && !more ? h('button.btn.small.ghost', { type: 'button', onclick: () => ((more = true), redraw()) }, tr('Show all {n}', { n: picked.length })) : null,
-    picked.length ? null : h('p.faint', { style: { fontSize: '13px', margin: '8px 0 0' } }, all.length ? tr('No tasks here.') : tr('Tasks you give through Vicar show up here.')),
   );
 }

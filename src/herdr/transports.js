@@ -94,6 +94,24 @@ function runCapture(cmd, args, timeoutMs) {
   });
 }
 
+/** A long-running command to talk to: { stdin, stdout, stderr, kill(), onExit(fn) }. */
+function talkTo(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.on('error', () => {}); // it ended while we wrote
+    child.once('error', reject);
+    child.once('spawn', () =>
+      resolve({
+        stdin: child.stdin,
+        stdout: child.stdout,
+        stderr: child.stderr,
+        kill: () => child.kill(),
+        onExit: (fn) => (child.exitCode !== null || child.signalCode !== null ? fn() : child.once('close', fn)),
+      }),
+    );
+  });
+}
+
 // ---------------------------------------------------------------------------
 
 export class LocalTransport extends EventEmitter {
@@ -119,6 +137,11 @@ export class LocalTransport extends EventEmitter {
       sock.once('connect', () => resolve(sock));
       sock.once('error', reject);
     });
+  }
+
+  /** Run a sh script on this machine and talk to it. */
+  spawn(script) {
+    return talkTo('sh', ['-c', script]);
   }
 
   describe() {
@@ -270,6 +293,25 @@ export class SshTransport extends EventEmitter {
     });
   }
 
+  spawn(script) {
+    return new Promise((resolve, reject) => {
+      if (!this.client) return reject(new Error('SSH not connected'));
+      this.client.exec(shWrap(script), (err, stream) => {
+        if (err) return reject(err);
+        let over = false;
+        stream.on('close', () => (over = true));
+        stream.on('error', () => {});
+        resolve({
+          stdin: stream,
+          stdout: stream,
+          stderr: stream.stderr,
+          kill: () => stream.close(),
+          onExit: (fn) => (over ? fn() : stream.once('close', fn)),
+        });
+      });
+    });
+  }
+
   describe() {
     return { socketPath: this.socketPath, hostKey: this.seenHostKey };
   }
@@ -350,6 +392,10 @@ export class OpenSshTransport extends EventEmitter {
       sock.once('connect', () => resolve(sock));
       sock.once('error', reject);
     });
+  }
+
+  spawn(script) {
+    return talkTo('ssh', [...this.baseArgs(), this.def.target, shWrap(script)]);
   }
 
   describe() {

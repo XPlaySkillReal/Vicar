@@ -11,6 +11,7 @@ import { askCloseSession } from './close-session.js';
 import { renameButton } from './rename-session.js';
 import { AttachTray } from './attach.js';
 import { ChangesPane } from './changes.js';
+import { LiveTerminal } from './live-terminal.js';
 import { draftFiles, draftText, keepText } from '../drafts.js';
 import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
@@ -110,11 +111,11 @@ export class SessionView {
   constructor(id, ctx) {
     this.id = id;
     this.ctx = ctx;
-    // chat: the conversation laid out to read; screen: the terminal as it is;
-    // history: all of it as plain text. Chat and screen read the same.
+    // chat: the conversation laid out to read; screen: the terminal as it is.
+    // Both read the same. herdr: the terminal itself, to type into.
     // changes: what git says about its folder; the screen is read on behind it.
-    this.view = localStorage.getItem(VIEW_PREF) || 'chat';
-    this.mode = this.view === 'history' ? 'history' : 'screen';
+    const kept = localStorage.getItem(VIEW_PREF);
+    this.view = ['chat', 'screen', 'herdr'].includes(kept) ? kept : 'chat';
     this.unsubs = [];
     this.lastText = null;
 
@@ -127,9 +128,9 @@ export class SessionView {
       this.glyph,
       this.head,
       this.modeSeg,
-      h('button.btn.small.ghost', { title: tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus'), h('span.hide-narrow', tr('Focus in herdr'))),
+      h('button.icon-btn', { type: 'button', title: tr('Show this pane in herdr'), 'aria-label': tr('Show this pane in herdr'), onclick: () => this.focus() }, icon('focus')),
       (this.renameBox = h('span.rename-box')),
-      (this.closeBtn = h('button.btn.small.ghost', { title: tr('Delete session'), 'aria-label': tr('Delete session'), onclick: () => askCloseSession(this.id) }, icon('trash'))),
+      (this.closeBtn = h('button.icon-btn', { title: tr('Delete session'), 'aria-label': tr('Delete session'), onclick: () => askCloseSession(this.id) }, icon('trash'))),
     );
     this.pre = h('pre');
     // Scrollback above the live screen, one element per line so that loading
@@ -204,7 +205,7 @@ export class SessionView {
     bindTalk(this.mic, ctx.voice, () => ({ target: id }));
     this.liveLine = h('div.live-line', { hidden: true });
     this.laterBox = h('div.later-list');
-    const compose = h('div.session-compose');
+    const compose = (this.compose = h('div.session-compose'));
     // Files go into the agent's folder; their paths go with the prompt.
     this.tray = new AttachTray({ dropZone: compose, pasteTarget: this.box, keep: draftFiles(id), onChange: () => this.stuck && this.toBottom() });
     clear(
@@ -236,6 +237,8 @@ export class SessionView {
       on('voicelevel', (level) => this.mic.style.setProperty('--level', String(level))),
       on('dictated', (_v, target) => target === id && this.takeDraft()),
       on('screen', (_v, msg) => this.onScreen(msg)),
+      on('term', (_v, msg) => this.live?.onMessage(msg)),
+      on('unwatched', () => this.live?.ended(tr('No connection to Vicar.'))),
       on('rewatch', () => this.watch()),
     );
     this.box.value = draftText(id);
@@ -247,7 +250,12 @@ export class SessionView {
     document.addEventListener('keydown', this.keyHandler);
     this.watch();
     // Nobody looks at a hidden tab: don't keep reading the pane for it.
-    this.onVisibility = () => (document.hidden ? this.ctx.socket.send({ type: 'unwatch' }) : this.watch());
+    // The herdr terminal too: it has the size of this window while it is open.
+    this.onVisibility = () => {
+      if (!document.hidden) return this.watch();
+      this.live?.disconnect();
+      this.ctx.socket.send({ type: 'unwatch' });
+    };
     document.addEventListener('visibilitychange', this.onVisibility);
   }
 
@@ -263,6 +271,13 @@ export class SessionView {
 
   /** 1–9 pick an option of the open question, unless you are typing somewhere. */
   onKey(ev) {
+    // herdr tab with nothing focused: what you type is still for the session.
+    if (this.live && (document.activeElement ?? document.body) === document.body && !document.querySelector('.modal-backdrop') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.stopPropagation(); // no dictation with Space, no shortcuts
+      this.live.focus();
+      return;
+    }
+    if (this.live) return; // its question is answered in the terminal
     if (!this.card?.isConnected || !/^[1-9]$/.test(ev.key) || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
     const el = document.activeElement;
     if ((el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) || document.querySelector('.modal-backdrop')) return;
@@ -285,7 +300,7 @@ export class SessionView {
     this.box.value = draftText(this.id);
     this.fitBox();
     this.box.scrollTop = this.box.scrollHeight;
-    if (matchMedia('(pointer: fine)').matches) this.box.focus();
+    if (matchMedia('(pointer: fine)').matches && !this.live) this.box.focus();
   }
 
   /** The box grows with its text. */
@@ -306,6 +321,7 @@ export class SessionView {
   }
 
   mounted() {
+    if (this.live) return void (matchMedia('(pointer: fine)').matches && this.live.focus());
     if (this.box.value) this.fitBox();
     // With a question open, the keys answer it; otherwise you can type right away.
     if (matchMedia('(pointer: fine)').matches && !this.card) this.box.focus();
@@ -319,6 +335,7 @@ export class SessionView {
   destroy() {
     const { voice } = this.ctx;
     if (voice.target === this.id && voice.phase === 'listening') voice.cancel();
+    this.live?.dispose();
     this.usageStrip.dispose();
     this.tray.dispose();
     clearTimeout(this.moreTimer);
@@ -337,7 +354,13 @@ export class SessionView {
   watch() {
     this.markSeen();
     if (document.hidden) return;
-    this.ctx.socket.send({ type: 'watch', session: this.id, mode: this.mode });
+    if (this.view === 'herdr') {
+      // Its own stream; the screen need not be read besides.
+      this.ctx.socket.send({ type: 'unwatch' });
+      this.live.open();
+      return;
+    }
+    this.ctx.socket.send({ type: 'watch', session: this.id });
   }
 
   /** The view in use: chat only for agents, a shell has no conversation. */
@@ -353,26 +376,44 @@ export class SessionView {
       this.stuck = true;
       this.latestBtn.hidden = true;
       this.renderMode();
-      if ((v === 'history') === (this.mode === 'history')) {
-        // Same data, another way to show it.
-        if (before !== this.shown) this.redraw();
+      if (before === this.shown) return;
+      if (v === 'herdr') {
+        this.watch();
+        this.live.focus();
         return;
       }
-      this.mode = v === 'history' ? 'history' : 'screen';
-      this.reset();
-      clear(this.term, h('div.term-empty', tr('Loading…')));
-      this.watch();
+      if (before === 'herdr') {
+        // What is kept here is from before: read it anew.
+        this.reset();
+        clear(this.term, h('div.term-empty', tr('Loading…')));
+        this.watch();
+        if (v !== 'changes') return;
+      }
+      this.redraw(); // same data, another way to show it
     };
     const shown = this.shown;
     const agent = this.session?.agent;
     this.term.classList.toggle('chat', shown === 'chat');
+    const live = shown === 'herdr';
+    if (live && !this.live) {
+      this.live = new LiveTerminal(this.id, this.ctx.socket);
+      this.termWrap.after(this.live.el);
+    } else if (!live && this.live) {
+      this.live.dispose();
+      this.live = null;
+    }
+    // The terminal has the message box and the questions in it. On a touch
+    // screen the key buttons stay: its keyboard has no Esc or arrows.
+    this.termWrap.hidden = live;
+    this.askBox.hidden = live;
+    this.compose.classList.toggle('keys-only', live);
     clear(
       this.modeSeg,
       agent || !this.session
         ? h('button', { class: shown === 'chat' ? 'on' : '', onclick: () => set('chat'), title: tr('The conversation, laid out to read') }, tr('Chat'))
         : null,
       h('button', { class: shown === 'screen' ? 'on' : '', onclick: () => set('screen'), title: tr('What the terminal shows now') }, tr('Terminal')),
-      h('button', { class: shown === 'history' ? 'on' : '', onclick: () => set('history'), title: tr('Everything so far, as plain text') }, tr('History')),
+      h('button', { class: shown === 'herdr' ? 'on' : '', onclick: () => set('herdr'), title: tr('The session itself: every key you press goes straight into it') }, 'herdr'),
       h('button', { class: shown === 'changes' ? 'on' : '', onclick: () => set('changes'), title: tr('What changed in its folder, from git') }, tr('Changes')),
     );
   }
@@ -396,7 +437,7 @@ export class SessionView {
   renderHead() {
     const s = this.session;
     this.closeBtn.hidden = !s || Boolean(s.orchestrator) || s.machine.status !== 'online';
-    clear(this.renameBox, s?.agent && !this.closeBtn.hidden ? renameButton(this.id, 'btn.small.ghost') : null);
+    clear(this.renameBox, s?.agent && !this.closeBtn.hidden ? renameButton(this.id, 'icon-btn') : null);
     if (!s) {
       clear(this.head, h('h1', tr('Session not found')), h('div.sub', tr('It may have been closed. Pick another one on the left.')));
       this.glyph.textContent = '?';
@@ -439,7 +480,7 @@ export class SessionView {
   }
 
   onScreen(msg) {
-    if (msg.session !== this.id || msg.mode !== this.mode) return;
+    if (msg.session !== this.id || this.live) return;
     if (msg.error) {
       clear(this.term, h('div.term-empty', msg.error));
       this.reset();
@@ -448,11 +489,10 @@ export class SessionView {
     this.more = Boolean(msg.more);
     this.source = msg.source;
     this.hist.classList.toggle('transcript', msg.source === 'transcript');
-    // History mode is all scrollback; the others the live screen below it.
-    const history = this.mode === 'history' ? msg.text : (msg.history ?? this.history);
+    const history = msg.history ?? this.history;
     if (history !== this.history) this.moreAsked = false;
     this.history = history;
-    this.screenAnsi = this.mode === 'history' ? '' : msg.text.replace(/\s+$/, '');
+    this.screenAnsi = msg.text.replace(/\s+$/, '');
     this.prompts = msg.prompts ?? [];
     this.below = msg.below ?? '';
     // Claude Code can go on without an answer; its screen counts down.
@@ -462,6 +502,7 @@ export class SessionView {
   }
 
   redraw() {
+    if (this.live) return;
     if (this.shown === 'changes') return this.showChanges();
     if (this.shown === 'chat') this.renderChat();
     else this.renderTerminal();
@@ -490,7 +531,6 @@ export class SessionView {
     if (this.screenAnsi !== this.lastText) {
       this.lastText = this.screenAnsi;
       this.pre.innerHTML = ansiToHtml(this.screenAnsi) || ' ';
-      this.pre.hidden = this.mode === 'history';
     }
   }
 
@@ -586,7 +626,7 @@ export class SessionView {
 
   /** Scrolled up past everything Vicar has: page the agent's own view back. */
   pastTop() {
-    if (this.shown === 'changes' || this.term.scrollTop > 0 || this.mode !== 'screen' || !this.session?.agent) return;
+    if (this.shown === 'changes' || this.term.scrollTop > 0 || !this.session?.agent) return;
     // Only once Vicar has nothing more of its own; a transcript is all of it.
     if (this.more || this.source === 'transcript') return;
     const now = Date.now();

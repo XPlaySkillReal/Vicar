@@ -8,7 +8,8 @@ import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
-import { taskList } from './task-list.js';
+import { openTasks, taskList } from './task-list.js';
+import { stepsLine } from '../steps.js';
 import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
 
@@ -51,26 +52,32 @@ export class OrchestratorView {
     this.voice = ctx.voice;
     this.unsubs = [];
     this.entryEls = new Map();
+    this.openSteps = new Set(); // replies whose steps you unfolded; survives redraws
 
     this.sub = h('div.sub');
-    this.stopBtn = h('button.btn.small', { onclick: () => ctx.socket.send({ type: 'cancel' }) }, icon('stop'), tr('Stop'));
+    const openTerminal = () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
+    const item = (name, label, onclick) => h('button.more-item', { type: 'button', onclick: () => ((this.more.open = false), onclick()) }, icon(name), label);
+    this.more = h(
+      'details.orch-more',
+      h('summary.icon-btn', { title: tr('More'), 'aria-label': tr('More') }, icon('more')),
+      h(
+        'div.more-menu',
+        item('gauge', tr('All usage limits'), openUsage),
+        (this.termBtn = item('terminal', tr('Open its terminal'), openTerminal)),
+        (this.soufBtn = h('button.more-item', { type: 'button', onclick: toggleSouffleur })),
+      ),
+    );
     const topbar = h(
       'header.topbar',
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
       h('div.grow', h('div.orch-title', h('h1', 'Orchestrator'), (this.cacheBox = h('span'))), this.sub),
-      this.stopBtn,
-      (this.soufBtn = h('button.btn.small.ghost.souf-chip', { type: 'button', onclick: toggleSouffleur })),
-      h('button.btn.small.ghost', { title: tr('All usage limits'), onclick: () => openUsage() }, icon('gauge'), h('span.hide-narrow', tr('Limits'))),
-      (this.termBtn = h(
-        'button.btn.small.ghost.hidden',
-        { title: tr('The orchestrator agent’s own terminal'), onclick: () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`) },
-        icon('terminal'),
-        h('span.hide-narrow', tr('Terminal')),
-      )),
+      // Narrow screens: the side column opens over the conversation.
+      (this.sideBtn = h('button.btn.small.ghost.side-btn', { type: 'button', onclick: () => this.showSide(!this.sideOpen) })),
       h(
         'button.btn.small.ghost',
         {
           title: tr('Start a fresh conversation (memory stays)'),
+          'aria-label': tr('New conversation'),
           onclick: async () => {
             await post('/api/conversation/new');
             state.transcript = [];
@@ -80,7 +87,14 @@ export class OrchestratorView {
         icon('plus'),
         h('span.hide-narrow', tr('New conversation')),
       ),
+      this.more,
     );
+    // Right above the message box: what Vicar is doing, and the way to stop it.
+    this.nowText = h('span.grow');
+    this.nowDot = h('span.dot.working');
+    this.stopBtn = h('button.btn.small', { type: 'button', onclick: () => ctx.socket.send({ type: 'cancel' }) }, icon('stop'), tr('Stop'));
+    this.okBtn = h('button.btn.small.primary', { type: 'button', onclick: openTerminal }, icon('terminal'), tr('Open its terminal'));
+    this.nowBar = h('div.now-bar', { hidden: true }, h('div.now-inner', this.nowDot, this.nowText, this.okBtn, this.stopBtn));
 
     this.list = h('div.transcript-inner');
     this.confirmBox = h('div');
@@ -88,10 +102,11 @@ export class OrchestratorView {
 
     // dock
     this.talk = h('button.talk', { 'aria-label': tr('Hold to talk') }, icon('mic'));
-    this.liveLine = h('div.live-line');
+    this.liveLine = h('div.live-line', { hidden: true });
+    this.hint = h('span.dock-hint');
     this.input = h('textarea.input', {
       rows: 1,
-      placeholder: tr('Or type a task for your agents…'),
+      placeholder: tr('Type a task…'),
       'aria-label': tr('Message the orchestrator'),
       onkeydown: (ev) => {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
@@ -116,17 +131,17 @@ export class OrchestratorView {
           this.liveLine,
           this.tray.el,
           h('div.composer', this.tray.button, this.input, (this.sendBtn = h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send')))),
-          h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, h('span.grow'), h('span.kbd-hint', tr('Hold Space to talk · Esc to stop'))),
+          h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, this.hint),
         ),
       ),
     );
 
-    this.side = h('aside.side-col');
+    this.side = h('aside.side-col', { 'aria-label': tr('Delegated tasks') });
     // Narrow screens (phones) have no side column: who waits shows above the conversation.
     this.strip = h('nav.attn-strip', { 'aria-label': tr('Needs you'), hidden: true });
-    const conv = h('div.conv-col', this.strip, this.scroller, dock);
+    const conv = h('div.conv-col', this.strip, this.scroller, this.nowBar, dock);
     this.tray.bindDrop(conv);
-    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.orch', conv, this.side));
+    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, (this.orch = h('div.orch', conv, this.side)));
     bindTalk(this.talk, this.voice, () => ({ continuous: state.settings.voice.mode === 'handsfree' }));
 
     this.unsubs.push(
@@ -147,6 +162,14 @@ export class OrchestratorView {
         this.renderVoice();
       }),
     );
+    // The menu closes like any other: a click elsewhere, or Escape.
+    const away = (ev) => {
+      if (this.more.open && (ev.type === 'keydown' ? ev.key === 'Escape' : !this.more.contains(ev.target))) this.more.open = false;
+    };
+    for (const type of ['pointerdown', 'keydown']) {
+      document.addEventListener(type, away);
+      this.unsubs.push(() => document.removeEventListener(type, away));
+    }
     this.renderTranscript();
     this.renderState();
     this.renderCache();
@@ -174,6 +197,14 @@ export class OrchestratorView {
     this.tray.dispose();
     this.unsubs.forEach((u) => u());
     if (this.voice.phase === 'listening' && !this.voice.continuous) this.voice.cancel();
+  }
+
+  /** Only where the side column has no room of its own. */
+  showSide(open) {
+    this.sideOpen = open;
+    this.orch.classList.toggle('show-side', open);
+    this.sideBtn.setAttribute('aria-expanded', String(open));
+    this.sideBtn.classList.toggle('on', open);
   }
 
   /** The box grows with its text, so a longer message can be read before it goes. */
@@ -235,21 +266,22 @@ export class OrchestratorView {
     );
     clear(this.talk, icon(v.phase === 'listening' && handsfree ? 'stop' : 'mic'));
     let line;
-    let hint = false;
+    let hint = '';
     if (v.phase === 'listening') line = v.live || (handsfree ? tr('Listening. Just talk; tap to stop.') : tr('Listening…'));
     else if (v.phase === 'finishing') line = v.live || tr('Got it…');
     else {
-      hint = true;
       const ready = this.spoken && this.input.value.trim();
       const stt = state.voice?.stt;
-      line = ready ? tr('Check your message, then send it.') : stt?.installed || state.settings.voice.stt.engine === 'browser'
+      hint = ready ? tr('Check your message, then send it.') : stt?.installed || state.settings.voice.stt.engine === 'browser'
         ? handsfree
           ? tr('Tap the microphone and talk. Vicar answers when you pause.')
-          : tr('Hold the microphone (or Space) while you talk.')
-        : tr('The speech model is not downloaded yet (Settings → Voice), so the browser recognizes your speech.');
+          : tr(matchMedia('(pointer: coarse)').matches ? 'Hold the microphone while you talk.' : 'Hold the microphone (or Space) while you talk.')
+        : tr('No speech model yet (Settings → Voice): the browser listens.');
     }
-    this.liveLine.textContent = line;
-    this.liveLine.classList.toggle('hint', hint);
+    this.liveLine.textContent = line ?? '';
+    this.liveLine.hidden = !line;
+    this.hint.textContent = hint;
+    this.hint.title = hint;
     clear(this.speakerBtn, icon(v.speakerOn ? 'speaker' : 'mute'));
     this.speakerBtn.classList.toggle('on', Boolean(v.speakerOn));
     this.speakerBtn.title = v.speakerOn ? tr('Voice replies on') : tr('Voice replies off');
@@ -260,20 +292,31 @@ export class OrchestratorView {
   /** Whether Claude sessions get improved prompts; a tap switches it. */
   renderSouffleur() {
     const s = souffleurStatus();
-    this.soufBtn.className = `btn small ghost souf-chip${s.on ? ' on' : ''}${s.warn ? ' warn' : ''}`;
+    this.soufBtn.classList.toggle('warn', s.warn);
     this.soufBtn.title = `${s.text}. ${s.title}`;
     this.soufBtn.setAttribute('aria-pressed', String(s.on));
-    clear(this.soufBtn, icon('quill'), h('span.hide-narrow', s.on ? tr('Souffleur on') : tr('Souffleur off')));
+    clear(this.soufBtn, icon('quill'), s.on ? tr('Souffleur on') : tr('Souffleur off'));
   }
 
   renderState() {
     const o = state.orchestrator;
-    this.stopBtn.classList.toggle('hidden', !o.busy);
     this.termBtn.classList.toggle('hidden', !o.brainSession);
-    this.termBtn.classList.toggle('primary', Boolean(o.brainWaiting));
-    const parts = [o.brainWaiting ? tr('Waiting for your OK in its terminal') : (brainLabel() ?? tr('No agent yet'))];
-    if (o.busy) parts.push(o.queued ? tr('working, {n} queued', { n: o.queued }) : tr('working'));
-    this.sub.textContent = parts.join(' · ');
+    this.sub.textContent = brainLabel() ?? tr('No agent yet');
+    this.renderNow();
+  }
+
+  /** What Vicar is doing, or that it is stuck at a prompt of its own. */
+  renderNow() {
+    const o = state.orchestrator;
+    this.nowBar.hidden = !o.busy && !o.brainWaiting;
+    if (this.nowBar.hidden) return;
+    const last = o.busy ? state.transcript.findLast((e) => e.role === 'assistant') : null;
+    const step = last?.tools?.findLast((t) => t.state === 'running');
+    const text = o.brainWaiting ? tr('Waiting for your OK in its terminal') : [tr('Vicar is working'), step ? toolLabel(step) : null].filter(Boolean).join(' · ');
+    this.nowText.textContent = [text, o.queued ? tr('{n} more waiting', { n: o.queued }) : null].filter(Boolean).join(' · ');
+    this.nowDot.className = `dot ${o.brainWaiting ? 'blocked' : 'working'}`;
+    this.okBtn.classList.toggle('hidden', !o.brainWaiting || !o.brainSession);
+    this.stopBtn.classList.toggle('hidden', !o.busy);
   }
 
   renderCache() {
@@ -329,14 +372,13 @@ export class OrchestratorView {
           s.blocked ? tr('{n} waiting for you', { n: s.blocked }) : null,
         ].filter(Boolean).join(', ') + '.'
       : tr('No agents are running yet.');
-    const ask = (t) => h('li', h('button.btn.ghost.small', { onclick: () => (this.setText(t), this.input.focus()) }, `“${t}”`));
+    const ask = (t) => h('li', h('button.btn', { type: 'button', onclick: () => (this.setText(t), this.input.focus()) }, `“${t}”`));
     return h(
       'div.welcome',
       h('h2', tr('What should your agents do?')),
       h('p', status, tr(' Talk to Vicar, and it delegates to the right session, keeps track, and tells you when something is done or needs you.')),
       h(
         'ul',
-        { style: { listStyle: 'none', padding: 0 } },
         ask(tr("What's everyone working on?")),
         ask(tr('Start Claude in ~/projects/shop and have it fix the failing tests.')),
         ask(tr('Tell the codex agent to commit its work, then summarize the diff.')),
@@ -349,7 +391,7 @@ export class OrchestratorView {
   entryEl(e) {
     let el;
     if (e.role === 'user') {
-      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You')), e.text ? h('div.text', e.text) : null, sentFiles(e.attachments));
+      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You'), h('span.when', timeAgo(e.ts))), e.text ? h('div.text', e.text) : null, sentFiles(e.attachments));
     } else if (e.role === 'event') {
       el = h('div.entry.event', e.text);
     } else if (e.role === 'system') {
@@ -364,20 +406,32 @@ export class OrchestratorView {
 
   fillAssistant(el, e) {
     el.classList.toggle('streaming', e.state === 'streaming');
-    const tools = (e.tools ?? []).map((t) =>
-      h(`span.tool-chip.${t.state}`, { title: t.result ? t.result : JSON.stringify(t.input ?? {}) }, h('span.dot'), toolLabel(t)),
-    );
+    const tools = e.tools ?? [];
     const showText = e.text || (e.state === 'streaming' && !tools.length ? '' : null);
     clear(
       el,
-      h('div.who', 'Vicar', h('span', { style: { fontWeight: 400 } }, timeAgo(e.ts)), e.state === 'cancelled' ? h('span.badge', tr('stopped')) : null),
-      tools.length ? h('div.tools', tools) : null,
+      h('div.who', 'Vicar', h('span.when', timeAgo(e.ts)), e.state === 'cancelled' ? h('span.badge', tr('stopped')) : null),
+      tools.length ? this.steps(e.id, tools) : null,
       showText !== null ? h('div.text', e.text ?? '') : null,
       e.error ? h('div.error', e.error) : null,
     );
   }
 
+  /** One line for all steps of a reply; unfolded, each with its result as a tooltip. */
+  steps(id, tools) {
+    const status = tools.some((t) => t.state === 'running') ? 'running' : tools.some((t) => t.state === 'error') ? 'error' : 'ok';
+    const line = [h('span.dot'), h('span.steps-text', stepsLine(tools, toolLabel))];
+    if (tools.length === 1) return h(`div.reply-steps.${status}`, { title: tools[0].result || JSON.stringify(tools[0].input ?? {}) }, line);
+    return h(
+      `details.reply-steps.${status}`,
+      { open: this.openSteps.has(id), ontoggle: (ev) => (ev.target.open ? this.openSteps.add(id) : this.openSteps.delete(id)) },
+      h('summary', line, icon('chevron')),
+      h('ol', tools.map((t) => h(`li.${t.state}`, { title: t.result || JSON.stringify(t.input ?? {}) }, h('span.dot'), toolLabel(t)))),
+    );
+  }
+
   onTranscript(d) {
+    this.renderNow();
     if (!d || d.op === 'reset') return this.renderTranscript();
     const near = this.isNearEnd();
     if (d.op === 'add') {
@@ -449,9 +503,13 @@ export class OrchestratorView {
       blocked.length ? h('span.attn-strip-label', tr('Needs you')) : null,
       blocked.map((s) => h('button.attn-chip', { type: 'button', onclick: () => open(s.id), title: `${s.machine.label} · ${s.workspace.label}` }, h('span.dot.blocked'), sessionTitle(s))),
     );
+    const running = openTasks(state.tasks).length;
+    this.sideBtn.setAttribute('aria-label', tr('Delegated tasks'));
+    this.sideBtn.title = tr('Delegated tasks');
+    clear(this.sideBtn, icon('tasks'), h('span.hide-narrow', tr('Tasks')), running ? h('span.count', String(running)) : null);
     clear(
       this.side,
-      h('div.panel-title', tr('Needs you')),
+      blocked.length ? h('div.panel-title', tr('Needs you')) : null,
       blocked.length
         ? h(
             'div.attention',
@@ -466,10 +524,10 @@ export class OrchestratorView {
                   ),
             ),
           )
-        : h('p.faint', { style: { fontSize: '13px', margin: '0 0 20px' } }, tr('Nothing is waiting for you.')),
-      h('div.panel-title.row', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('All'))),
-      usageOverview({ compact: true }),
+        : null,
       taskList({ open, redraw: () => this.renderSide() }),
+      h('div.panel-title.row.side-limits', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('Details'))),
+      usageOverview({ compact: true }),
     );
   }
 }

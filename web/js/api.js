@@ -74,4 +74,11 @@ export class Socket {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
     else if (typeof data === 'string') this.pending.push(data);
   }
+
+  /** Only if it can go out this moment; says whether it did. */
+  sendNow(msg) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
+  }
 }

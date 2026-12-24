@@ -42,3 +42,16 @@ export function nextNeeding(sessions, current = state.view.id) {
   const next = list[(at + 1) % list.length];
   return next && next.id !== current ? next : null;
 }
+
+/** Every agent session, by what it wants from you: blocked, unread, working, idle. */
+export function groupSessions(sessions) {
+  const out = { blocked: [], unread: [], working: [], idle: [] };
+  for (const s of sessions) {
+    if (!s.agent || s.orchestrator) continue;
+    if (s.status === 'blocked') out.blocked.push(s);
+    else if (s.unread) out.unread.push(s);
+    else if (s.status === 'working') out.working.push(s);
+    else out.idle.push(s);
+  }
+  return out;
+}

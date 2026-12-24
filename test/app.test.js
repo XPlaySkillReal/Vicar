@@ -98,7 +98,7 @@ test('a finished task keeps its answer and how long it took, and can be taken of
   await v.api('POST', `/api/tasks/${done.id}/dismiss`);
   assert.equal(await task('Say hello'), undefined);
 
-  const { pickTasks } = await import('../web/js/views/task-list.js');
+  const { openTasks, endedTasks } = await import('../web/js/views/task-list.js');
   const tasks = new Tasks(`${dir}/some-tasks.json`);
   const a = tasks.create({ sessionId: 'a', sessionLabel: 'a', text: 'a' });
   tasks.create({ sessionId: 'b', sessionLabel: 'b', text: 'b' });
@@ -106,7 +106,7 @@ test('a finished task keeps its answer and how long it took, and can be taken of
   tasks.onAgentStatus('a', 'done');
   tasks.setResult(a.id, 'x'.repeat(5000));
   assert.ok(tasks.recent()[1].result.length <= 1501);
-  assert.deepEqual(['open', 'done', 'all'].map((f) => pickTasks(tasks.recent(), f).map((t) => t.text).join()), ['b', 'a', 'b,a']);
+  assert.deepEqual([openTasks, endedTasks].map((pick) => pick(tasks.recent()).map((t) => t.text).join()), ['b', 'a']);
   assert.equal(tasks.dismissFinished(), 1);
   assert.deepEqual(tasks.recent().map((t) => t.text), ['b']);
 });

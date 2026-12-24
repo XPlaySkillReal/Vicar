@@ -4,11 +4,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import ssh2 from 'ssh2';
 import { tempDir, fakeHerdr } from './helpers.js';
 import { SshTransport, HostKeyError } from '../src/herdr/transports.js';
+import { LiveTerminal } from '../src/herdr/terminal.js';
 import { herdrRequest } from '../src/herdr/rpc.js';
 import { sha256Fingerprint } from '../src/crypto.js';
 import { newKeyPair } from '../src/herdr/keypair.js';
@@ -37,6 +40,18 @@ function startSsh() {
         const session = accept();
         session.on('exec', (acceptExec, _reject, info) => {
           const stream = acceptExec();
+          // A session's live terminal: really run it.
+          if (info.command.includes('terminal session control')) {
+            const child = spawn('sh', ['-c', info.command], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+            stream.pipe(child.stdin);
+            child.stdout.pipe(stream, { end: false });
+            child.stderr.pipe(stream.stderr, { end: false });
+            child.on('close', (code) => {
+              stream.exit(code ?? 1);
+              stream.end();
+            });
+            return;
+          }
           // Answer the discovery script like `herdr session list --json`.
           if (info.command.includes('session list --json')) {
             stream.write(JSON.stringify({ sessions: [{ name: 'default', default: true, running: true, socket_path: herdrSock }] }) + '\n');
@@ -118,4 +133,43 @@ test('a new key can be read back, also when ssh2 first writes one that cannot', 
   assert.match(good.public, /^ssh-ed25519 \S+ vicar@test/);
   const made = [{ private: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n', public: '' }, good];
   assert.equal(newKeyPair('', () => made.shift()), good);
+});
+
+test('a live terminal over SSH: frames, input and a clean end', async () => {
+  // A herdr that sends back every line it gets as a frame.
+  fs.writeFileSync(
+    path.join(dir, 'herdr'),
+    `#!/bin/sh
+echo "{\\"type\\":\\"terminal.frame\\",\\"bytes\\":\\"$(printf '%s' "$*|$HERDR_SOCKET_PATH" | base64 -w0)\\"}"
+while read -r line; do echo "{\\"type\\":\\"terminal.frame\\",\\"bytes\\":\\"$(printf '%s' "$line" | base64 -w0)\\"}"; case "$line" in *bye*) echo '{"type":"terminal.closed","reason":"over"}'; exit 0;; esac; done
+`,
+    { mode: 0o755 },
+  );
+  const server = await startSsh();
+  const transport = new SshTransport({ host: '127.0.0.1', port: server.address().port, username: 'dev', hostKey: hostFingerprint, auth: { type: 'password', password: 'letmein-123' } });
+  try {
+    await transport.connect();
+    const frames = [];
+    const ended = await new Promise((resolve) => {
+      const term = new LiveTerminal({
+        machine: { transport, call: async () => ({}) },
+        paneId: 'w1:p1',
+        size: { cols: 90, rows: 20 },
+        onData: (data) => {
+          frames.push(Buffer.from(data, 'base64').toString());
+          if (frames.length === 1) {
+            term.input('grüße');
+            term.input('bye');
+          }
+        },
+        onClosed: resolve,
+      });
+      term.start();
+    });
+    assert.deepEqual(frames, [`terminal session control w1:p1 --cols 90 --rows 20|${herdrSock}`, '{"type":"terminal.input","text":"grüße"}', '{"type":"terminal.input","text":"bye"}']);
+    assert.equal(ended.reason, 'over');
+  } finally {
+    transport.close();
+    await new Promise((r) => server.close(r));
+  }
 });

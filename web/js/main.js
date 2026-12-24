@@ -1,11 +1,12 @@
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, allSessions, brainLabel, findSession, tildify, inApp } from './store.js';
+import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, allSessions, brainLabel, findSession, tildify, folderName, inApp } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
-import { matches, nextNeeding, sessionFields } from './find.js';
+import { OverviewView } from './views/overview.js';
+import { groupSessions, matches, nextNeeding, sessionFields } from './find.js';
 import { notifyBrowser } from './browser-notify.js';
 import { openSwitcher } from './switcher.js';
 import { askNewSession } from './views/new-session.js';
@@ -137,7 +138,10 @@ async function enterApp() {
         if (state.view.kind === 'session') emit('rewatch');
         // Catch up on anything missed while disconnected.
         if (state.wasClosed) refresh();
-      } else state.wasClosed = true;
+      } else {
+        state.wasClosed = true;
+        emit('unwatched');
+      }
     },
   });
   voice = new Voice(socket);
@@ -303,6 +307,10 @@ function handleMessage(msg) {
     case 'screen':
       emit('screen', msg);
       break;
+    case 'term.data':
+    case 'term.closed':
+      emit('term', msg);
+      break;
     case 'stt.ready':
       voice.onReady();
       break;
@@ -337,7 +345,9 @@ function buildShell() {
     oninput: debounce(() => renderSessions(), 120),
   });
   const sessions = h('div.sessions', { role: 'list' });
-  const orchItem = h('button.nav-item.primary', { onclick: () => navigate('#/') });
+  const overItem = h('button.nav-item', { onclick: () => navigate('#/overview') });
+  const orchItem = h('button.nav-item', { onclick: () => navigate('#/') });
+  const memItem = h('button.nav-item', { onclick: () => navigate('#/memory') }, icon('brain'), h('span.title.grow', tr('Memory')));
   const soufItem = h('div.souf-item');
   const sessionCount = h('span.row', { style: { gap: '6px' } });
   const conn = h('span.dot', { title: tr('Connection') });
@@ -345,14 +355,13 @@ function buildShell() {
   const sidebar = h(
     'aside.sidebar',
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
-    h('nav.nav', orchItem, soufItem),
+    h('nav.nav', overItem, orchItem, soufItem, memItem),
     locked,
     h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
     h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+F)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
     sessions,
     h(
       'div.side-foot',
-      h('button.btn.ghost.small', { onclick: () => navigate('#/memory') }, icon('brain'), tr('Memory')),
       h('button.btn.ghost.small', { onclick: () => openSettings() }, icon('settings'), tr('Settings')),
       h('span.grow'),
       inApp
@@ -373,7 +382,7 @@ function buildShell() {
   );
   const app = h('div.app', sidebar, main);
   clear(root, app);
-  shell = { app, main, sessions, filter, orchItem, soufItem, sessionCount, conn, locked };
+  shell = { app, main, sessions, filter, overItem, orchItem, soufItem, memItem, sessionCount, conn, locked };
 
   // Close the drawer on mobile after picking something.
   sidebar.addEventListener('click', (ev) => {
@@ -385,6 +394,7 @@ function buildShell() {
   on('unlocked', renderLocked);
   on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
   on(['souffleur', 'settings', 'view'], renderSoufItem);
+  on(['fleet', 'view'], renderOverItem);
   on('socket', (s) => {
     conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
     conn.title = s === 'open' ? tr('Connected') : tr('Reconnecting…');
@@ -394,6 +404,7 @@ function buildShell() {
   renderSessions();
   renderOrchItem();
   renderSoufItem();
+  renderOverItem();
   renderLocked();
 }
 
@@ -452,24 +463,30 @@ function renderTitle() {
   document.title = n ? `(${n}) Vicar` : 'Vicar';
 }
 
+/** What is going on where, with how many wait for you and how many new answers there are. */
+function renderOverItem() {
+  const { blocked, unread } = groupSessions(allSessions());
+  clear(
+    shell.overItem,
+    icon('overview'),
+    h('span.title.grow', tr('Overview')),
+    unread.length ? h('span.count.done', { title: tr('Unread answers: {n}', { n: unread.length }) }, String(unread.length)) : null,
+    blocked.length ? h('span.count.blocked', { title: tr('{n} waiting for you', { n: blocked.length }) }, String(blocked.length)) : null,
+  );
+  shell.overItem.classList.toggle('active', state.view.kind === 'overview');
+  shell.memItem.classList.toggle('active', state.view.kind === 'memory');
+  // On a phone the menu button says so.
+  root.classList.toggle('has-blocked', blocked.length > 0);
+}
+
+/** The orchestrator, and in a word what it is doing if that concerns you. */
 function renderOrchItem() {
   const o = state.orchestrator;
-  const blocked = state.fleet.summary?.blocked ?? 0;
   const own = o.brainSession ? findSession(o.brainSession) : null;
-  const sub =
-    own?.status === 'blocked'
-      ? tr('Needs you in its terminal')
-      : o.busy
-        ? tr('Thinking…')
-        : o.confirms?.length
-          ? tr('Waiting for your answer')
-          : (brainLabel() ?? tr('Talk or type to delegate'));
-  clear(
-    shell.orchItem,
-    icon('conductor'),
-    h('span.grow', h('div.title', 'Orchestrator'), h('div.sub', sub)),
-    blocked ? h('span.badge.bad.count', { title: tr('{n} blocked', { n: blocked }) }, String(blocked)) : null,
-  );
+  const waits = own?.status === 'blocked' || o.confirms?.length || o.held;
+  const note = waits ? tr('needs you') : o.busy ? tr('Thinking…') : null;
+  clear(shell.orchItem, icon('conductor'), h('span.title.grow', 'Orchestrator'), note ? h('span.sub' + (waits ? '.warn' : ''), note) : null);
+  shell.orchItem.title = (own?.status === 'blocked' ? tr('Needs you in its terminal') : brainLabel()) ?? tr('Talk or type to delegate');
   shell.orchItem.classList.toggle('active', state.view.kind === 'orchestrator');
 }
 
@@ -478,9 +495,18 @@ function renderSoufItem() {
   const s = souffleurStatus();
   const focused = shell.soufItem.contains(document.activeElement) && document.activeElement.role === 'switch';
   const toggle = h('button.toggle' + (s.warn ? '.warn' : ''), { type: 'button', role: 'switch', 'aria-checked': String(s.on), 'aria-label': tr('Souffleur for the orchestrator’s tasks'), title: s.title, onclick: toggleSouffleur });
-  clear(shell.soufItem, h('button.nav-item', { onclick: () => navigate('#/souffleur') }, icon('quill'), h('span.grow', h('div.title', 'Souffleur'), h('div.sub' + (s.warn ? '.warn' : ''), { title: s.title }, s.text))), toggle);
+  clear(shell.soufItem, h('button.nav-item', { title: `${s.text}. ${s.title}`, onclick: () => navigate('#/souffleur') }, icon('quill'), h('span.title.grow', 'Souffleur'), s.warn ? h('span.sub.warn', tr('check')) : null), toggle);
   shell.soufItem.classList.toggle('active', state.view.kind === 'souffleur');
   if (focused) toggle.focus();
+}
+
+// Machines whose sessions you folded away in the sidebar.
+const folded = new Set(JSON.parse(localStorage.getItem('vicar.folded') ?? '[]'));
+
+function foldMachine(id) {
+  if (!folded.delete(id)) folded.add(id);
+  localStorage.setItem('vicar.folded', JSON.stringify([...folded]));
+  renderSessions();
 }
 
 function renderSessions() {
@@ -490,6 +516,8 @@ function renderSessions() {
   let news = 0;
   for (const m of state.fleet.tree) {
     const rows = [];
+    const shut = !q && folded.has(m.id);
+    let agents = 0;
     for (const w of m.workspaces ?? []) {
       const panes = w.panes.filter((p) => {
         if (p.orchestrator) return false; // that one is the Orchestrator item at the top
@@ -500,7 +528,10 @@ function renderSessions() {
       if (!panes.length) continue;
       rows.push(h('div.ws-label', { title: w.label }, w.label));
       for (const p of panes) {
-        if (p.agent) total++;
+        if (p.agent) {
+          total++;
+          agents++;
+        }
         const active = state.view.kind === 'session' && state.view.id === p.id;
         const unread = p.unread && !(active && !document.hidden);
         if (unread) news++;
@@ -513,7 +544,7 @@ function renderSessions() {
             onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
           },
           h('span.glyph', glyph(p.agent)),
-          h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', where || agentName(p.agent))),
+          h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', [agentName(p.agent), folderName(p.cwd, w.label)].filter(Boolean).join(' · '))),
           h('span.row', { style: { gap: '6px' } }, 
             unread
               ? h('span.new-pill', { title: tr('Finished, you have not read the answer yet') }, tr('New'))
@@ -530,8 +561,16 @@ function renderSessions() {
     out.push(
       h(
         'div.machine-group',
-        h('div.machine-label', h(`span.dot.${m.status}`), h('span', m.label), err ? h('span.err', { title: err }, err) : null),
-        rows.length ? rows : !err ? h('div.empty-side', tr('No agents running here.')) : null,
+        h(
+          'button.machine-label',
+          { type: 'button', 'aria-expanded': String(!shut), title: shut ? tr('Show its sessions') : tr('Hide its sessions'), onclick: () => foldMachine(m.id) },
+          h(`span.dot.${m.status}`),
+          h('span.machine-name', m.label),
+          err ? h('span.err', { title: err }, err) : null,
+          shut && agents ? h('span.faint', String(agents)) : null,
+          icon('chevron'),
+        ),
+        shut ? null : rows.length ? rows : !err ? h('div.empty-side', tr('No agents running here.')) : null,
       ),
     );
   }
@@ -550,6 +589,7 @@ function route() {
   if (hash.startsWith('#/s/')) view = { kind: 'session', id: decodeURIComponent(hash.slice(4)) };
   else if (/^#\/souffleur(\/|$)/.test(hash)) view = { kind: 'souffleur', path: decodeURIComponent(hash.slice(12)) };
   else if (hash === '#/memory') view = { kind: 'memory' };
+  else if (hash === '#/overview') view = { kind: 'overview' };
   else view = { kind: 'orchestrator' };
   currentView?.destroy?.();
   set('view', view);
@@ -557,6 +597,7 @@ function route() {
   if (view.kind === 'session') currentView = new SessionView(view.id, ctx);
   else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, view.path);
   else if (view.kind === 'memory') currentView = new MemoryView(ctx);
+  else if (view.kind === 'overview') currentView = new OverviewView(ctx);
   else currentView = new OrchestratorView(ctx);
   clear(shell.main, currentView.el);
   currentView.mounted?.();
@@ -576,6 +617,7 @@ function quickSwitch() {
       { title: tr('Next session that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
       { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
       { title: tr('Scheduled tasks'), icon: 'clock', run: () => openSettings('schedules') },
+      { title: tr('Overview'), icon: 'overview', run: () => navigate('#/overview') },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },
       { title: tr('Limits'), icon: 'gauge', run: () => openUsage() },
       { title: 'Souffleur', icon: 'quill', run: () => navigate('#/souffleur') },

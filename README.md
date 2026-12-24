@@ -35,6 +35,8 @@ npm start
 
 Open `https://<your-server>:3077` and set a password. Your browser warns once about the self-signed certificate (the microphone needs HTTPS). Then download a speech model under *Settings → Voice*. To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
 
+**As a Linux app:** build it once with `scripts/build-desktop.sh`, then install it on your PC with one command over SSH; see [desktop/README.md](desktop/README.md).
+
 ## How it works
 
 ![Your browser talks to the Vicar server, which connects to herdr on each machine. The orchestrator is itself an agent in a herdr pane.](.github/assets/architecture.svg)
@@ -91,13 +93,15 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. A session with an answer you have not read is marked *New* until you open it, on all your devices.
 
+**Type into a session directly.** The *herdr* tab of a session is its terminal itself: every key you press goes straight into it.
+
 **Answer questions.** When an agent is blocked, Vicar reads the question off the screen, says it, and shows the options as buttons. It never picks one on its own.
 
 **Choose the default** agent, model and effort level for new sessions under *Settings → New sessions*. It applies whenever you name none ("start Claude in the shop project"); "with Opus on high" wins for that session. This works for every supported agent; for Cursor, Devin and Letta the level is part of the model's name.
 
 **Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. If something important is unclear, it asks you, with answers to pick from. Refine the prompt by hand or by asking; every version stays in the library.
 
-- **The switch** next to *Souffleur* in the sidebar (and at the top of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so. A task that cannot be done sensibly without an answer from you is held back, and the orchestrator asks you first.
+- **The switch** next to *Souffleur* in the sidebar (and in the ⋯ menu of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so. A task that cannot be done sensibly without an answer from you is held back, and the orchestrator asks you first.
 - **Notes** about your projects and setup come along when a prompt is about them. Import and export as Markdown.
 - **Learned** rules are suggested from your edits, ratings and instructions, and used only once you approve them.
 - **Sent tasks** shows what the orchestrator wrote and what was sent, to compare, rate or correct.

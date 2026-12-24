@@ -18,6 +18,7 @@ export class Fleet extends EventEmitter {
     this.hidden = () => false;
     this.topicOf = () => null; // what a session is about (topic.js)
     this.unreadOf = () => false; // its last answer is unread (unread.js)
+    this.since = new Map(); // session id -> when Vicar saw its status change
     vault.on('unlocked', () => this.syncFromVault());
     vault.on('machines', () => this.syncFromVault());
     vault.on('locked', () => this.dropVaultMachines());
@@ -47,6 +48,7 @@ export class Fleet extends EventEmitter {
     machine.on('agent-status', (ev) => {
       if (this.hidden(machine.id, ev.agent.pane_id)) return;
       const session = this.describeAgent(machine, ev.agent);
+      this.since.set(session.id, Date.now());
       this.emit('agent-status', { session, from: ev.from, to: ev.to });
     });
     machine.start();
@@ -176,6 +178,7 @@ export class Fleet extends EventEmitter {
                 title: p.terminal_title_stripped ?? null,
                 topic: a ? this.topicOf(m, a) : null,
                 unread: (a && this.unreadOf(m, a)) || undefined,
+                since: this.since.get(`${m.id}/${p.pane_id}`),
               };
             }),
         })),

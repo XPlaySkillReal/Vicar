@@ -116,7 +116,8 @@ export function usageStrip(getSession) {
     if (ctx) parts.push(contextMeter(ctx));
     for (const l of acc?.limits ?? []) parts.push(meter(l, { compact: true }));
     if (warning) parts.push(h('span.u-warning', { title: warning }, warning));
-    if (!parts.length && !checkable && !chip) {
+    // Nothing read yet is nothing to show: the limits dialog can read them.
+    if (!parts.length && !chip) {
       el.hidden = true;
       return;
     }
@@ -124,7 +125,7 @@ export function usageStrip(getSession) {
     clear(
       el,
       chip,
-      parts.length ? parts : h('span.faint.u-none', tr('Limits not read yet')),
+      parts,
       acc?.at ? h('span.faint.u-age', timeAgo(acc.at)) : null,
       checkable && s.status !== 'working' && s.status !== 'blocked' ? checkButton({ session: s.id }, { label: !acc?.limits?.length }) : null,
       h('button.btn.small.ghost', { type: 'button', title: tr('All usage limits'), onclick: () => openUsage() }, tr('All limits')),
@@ -178,6 +179,10 @@ function accountCard(row, { compact = false } = {}) {
   const acc = row.account;
   const u = usage();
   const target = checkTarget(row);
+  // Beside the conversation, one not read yet is a line, not a card.
+  if (compact && !acc?.limits?.length && !acc?.warning) {
+    return h('div.u-line', h('span.grow', agentName(row.kind), ' ', h('span.faint', row.machine)), target ? checkButton(target) : h('span.faint', { title: tr('Not read yet. Vicar can read them while one of its sessions is idle.') }, tr('not read')));
+  }
   const contexts = row.sessions.map((s) => [s, u.contexts?.[s.id]]).filter(([, c]) => c);
   const checkable = u.checkable?.includes(row.kind);
   return h(

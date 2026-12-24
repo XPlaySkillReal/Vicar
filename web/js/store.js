@@ -81,6 +81,12 @@ export function tildify(dir) {
   return dir?.replace(/^\/(root|home\/[^/]+)/, '~');
 }
 
+/** The last part of a folder, unless it only repeats the workspace. */
+export function folderName(dir, workspace) {
+  const last = dir?.replace(/\/+$/, '').split('/').pop();
+  return last && last !== workspace ? last : null;
+}
+
 /** What a session is called: what it is about (topic.js on the server), else its name or agent. */
 export function sessionTitle(s) {
   return s.topic || s.name || agentName(s.agent);

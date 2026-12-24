@@ -1,10 +1,11 @@
 // WebSocket hub: pushes live state to browsers and carries microphone audio
 // in and synthesized speech out. Also streams the terminal screen of any
-// session a browser is looking at.
+// session a browser is looking at, or connects it to the terminal itself.
 
 import { WebSocketServer } from 'ws';
 import { tr } from '../web/js/i18n.js';
 import { speechBubble, trimBubble } from '../web/js/chat-parse.js';
+import { LiveTerminal } from './herdr/terminal.js';
 import { Transcript, transcriptRef } from './herdr/transcript.js';
 import { logger } from './log.js';
 
@@ -59,13 +60,15 @@ export class Hub {
         return;
       }
       if (msg.type === 'audio') client.audio = Boolean(msg.enabled);
-      else if (msg.type === 'watch') this.watch(client, msg.session, msg.mode);
+      else if (msg.type === 'watch') this.watch(client, msg.session);
       else if (msg.type === 'unwatch') this.unwatch(client);
       else if (msg.type === 'more' || msg.type === 'less') this.setDepth(client, msg.type === 'more');
+      else if (msg.type?.startsWith?.('term.')) this.onTerminal(client, msg);
       else this.handlers.message?.(client, msg);
     });
     ws.on('close', () => {
       this.unwatch(client);
+      client.term?.close();
       this.clients.delete(client);
       this.handlers.close?.(client);
     });
@@ -96,22 +99,59 @@ export class Hub {
     }
   }
 
+  // --- a session's own terminal ----------------------------------------------
+
+  /** One per browser. `n` is the browser's number for it, so nothing late reaches the next one. */
+  onTerminal(client, msg) {
+    if (msg.type === 'term.open') {
+      client.term?.close();
+      client.term = null;
+      const { n } = msg;
+      const { machine, paneId } = this.fleet.locate(msg.session);
+      if (!machine || !paneId) return client.send({ type: 'term.closed', n, reason: tr('Machine is not connected') });
+      const term = new LiveTerminal({
+        machine,
+        paneId,
+        size: msg,
+        takeover: msg.takeover === true,
+        onData: (data) => client.send({ type: 'term.data', n, data }),
+        onClosed: ({ reason, busy }) => {
+          if (client.term === term) client.term = null;
+          client.send({ type: 'term.closed', n, reason, busy });
+        },
+      });
+      term.n = n;
+      client.term = term;
+      term.start();
+      return;
+    }
+    const { term } = client;
+    if (!term || term.n !== msg.n) return;
+    if (msg.type === 'term.input') term.input(msg.data);
+    else if (msg.type === 'term.resize') term.resize(msg);
+    else if (msg.type === 'term.scroll') term.scroll(msg);
+    else if (msg.type === 'term.close') {
+      term.close();
+      client.term = null;
+    }
+  }
+
   // --- live session screens -------------------------------------------------
 
-  watch(client, sessionId, mode = 'screen') {
+  watch(client, sessionId) {
     this.unwatch(client);
     if (!sessionId) return;
-    const key = `${sessionId}|${mode}`;
+    const key = sessionId;
     client.watch = key;
     let w = this.watchers.get(key);
     if (!w) {
-      w = { key, clients: new Set(), timer: null, running: false, last: null, sessionId, mode, depth: baseDepth(mode), force: false };
+      w = { key, clients: new Set(), timer: null, running: false, last: null, sessionId, depth: BASE_DEPTH, force: false };
       this.watchers.set(key, w);
       w.tick = async () => {
         w.running = true;
         let next;
         try {
-          next = await this.readScreen(sessionId, mode, w.force ? null : w.last, w.depth);
+          next = await this.readScreen(sessionId, w.force ? null : w.last, w.depth);
         } catch (err) {
           next = { error: err.message };
         }
@@ -121,7 +161,7 @@ export class Hub {
         const last = w.last;
         if (!last || next.text !== last.text || next.error !== last.error || next.history !== last.history || next.more !== last.more || next.below !== last.below || next.prompts?.length !== last.prompts?.length || next.prompts?.at(-1) !== last.prompts?.at(-1)) {
           // What the screen tells about usage (context, limit warnings).
-          if (mode === 'screen' && !next.error && next.text !== last?.text) this.onScreen?.(sessionId, next.text);
+          if (!next.error && next.text !== last?.text) this.onScreen?.(sessionId, next.text);
           w.last = next;
           const msg = screenMessage(w, !last || next.history !== last.history);
           for (const c of w.clients) c.send(msg);
@@ -142,7 +182,7 @@ export class Hub {
   setDepth(client, more) {
     const w = this.watchers.get(client.watch);
     if (!w) return;
-    const depth = more ? Math.min(w.depth * 4, MAX_DEPTH) : baseDepth(w.mode);
+    const depth = more ? Math.min(w.depth * 4, MAX_DEPTH) : BASE_DEPTH;
     // A transcript holds a window of the file: past it, read further back.
     const tx = this.transcripts.get(w.sessionId);
     const grew = more && tx?.loaded && tx.lineCount() <= depth && tx.grow();
@@ -170,25 +210,19 @@ export class Hub {
 
   /**
    * What a session shows. herdr gives colors only for the visible screen;
-   * scrollback comes as plain text. So 'screen' is the colored screen plus the
-   * plain lines that scrolled off above it (read again only when the screen
-   * changed), and 'history' the whole scrollback, unwrapped.
+   * scrollback comes as plain text. So it is the colored screen plus the plain
+   * lines that scrolled off above it (read again only when the screen changed).
    */
-  async readScreen(sessionId, mode, last = null, depth = baseDepth(mode)) {
+  async readScreen(sessionId, last = null, depth = BASE_DEPTH) {
     const { machine, paneId } = this.fleet.locate(sessionId);
     if (!machine) throw new Error(tr('Machine is not connected'));
     const read = (params) => machine.call('pane.read', { pane_id: paneId, ...params }, { timeoutMs: 8000 }).then((r) => r.read?.text ?? '');
     const tx = this.transcriptFor(sessionId, machine, paneId);
     const prompts = machine.promptsFor?.(paneId) ?? [];
-    return { ...(await this.readText(read, tx, mode, last, depth)), prompts };
+    return { ...(await this.readText(read, tx, last, depth)), prompts };
   }
 
-  async readText(read, tx, mode, last, depth) {
-    if (mode === 'history') {
-      if (tx && (await tx.refresh())) return { ...tx.render(tx.blocks.length, depth), source: 'transcript' };
-      const text = await read({ source: 'recent_unwrapped', lines: depth, format: 'text' });
-      return { text, more: lineCount(text) >= depth };
-    }
+  async readText(read, tx, last, depth) {
     const text = await read({ source: 'visible', format: 'ansi', strip_ansi: false });
     // Under a speech bubble the transcript may still get the rest of a message.
     if (last && !last.error && last.text === text && last.below === undefined) return last;
@@ -202,7 +236,7 @@ export class Hub {
       return { text, history: history && history + '\n', more, source: 'transcript', ...(bubble ? { below: tx.renderFrom(from) } : {}) };
     }
     // Lots of scrollback is read only when asked for, and then not on every change.
-    if (last?.history !== undefined && depth > BASE_DEPTH.screen && Date.now() - (last.readAt ?? 0) < 3000) return { ...last, text };
+    if (last?.history !== undefined && depth > BASE_DEPTH && Date.now() - (last.readAt ?? 0) < 3000) return { ...last, text };
     const recent = await read({ source: 'recent', lines: depth + lineCount(plain), format: 'text' }).catch(() => '');
     const history = scrollbackAbove(recent, plain);
     const more = lineCount(recent) >= depth + lineCount(plain);
@@ -231,18 +265,17 @@ export class Hub {
   closeAll() {
     for (const w of this.watchers.values()) clearTimeout(w.timer);
     this.watchers.clear();
-    for (const c of this.clients) c.ws.close();
+    for (const c of this.clients) {
+      c.term?.close();
+      c.ws.close();
+    }
     log.info('closed');
   }
 }
 
 // Lines of scrollback shown at first, and at most after asking for more.
-const BASE_DEPTH = { screen: 500, history: 2000 };
+const BASE_DEPTH = 500;
 const MAX_DEPTH = 32000;
-
-function baseDepth(mode) {
-  return BASE_DEPTH[mode] ?? BASE_DEPTH.screen;
-}
 
 function lineCount(text) {
   return text ? String(text).replace(/\n+$/, '').split('\n').length : 0;
@@ -251,7 +284,7 @@ function lineCount(text) {
 /** What a browser gets: the scrollback only when it changed (or it is new). */
 function screenMessage(w, withHistory) {
   const { text, error, history, more, source, prompts, below } = w.last;
-  const msg = { type: 'screen', session: w.sessionId, mode: w.mode, text, error, more: Boolean(more), source: source ?? 'terminal', prompts: prompts ?? [] };
+  const msg = { type: 'screen', session: w.sessionId, text, error, more: Boolean(more), source: source ?? 'terminal', prompts: prompts ?? [] };
   if (below !== undefined) msg.below = below;
   if (withHistory && history !== undefined) msg.history = history;
   return msg;

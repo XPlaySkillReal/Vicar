@@ -163,16 +163,16 @@ test('screens of Claude Code take the conversation from the transcript, others m
   };
   const hub = new Hub({ fleet: { locate: (id) => ({ machine, paneId: id.split('/')[1] }) } });
 
-  const claude = await hub.readScreen('m/p1', 'screen');
+  const claude = await hub.readScreen('m/p1');
   assert.equal(claude.source, 'transcript');
   assert.equal(claude.history, '❯ Old question\n\n● Old answer\n');
   assert.equal(claude.more, false);
   assert.ok(!reads.some((r) => r.pane_id === 'p1' && r.source === 'recent'), 'no terminal scrollback read for Claude');
 
-  const codex = await hub.readScreen('m/p2', 'screen');
+  const codex = await hub.readScreen('m/p2');
   assert.equal(codex.history.split('\n').length, 500);
   assert.equal(codex.more, true);
-  const deeper = await hub.readScreen('m/p2', 'screen', null, 2000);
+  const deeper = await hub.readScreen('m/p2', null, 2000);
   assert.equal(deeper.history.split('\n').length, 2000);
   assert.equal(deeper.history.split('\n').at(-1), 'line 2999');
 });
@@ -197,11 +197,11 @@ test("under the companion's speech bubble the transcript has the words", async (
     call: async () => ({ read: { text: screen.join('\n') } }),
   };
   const hub = new Hub({ fleet: { locate: () => ({ machine, paneId: 'p1' }) } });
-  const over = await hub.readScreen('m/p1', 'screen');
+  const over = await hub.readScreen('m/p1');
   assert.equal(over.history, '');
   assert.equal(over.below, `❯ How is the disk?\n\n● ${answer}`);
   screen = plain;
-  assert.equal((await hub.readScreen('m/p1', 'screen', over)).below, undefined);
+  assert.equal((await hub.readScreen('m/p1', over)).below, undefined);
 });
 
 test('over SSH the transcript is found and read with one sh command', async (t) => {
