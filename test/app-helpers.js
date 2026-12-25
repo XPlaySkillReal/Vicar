@@ -1,7 +1,6 @@
 // The whole server against a fake herdr, over real HTTP. Sets VICAR_* itself,
 // so import it before any Vicar module (every test file is its own process).
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fakeHerdr, tempDir } from './helpers.js';
 
@@ -15,6 +14,8 @@ Object.assign(process.env, {
   VICAR_TLS: 'off',
   VICAR_HOST: '127.0.0.1',
   VICAR_PORT: '0',
+  // A page that connects would download and load the voice, about 1 GB of RAM.
+  VICAR_SPEECH_MODELS: 'off',
 });
 export const PASSWORD = 'a password for tests';
 
@@ -120,5 +121,3 @@ export async function startVicar(world = herdrWorld(), { brain = false } = {}) {
 export async function cleanUp(world) {
   await world.herdr?.close();
 }
-// Only at the end: something may still be writing its last line.
-process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));

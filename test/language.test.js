@@ -99,6 +99,25 @@ test('words dictated for an agent never answer or reach the orchestrator, hands-
   assert.equal(approved, true, 'spoken to Vicar it still counts');
 });
 
+test('a test instance (VICAR_SPEECH_MODELS=off) loads no voice; the browser speaks', () => {
+  const settings = { get: () => ({ voice: { tts: { engine: 'server' } } }) };
+  let loads = 0;
+  const tts = { canSpeak: () => true, load: async () => void loads++ };
+  const pipeline = new VoicePipeline({ settings, orchestrator: new EventEmitter(), tts });
+  const before = process.env.VICAR_SPEECH_MODELS;
+  try {
+    process.env.VICAR_SPEECH_MODELS = 'off';
+    assert.equal(pipeline.engine, 'browser');
+    pipeline.preload();
+    assert.equal(loads, 0);
+    delete process.env.VICAR_SPEECH_MODELS;
+    pipeline.preload();
+    assert.equal(loads, 1);
+  } finally {
+    if (before !== undefined) process.env.VICAR_SPEECH_MODELS = before;
+  }
+});
+
 test('app in English, voice in German: shown in English, said in German, and "ja" answers', async () => {
   const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { stt: { language: 'en' }, tts: { engine: 'browser', language: 'de' } } }) };
   const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });

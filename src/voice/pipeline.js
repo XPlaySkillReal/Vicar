@@ -48,6 +48,7 @@ export class VoicePipeline {
 
   get engine() {
     const engine = this.settings.get().voice.tts.engine;
+    if (engine === 'server' && process.env.VICAR_SPEECH_MODELS === 'off') return 'browser';
     // Vicar's own voice does not speak this language (yet: the German voice
     // is downloaded on request): the browser's voice steps in.
     return engine === 'server' && !this.tts?.canSpeak() ? 'browser' : engine;

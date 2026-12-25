@@ -236,6 +236,7 @@ Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind
 | `VICAR_TLS` | on | `off` for plain HTTP behind a TLS reverse proxy |
 | `VICAR_TLS_CERT` / `VICAR_TLS_KEY` | self-signed | Your own certificate files |
 | `VICAR_DATA_DIR` | `./data` | Vault, settings, memory, models |
+| `VICAR_SPEECH_MODELS` | on | `off` for test instances: no model is downloaded or loaded in advance, the browser speaks |
 | `VICAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `VICAR_HERDR_SESSION` | default session | Named herdr session on this machine |
 | `VICAR_BRAIN_DIR` | `~/.cache/vicar/brain` | The orchestrator agent's folder on this machine |

@@ -6,9 +6,24 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+const made = [];
+
+/** A temporary folder, removed when the test file ends: /tmp is often kept in RAM. */
 export function tempDir(prefix = 'vicar-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
 }
+// Only at the end: something may still be writing its last line.
+process.on('exit', () => {
+  for (const dir of made) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      /* a leftover folder must not fail the test */
+    }
+  }
+});
 
 /**
  * A fake herdr: newline-delimited JSON over a unix socket, one request per

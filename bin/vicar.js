@@ -25,6 +25,7 @@ Environment:
   VICAR_DATA_DIR               Where settings, vault and models live (default ./data)
   VICAR_HERDR_SESSION          Named herdr session on this computer (default: the default session)
   VICAR_BRAIN_DIR              Working folder of the orchestrator agent here (default ~/.cache/vicar/brain)
+  VICAR_SPEECH_MODELS=off      Do not download or preload speech models; the browser speaks (test instances)
   VICAR_LOG_LEVEL              debug | info | warn | error
 
 Data directory: ${DATA_DIR}`);

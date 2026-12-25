@@ -14,11 +14,15 @@ A plain start connects to the herdr on this machine and uses `./data`. For a
 test instance, keep it away from both:
 
 ```sh
-T=$(mktemp -d)
-VICAR_PORT=3177 VICAR_HOST=127.0.0.1 VICAR_DATA_DIR=$T/data \
+T=$(mktemp -d -p /var/tmp)   # /tmp is often kept in RAM
+VICAR_PORT=3177 VICAR_HOST=127.0.0.1 VICAR_DATA_DIR=$T/data VICAR_SPEECH_MODELS=off \
 VICAR_BRAIN_DIR=$T/brain VICAR_HERDR_SOCKET=$T/none.sock npm start
 curl -sk https://127.0.0.1:3177/api/status   # in a second shell: JSON with "setup":false
 ```
+
+Delete `$T` when you are done. `VICAR_SPEECH_MODELS=off` keeps a connecting page
+from downloading and loading the voice (330 MB of files, 900 MB of RAM); leave it
+out only to test speech.
 
 It then logs "herdr socket not found", which is expected. To see real sessions,
 leave out `VICAR_HERDR_SOCKET`; that instance can then type into those agents.

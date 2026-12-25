@@ -432,7 +432,7 @@ export async function createApp() {
     // Someone is here who may talk or listen: get the speech models ready.
     // Without a browser they are never loaded (they need several hundred MB).
     voice.preload();
-    kroko.warm();
+    if (process.env.VICAR_SPEECH_MODELS !== 'off') kroko.warm();
   });
   hub.on('close', (client) => voice.dropClient(client));
   hub.on('audio', (client, data) => voice.feed(client, data));
