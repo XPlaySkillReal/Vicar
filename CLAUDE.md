@@ -40,6 +40,12 @@ The tests use temporary folders and a fake herdr. `test/browser.test.js` needs
 Chrome or Chromium (on the `PATH`, or `CHROME=<program>`) and is skipped without. A new test that imports Vicar
 modules sets `VICAR_DATA_DIR` to a temp dir before the import (`test/helpers.js`).
 
+Every temporary folder comes from `tempDir()` in `test/helpers.js`, also in a
+one-off script that drives the UI: it is removed at the end, on errors and on
+Ctrl+C, and a later run removes what a killed one left. A child process that
+writes there goes through `endWithTest()`. A script that starts the server
+imports `test/app-helpers.js`, which also keeps the voice from being downloaded.
+
 Phone app, needs Flutter (`app/README.md`): `flutter test` and `flutter analyze`
 in `app/`; `scripts/build-android.sh` builds the APK into `dist/`.
 

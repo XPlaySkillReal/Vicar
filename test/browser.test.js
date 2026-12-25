@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import WebSocket from 'ws';
+import { endWithTest } from './helpers.js';
 import { cleanUp, dir, herdrWorld, startVicar, until, PASSWORD } from './app-helpers.js';
 
 const names = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'headless_shell'];
@@ -18,7 +19,7 @@ let v;
 let b;
 
 async function browser() {
-  const proc = spawn(bin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${path.join(dir, 'chrome')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = endWithTest(spawn(bin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${path.join(dir, 'chrome')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] }));
   const url = await new Promise((resolve, reject) => {
     let out = '';
     proc.stderr.on('data', (d) => {
