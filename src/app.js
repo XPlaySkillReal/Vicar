@@ -351,6 +351,7 @@ export async function createApp() {
       if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
       else lines.push(tr('Vicar could not read its reply; read the session if you need it.'));
       lines.push(tr('Report to the user and think along.'));
+      if (task) lines.push(`(say --card: ${task.id})`);
       return lines.join('\n');
     });
     // Already seen by the orchestrator in its own turn (it waited for this agent,

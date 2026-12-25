@@ -267,7 +267,8 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
     assert.equal(world.started.length, 1);
     assert.equal(world.started[0].name, 'vicar');
     assert.equal(world.started[0].kind, 'claude');
-    assert.deepEqual(world.started[0].args, ['--allowedTools', `Bash(${path.join(process.env.VICAR_BRAIN_DIR, 'vicar')}:*)`, '--model', 'haiku']);
+    assert.deepEqual(world.started[0].args.slice(0, 2), ['--allowedTools', `Bash(${path.join(process.env.VICAR_BRAIN_DIR, 'vicar')}:*)`]);
+    assert.deepEqual(world.started[0].args.slice(-2), ['--model', 'haiku']);
     assert.ok(world.workspaces.some((w) => w.label === 'Vicar'));
     assert.deepEqual(world.keys[0], ['down', 'enter']);
     const first = world.prompts.at(-1).text;

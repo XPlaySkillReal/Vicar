@@ -78,6 +78,15 @@ export class Tasks {
     this.save();
   }
 
+  /** The orchestrator's short version of the result, for the overview: points separated by "|". */
+  setBrief(id, text) {
+    const task = this.items.find((t) => t.id === id);
+    const points = String(text ?? '').split(/\s*[|\n]\s*/).map((p) => p.replace(/^[-*•]\s+/, '').trim()).filter(Boolean);
+    if (!task || !points.length) return;
+    task.brief = points.slice(0, 4).map((p) => `- ${p.slice(0, 200)}`).join('\n');
+    this.save();
+  }
+
   /** You closed the session: its open task will not finish any more. */
   closed(sessionId) {
     const open = this.items.filter((t) => t.sessionId === sessionId && OPEN.includes(t.state));

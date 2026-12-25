@@ -7,7 +7,13 @@
 export const PLANNABLE = ['start', 'send', 'later', 'say', 'run', 'close', 'interrupt'];
 
 const COMMANDS = {
-  say: { special: 'say', rest: 'text', usage: 'say "<what to tell the user>"', help: 'Speak to the user. The only thing they hear.' },
+  say: {
+    special: 'say',
+    rest: 'text',
+    flags: { card: 'cards:many' },
+    usage: `say "<what to tell the user>" [--card '<task id> <point> | <point>']`,
+    help: 'Speak to the user. The only thing they hear. --card (once per finished task) puts a short written version on the overview.',
+  },
   sessions: {
     tool: 'list_sessions',
     flags: { machine: 'machine', all: 'include_shells:bool' },
@@ -15,7 +21,7 @@ const COMMANDS = {
     help: 'Agent sessions on all machines: id, agent, status, machine, folder. --all adds plain shells.',
   },
   machines: { tool: 'list_machines', usage: 'machines', help: 'Connected machines.' },
-  read: { tool: 'read_session', pos: ['session'], flags: { lines: 'lines:int' }, usage: 'read <session> [--lines N]', help: 'Recent output of a session (default 80 lines).' },
+  read: { tool: 'read_session', pos: ['session'], flags: { lines: 'lines:int' }, usage: 'read <session> [--lines N]', help: 'Recent output of a session (default 30 lines).' },
   send: {
     tool: 'send_prompt',
     pos: ['session'],
@@ -151,7 +157,8 @@ export function parseCli(argv, stdin) {
       let value = eq > 0 ? a.slice(eq + 1) : rest[++i];
       if (value === undefined) throw new Error(`--${key} needs a value. Usage: vicar ${spec.usage}`);
       if (value === '-') value = stdin ?? '';
-      args[param] = convert(value, type, key);
+      if (type === 'many') (args[param] ??= []).push(value);
+      else args[param] = convert(value, type, key);
       continue;
     }
     positional.push(a);
@@ -226,7 +233,7 @@ export async function runCli(argv, stdin, ctx) {
   if (parsed.special === 'say') {
     const text = String(parsed.args.text ?? '').trim();
     if (!text) return { ok: false, text: 'Nothing to say. Usage: vicar say "<text>"' };
-    return { ok: true, text: ctx.say(text) };
+    return { ok: true, text: ctx.say(text, parsed.args.cards ?? []) };
   }
   if (parsed.special === 'submit') {
     const text = String(parsed.args.text ?? '').trim();

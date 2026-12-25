@@ -137,6 +137,9 @@ test('a new answer on the overview is laid out, from its start', opts, async () 
   world.status(pane, 'done');
   await until(() => b.ev(`document.querySelectorAll('.ov-text li').length === 2`));
   assert.match(await b.ev(`document.querySelector('.ov-text').innerText`), /^Two routes/);
+  // The orchestrator's short version takes its place.
+  await b.ev(`import('/js/store.js').then(({ state, set }) => set('tasks', state.tasks.map((t) => (t.text === 'list the routes' ? { ...t, brief: '- **Two routes** are live\\n- Open: **POST /b** has no test' } : t))))`);
+  await until(() => b.ev(`document.querySelectorAll('.ov-text strong').length === 2`));
   if (process.env.SHOT) await b.shot(process.env.SHOT);
 });
 

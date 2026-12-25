@@ -182,6 +182,10 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
 - **Memory:** neither model loads at startup. They load when a browser connects (the WebSocket `open`), and each frees itself after `voice.unloadAfterMinutes` (default 15) without use: Kokoro disposes its ONNX sessions, the Kroko and Supertonic child processes exit.
 
+## Overview
+
+A finished task's card shows a short version of the answer: one to three points with the important words in bold. The orchestrator hands it over with the report it speaks anyway (`vicar say "…" --card '<task id> <point> | <point>'`), so it costs no model call of its own. Without one, `web/js/brief.js` takes the answer's start and up to three of its points.
+
 ## Plans
 
 `vicar plan <conditions> -- <command>` runs one of the orchestrator's commands later (`orchestrator/plans.js`). Every 15 seconds Vicar looks whether all conditions of a plan hold: `--at`, `--in` and `--every` (in the time zone of the browser you last used), `--online` and `--offline` for a machine (offline = gone for a minute), `--reach` for any other address (a TCP connection or a web request from the Vicar server), and `--done` for an agent. Waiting makes no model calls.
@@ -190,6 +194,8 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents
 - `start`, `send`, `later` and `say` run without the orchestrator; only `wake`, the output of `run` and whatever went wrong give it a turn.
 - A plan leaves `data/plans.json` before it runs, so a restart never repeats it. One with only a time that is over an hour late does not run. Conditions are waited for 14 days unless `--until` says otherwise.
 - Repeating plans run at most every 15 minutes, not while their last run still works and not close to the usage limit. Three failures in a row end them.
+
+Claude Code as the orchestrator starts with its shell and `Read` only, without MCP servers or its own memory, and a hook ends the turn after `vicar say`, which saves a model call per turn (`leanClaude` in `harnesses.js`). It compacts its conversation at 100,000 tokens.
 
 The snapshot of machines and sessions is sent whole at first and every 30 turns; in between only its changed lines (`contextChanges` in `tools.js`).
 

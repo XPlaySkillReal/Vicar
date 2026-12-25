@@ -288,7 +288,7 @@ const IMPL = {
       .join('\n');
   },
 
-  async read_session({ session, lines = 80 }, { fleet, questions }) {
+  async read_session({ session, lines = 30 }, { fleet, questions }) {
     const { machine, session: s } = fleet.resolve(session);
     const text = cleanTerminalText(await readRecent(machine, s.paneId, { lines: Math.min(Math.max(lines, 10), 400) }));
     const q = questions?.get(s.id);

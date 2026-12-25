@@ -47,12 +47,31 @@ const dashed = (out) =>
 const inlineConfig = (variable, mode) => ({ model, effort }) =>
   model ? { env: { [variable]: JSON.stringify({ model, agent: { [mode]: { model, ...(effort ? { variant: effort } : {}) } } }) } } : {};
 
+/**
+ * Claude Code as the orchestrator needs only its shell (and Read, for attached
+ * files). Every other tool, skill and MCP server is text it would read again
+ * with each model call. `say` and `submit` end a turn: without the hook the
+ * model is called once more, with the whole conversation, to add nothing.
+ */
+const leanClaude = (cli) => ({
+  autoMemoryEnabled: false, // Vicar keeps the memory
+  autoCompactWindow: 100000, // the smallest it takes
+  hooks: {
+    PostToolUse: [
+      {
+        matcher: 'Bash',
+        hooks: ['say', 'submit'].map((c) => ({ type: 'command', if: `Bash(${cli} ${c}:*)`, command: `echo '{"continue":false,"stopReason":"Done."}'` })),
+      },
+    ],
+  },
+});
+
 export const HARNESSES = {
   claude: {
     glyph: 'Cl',
     label: 'Claude Code',
     bin: 'claude',
-    args: (cli) => ['--allowedTools', `Bash(${cli}:*)`],
+    args: (cli) => ['--allowedTools', `Bash(${cli}:*)`, '--tools=Bash,Read', '--strict-mcp-config', '--settings', JSON.stringify(leanClaude(cli))],
     login: 'claude auth login',
     model: { flag: '--model', suggest: ['fable', 'opus', 'sonnet', 'haiku'] },
     effort: { levels: L, flag: '--effort' },

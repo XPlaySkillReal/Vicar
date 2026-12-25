@@ -30,6 +30,12 @@ const MAX_ALOUD = 160; // characters of what a confirmation is about
 const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
+/** "t_ab12 **Done** | tests pass" -> the task's id and its points. */
+const splitCard = (card) => {
+  const [, id, text] = /^\s*(\S+)\s*([\s\S]*)$/.exec(card) ?? [];
+  return [id, text];
+};
+
 const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
 export class Orchestrator extends EventEmitter {
@@ -542,7 +548,10 @@ export class Orchestrator extends EventEmitter {
   runCliCommand(argv, stdin) {
     return runCli(argv, stdin, {
       runTool: (name, args) => this.runToolForCurrentTurn(name, args),
-      say: (text) => this.onSay(text),
+      say: (text, cards) => {
+        for (const c of cards) this.tasks.setBrief(...splitCard(c));
+        return this.onSay(text);
+      },
       submit: (text) => this.onSubmit(text),
     });
   }

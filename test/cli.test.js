@@ -16,6 +16,8 @@ const { parseCli, runCli } = await import('../src/orchestrator/cli.js');
 const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { LocalHost } = await import('../src/orchestrator/hosts.js');
 const { instructions } = await import('../src/orchestrator/prompt.js');
+const { Tasks } = await import('../src/orchestrator/tasks.js');
+const { brief, clip } = await import('../web/js/brief.js');
 const { harnessArgs, harnessFiles, splitArgs, AGENT_KINDS } = await import('../src/orchestrator/harnesses.js');
 
 test('parsing: positionals, flags, free text and stdin', () => {
@@ -72,9 +74,33 @@ test('running: say, submit, tools and errors', async () => {
   assert.match((await runCli(['help'], undefined, ctx)).text, /vicar say/);
 });
 
+test('say takes a short version for the overview', async () => {
+  const { args } = parseCli(['say', 'All done.', '--card', 't_a **Done** | 2 tests red', '--card=t_b ok']);
+  assert.deepEqual(args, { text: 'All done.', cards: ['t_a **Done** | 2 tests red', 't_b ok'] });
+  const tasks = new Tasks(path.join(process.env.VICAR_DATA_DIR, 'brief.json'));
+  const t = tasks.create({ sessionId: 's', sessionLabel: 's', text: 'x' });
+  tasks.setBrief(t.id, '**Done** | - 2 tests red |');
+  tasks.setBrief('t_none', 'x');
+  assert.equal(t.brief, '- **Done**\n- 2 tests red');
+});
+
+test('an answer in short: its start and three points, bold ones first', () => {
+  const long = brief(`# Report\n\nThe shop is fixed. ${'More words here. '.repeat(20)}\n\n- one\n- two\n- **three**\n- four\n\n\`\`\`\n- code\n\`\`\`\n\nEnd.`);
+  assert.match(long, /^The shop is fixed\./);
+  assert.ok(long.length < 260);
+  assert.match(long, /\n\n- one\n- two\n- \*\*three\*\*$/);
+  assert.equal(clip(`a **${'word '.repeat(30)}** b`, 40).split('**').length, 3);
+  assert.equal(brief(undefined), '');
+});
+
 test('harness start options', () => {
   assert.deepEqual(splitArgs(`--model haiku --name "two words" 'x y'`), ['--model', 'haiku', '--name', 'two words', 'x y']);
-  assert.deepEqual(harnessArgs('claude', '/b/vicar', '--model haiku'), ['--allowedTools', 'Bash(/b/vicar:*)', '--model', 'haiku']);
+  const claude = harnessArgs('claude', '/b/vicar', '--model haiku');
+  assert.deepEqual(claude.slice(0, 5), ['--allowedTools', 'Bash(/b/vicar:*)', '--tools=Bash,Read', '--strict-mcp-config', '--settings']);
+  assert.deepEqual(claude.slice(6), ['--model', 'haiku']);
+  // Saying something ends the turn, without another model call.
+  const [{ hooks }] = JSON.parse(claude[5]).hooks.PostToolUse;
+  assert.deepEqual(hooks.map((h) => h.if), ['Bash(/b/vicar say:*)', 'Bash(/b/vicar submit:*)']);
   assert.ok(harnessArgs('codex', '/b/vicar').includes('workspace-write'));
   assert.deepEqual(harnessArgs('opencode', '/b/vicar'), []);
   assert.deepEqual(harnessArgs('copilot', '/b/vicar'), ['--allow-tool', 'shell(/b/vicar:*)']);
