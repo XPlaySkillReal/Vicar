@@ -7,10 +7,18 @@ const SECRET_PATTERNS = [
   /sk-[a-z0-9_-]{16,}/i, // OpenAI / Anthropic style keys
   /sk-ant-[a-z0-9_-]{10,}/i,
   /gh[pousr]_[a-z0-9]{20,}/i, // GitHub tokens
+  /github_pat_[a-z0-9_]{20,}/i,
+  /glpat-[a-z0-9_-]{16,}/i, // GitLab
+  /\bnpm_[a-z0-9]{30,}/i,
+  /AIza[0-9A-Za-z_-]{30,}/, // Google
+  /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/, // JSON web tokens
+  /\bbearer\s+(?=\S*\d)[\w.~+/=-]{16,}/i,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:[^\s/@]{3,}@/i, // a password in an address
   /AKIA[0-9A-Z]{16}/, // AWS access key id
   /xox[baprs]-[a-z0-9-]{10,}/i, // Slack
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(pass(word)?|passwort|secret|token|api[_ -]?key)\s*[:=]\s*\S{6,}/i,
+  // "password: …", DB_PASSWORD=…, "apiKey": "…"
+  /(?:\bpass|\bpwd|password|passwd|passwort|passphrase|secret|token|credentials?|(?:api|access|private|secret)[_ -]?key)["']?\s*[:=]\s*["']?[^\s"']{6,}/i,
   /\b[a-f0-9]{40,}\b/i, // long hex blobs
 ];
 
@@ -68,9 +76,25 @@ const STOP = new Set(
 export function tokens(text) {
   return String(text ?? '')
     .toLowerCase()
-    .replace(/[^a-z0-9äöüß_./-]+/g, ' ')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}_./-]+/gu, ' ')
     .split(/\s+/)
+    .flatMap((w) => (NO_SPACES.test(w) ? pairs(w) : w))
     .filter((w) => w.length > 1 && !STOP.has(w));
+}
+
+// Written without spaces between words: every two characters stand in for one.
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+const pairs = (w) => {
+  const c = [...w];
+  return c.length < 3 ? [w] : c.slice(1).map((x, i) => c[i] + x);
+};
+
+const NEGATION = /(?<![\p{L}])(?:never|not?|don['’]?t|doesn['’]?t|cannot|can['’]?t|without|avoid|nie|niemals|nicht|kein\p{L}*|ohne)(?![\p{L}])/iu;
+
+/** Two sayings that share their words but not their meaning: "push to main", "never push to main". */
+export function opposed(a, b) {
+  return NEGATION.test(String(a ?? '')) !== NEGATION.test(String(b ?? ''));
 }
 
 export function similarity(a, b) {

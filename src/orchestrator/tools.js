@@ -11,33 +11,28 @@ import { AGENT_KINDS, HARNESSES, checkChoice, detectHarnesses, harnessLabel, sta
 import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
 import { attachmentIds, withAttachments } from '../attachments.js';
+import { decide } from './policy.js';
 
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
 
-// What a tool needs before it runs: `required` arguments, and `risk: 'confirm'`
-// for those that ask the user first. Tools without an entry need neither.
+// What a tool needs before it runs. Whether it asks the user first is in policy.js.
 const RULES = {
   read_session: { required: ['session'] },
   send_prompt: { required: ['session', 'text'] },
   send_later: { required: ['session', 'text'] },
   start_agent: { required: ['kind', 'cwd'] },
   wait_for_session: { required: ['session'] },
-  answer_session: {
-    required: ['session'],
-    risk: 'confirm',
-    // Picking an option the user just named needs no second confirmation;
-    // raw keys, and answers in turns the user did not start, still do.
-    userTurnOk: (input) => input.option !== undefined || input.pick !== undefined,
-  },
-  interrupt_session: { required: ['session'], risk: 'confirm' },
-  close_session: { required: ['session'], risk: 'confirm' },
+  answer_session: { required: ['session'] },
+  interrupt_session: { required: ['session'] },
+  close_session: { required: ['session'] },
   focus_session: { required: ['session'] },
   rename_session: { required: ['session', 'name'] },
-  run_command: { required: ['cwd', 'command'], risk: 'confirm' },
+  run_command: { required: ['cwd', 'command'] },
   remember: { required: ['kind'] },
   recall: { required: ['query'] },
   forget: { required: ['query'] },
-  usage_limits: { required: [] },
+  write_note: { required: ['title', 'text'] },
+  plan: { check: (input, ctx) => input.command && checkPlan(input, ctx) },
 };
 
 // --- helpers ----------------------------------------------------------------
@@ -64,11 +59,39 @@ export function fleetContext(fleet, questions, usage = null) {
   const open = (questions?.list() ?? []).filter((q) => !q.orchestrator);
   if (open.length) {
     lines.push('Waiting for an answer:');
+    for (const q of open.slice(0, 8)) questions.shown?.set(q.sessionId, q.id);
     for (const q of open.slice(0, 8)) lines.push(`- ${q.sessionId} (${q.label}): ${describeQuestion(q).replace(/\n/g, ' | ')}`);
   }
   const limits = usage?.summary();
   if (limits) lines.push(limits);
   return lines.join('\n');
+}
+
+/**
+ * What is new in the fleet context since `before`, or all of it when that is
+ * hardly longer. Every line stands for itself, so changed ones are repeated.
+ */
+export function contextChanges(before, now) {
+  const [old, lines] = [before, now].map((t) => t.split('\n'));
+  const known = new Set(old);
+  const out = [];
+  let head = null;
+  for (const l of lines) {
+    if (/:$/.test(l) && !l.startsWith('- ')) head = l;
+    else if (!known.has(l)) {
+      if (head && l.startsWith('- ')) out.push(head);
+      if (l.startsWith('- ')) head = null;
+      out.push(l);
+    }
+  }
+  // "- <id> | …" is a session, "- <id> (…" an open question.
+  const ids = (list, mark) => list.map((l) => new RegExp(`^- (\\S+) ${mark}`).exec(l)?.[1]).filter(Boolean);
+  const gone = (mark) => ids(old, mark).filter((id) => !ids(lines, mark).includes(id));
+  const [closed, settled] = [gone('\\|'), gone('\\(')];
+  if (closed.length) out.push(`Closed: ${closed.join(', ')}`);
+  if (settled.length) out.push(`No longer waiting: ${settled.join(', ')}`);
+  const text = `Changed since the last snapshot:\n${out.join('\n')}`;
+  return text.length < now.length * 0.8 ? text : now;
 }
 
 /** The open question a session reference points to. */
@@ -135,16 +158,18 @@ async function deliverPrompt({ text, attach }, { tasks, attachments }, { machine
     prompt = withAttachments(words, placed);
     files = ` with ${placed.map((p) => p.name).join(', ')} (copied to ${placed.map((p) => p.path).join(', ')})`;
   }
+  // Before the prompt: the agent may have started, or even finished, by the time the call returns.
+  const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
   try {
     await machine.call('agent.prompt', { target: s.paneId, text: prompt });
   } catch (err) {
+    tasks.drop(task.id);
     if (err instanceof HerdrError && err.code === 'agent_blocked') {
       const tail = await readTail(machine, s.paneId, 30);
       throw new Error(`The agent is blocked on a dialog and cannot take a new prompt (answer it with "vicar answer" once the user decided). Screen:\n${tail}`);
     }
     throw err;
   }
-  const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
   return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
 }
 
@@ -193,6 +218,45 @@ function chooseModel(kind, { model, effort, args }, settings) {
   return chosen;
 }
 
+/** A plan's conditions and command, checked as far as they can be now. Throws with what is wrong. */
+function checkPlan(input, { plans, fleet, cache }) {
+  if (!plans) throw new Error('Planning is not available here.');
+  const { command, args = {}, argv, stdin } = input;
+  const required = command === 'wake' || command === 'say' ? ['text'] : (RULES[input.tool]?.required ?? []);
+  const missing = required.filter((k) => !String(args[k] ?? '').trim());
+  if (missing.length) throw new Error(`The planned ${command} lacks: ${missing.join(', ')}`);
+  const when = plans.conditions(input);
+  const words = [...argv];
+  let who = null;
+  if (command === 'start' || command === 'run') {
+    if (command === 'start' && args.kind !== 'default' && !AGENT_KINDS.includes(args.kind)) throw new Error(`Vicar does not support the agent kind "${args.kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
+    if (!/^[/~]/.test(args.cwd)) throw new Error('The folder must be an absolute path or start with ~');
+    let m = args.machine ? fleet.findMachine(args.machine) : (when.online && fleet.get(when.online.id)) || (fleet.list().length === 1 ? fleet.list()[0] : null);
+    if (!m) throw new Error(`Say on which machine it runs then, with --machine: ${fleet.list().map((x) => x.label).join(', ')}`);
+    // First, since free text comes last.
+    if (!args.machine) words.splice(1, 0, `--machine=${m.id}`);
+    who = m.label;
+  } else if (args.session) {
+    let id = args.session;
+    try {
+      const { session: s } = fleet.resolve(args.session);
+      [id, who] = [s.id, labelOf(s)];
+    } catch (err) {
+      // On a machine that is away right now: what the plan may be waiting for.
+      const m = fleet.findMachine(String(args.session).split('/')[0]);
+      if (!String(args.session).includes('/') || !m || m.status === 'online') throw err;
+      who = args.session;
+    }
+    const c = cache?.get(id);
+    if (command === 'send' && !args.anyway && c && when.at > c.expiresAt) {
+      throw new Error(`By then the prompt cache of ${who} is cold and its agent would read its whole conversation again at full price. Plan a start in the same folder instead, with everything it needs to know in the prompt; or add --anyway if the user wants this session.`);
+    }
+    words[words.indexOf(args.session)] = id; // names can change
+  }
+  const what = args.text ?? args.prompt ?? args.command ?? args.name ?? '';
+  return { ...when, argv: words, stdin, command, what: String(what), ...(who ? { who } : {}) };
+}
+
 // --- tool implementations ---------------------------------------------------
 
 const IMPL = {
@@ -224,17 +288,18 @@ const IMPL = {
       .join('\n');
   },
 
-  async read_session({ session, lines = 80 }, { fleet }) {
+  async read_session({ session, lines = 80 }, { fleet, questions }) {
     const { machine, session: s } = fleet.resolve(session);
     const text = cleanTerminalText(await readRecent(machine, s.paneId, { lines: Math.min(Math.max(lines, 10), 400) }));
-    return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}`;
+    const q = questions?.get(s.id);
+    return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}${q ? `\n--- waiting for an answer ---\n${showQuestion(q, questions)}` : ''}`;
   },
 
   async send_prompt(args, ctx) {
     const { machine, session: s } = ctx.fleet.resolve(args.session);
     if (!args.text?.trim()) throw new Error('Prompt text is empty');
     const cold = args.anyway ? null : coldSession({ machine, s, attach: args.attach }, ctx.cache);
-    if (cold) return cold;
+    if (cold) return notSent(cold);
     if (!ctx.souffleur?.covers(s.agent)) return deliverPrompt(args, ctx, { machine, s });
     // Prompt rules are on: improve the text first, in order per session.
     return ctx.souffleur.inOrder(s.id, async () => {
@@ -243,7 +308,7 @@ const IMPL = {
       const session = { id: s.id, label: labelOf(s) };
       if (prepared.mode === 'question') {
         ctx.souffleur.finish(prepared, { session });
-        return ctx.souffleur.describe(prepared).trim();
+        return notSent(ctx.souffleur.describe(prepared).trim());
       }
       let out;
       try {
@@ -261,7 +326,7 @@ const IMPL = {
     if (!later) throw new Error('Sending later is not available here.');
     const { machine, session: s } = fleet.resolve(session);
     const cold = anyway ? null : coldSession({ machine, s }, cache);
-    if (cold) return cold;
+    if (cold) return notSent(cold);
     later.add(s.id, text, { task: true });
     return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
   },
@@ -335,19 +400,20 @@ const IMPL = {
       const session = { id: sessionId, label: `${who} on ${machine.label}` };
       if (prepared?.mode === 'question') {
         souffleur.finish(prepared, { session });
-        return `${out} It is idle, without a task.${souffleur.describe(prepared)} Use send for that, do not start another session.`;
+        return notSent(`${out} It is idle, without a task.${souffleur.describe(prepared)} Use send for that, do not start another session.`);
       }
+      const task = tasks.create({ sessionId, sessionLabel: `${kind} "${agentName}"`, text: prompt });
       try {
         // A short wait only to see the agent pick the task up.
         await promptAgent(machine, paneId, prepared?.text ?? prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });
       } catch (err) {
         if (err.code !== 'timeout') {
+          tasks.drop(task.id);
           if (prepared) souffleur.finish(prepared, { session, error: err.message.slice(0, 300) });
           throw err;
         }
       }
       if (prepared) souffleur.finish(prepared, { session });
-      const task = tasks.create({ sessionId, sessionLabel: `${kind} "${agentName}"`, text: prompt });
       out += ` Gave it the task (${task.id}); it is working in the background.`;
       if (prepared) out += souffleur.describe(prepared);
     }
@@ -375,17 +441,17 @@ const IMPL = {
       const id = questionId(session, { fleet, questions });
       const numbers = String(pick).split(/[\s,]+/).filter(Boolean).map(Number);
       if (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
-      const { answered, status } = await questions.answer(id, undefined, { pick: numbers.map((n) => n - 1), text: text ?? undefined });
+      const { answered, status } = await answerShown(questions, id, undefined, { pick: numbers.map((n) => n - 1), text: text ?? undefined });
       const next = questions.get(id);
-      if (status === 'blocked' && next) return `Ticked "${answered}" and sent it. It asks something else now:\n${describeQuestion(next)}`;
+      if (status === 'blocked' && next) return `Ticked "${answered}" and sent it. It asks something else now:\n${showQuestion(next, questions)}`;
       return `Ticked "${answered}" in ${id} and sent it. Its status is now ${status}.`;
     }
     if (option !== undefined) {
       if (!questions) throw new Error('Answering by option is not available here.');
       const id = questionId(session, { fleet, questions });
-      const { answered, status } = await questions.answer(id, Number(option) - 1, { text: text ?? undefined });
+      const { answered, status } = await answerShown(questions, id, Number(option) - 1, { text: text ?? undefined });
       const next = questions.get(id);
-      if (status === 'blocked' && next) return `Chose "${answered}". It asks something else now:\n${describeQuestion(next)}`;
+      if (status === 'blocked' && next) return `Chose "${answered}". It asks something else now:\n${showQuestion(next, questions)}`;
       return `Chose "${answered}" in ${id}. Its status is now ${status}.`;
     }
     if (!keys?.length) throw new Error('Give the option number to choose (or keys to press).');
@@ -404,9 +470,12 @@ const IMPL = {
     return `Interrupted ${labelOf(s)}.`;
   },
 
-  async close_session({ session }, { fleet }) {
+  async close_session({ session }, { fleet, later, tasks, questions }) {
     const { machine, session: s } = fleet.resolve(session);
     await machine.call('pane.close', { pane_id: s.paneId });
+    later?.drop(s.id);
+    tasks?.closed(s.id);
+    questions?.clear(s.id);
     await machine.refresh().catch(() => {});
     return `Closed ${labelOf(s)}.`;
   },
@@ -436,19 +505,48 @@ const IMPL = {
     return `Running in ${machine.id}/${paneId} (workspace vicar-commands).\n--- output so far ---\n${tail}`;
   },
 
-  async remember({ kind, text, title, when, steps }, { memory }) {
+  async remember({ kind, text, title, when, steps }, { memory, turnKind }) {
     if (!memory) throw new Error('Memory is not available');
-    const res = memory.add({ kind, text, title, when, steps, actor: 'live' });
+    const res = memory.add({ kind, text, title, when, steps, actor: 'live', ...(turnKind === 'user' ? {} : { status: 'proposed' }) });
     if (res.error) throw new Error(res.error);
+    // Learned from an agent's words, or against something pinned: the user decides.
+    if (res.item.status === 'proposed') return `Proposed (${res.item.id}): it counts once the user approves it in Vicar under Memory.`;
     return `Saved (${res.item.id}).`;
   },
 
-  async recall({ query }, { memory }) {
+  async recall({ query, from }, { memory, notes }) {
     if (!memory) throw new Error('Memory is not available');
-    return memory.recall(query);
+    const note = notes?.open(query, from);
+    if (note) return note;
+    const found = memory.recall(query);
+    const pages = notes?.search(query) ?? [];
+    return pages.length ? [...pages, ...(/^Nothing relevant/.test(found) ? [] : [found])].join('\n') : found;
   },
 
-  async forget({ query }, { memory }) {
+  async write_note({ title, text, replace }, { notes }) {
+    if (!notes) throw new Error('Notes are not available here.');
+    const n = notes.write(title, text, { replace });
+    const near = n.created ? notes.similar(n.title) : null;
+    return `${n.created ? 'New note' : 'Updated'}: "${n.title}" (${n.size} characters).${near ? ` There is also "${near}": link it, or keep one of the two.` : ''}`;
+  },
+
+  async plan(input, ctx) {
+    const { plans } = ctx;
+    if (!plans) throw new Error('Planning is not available here.');
+    if (input.cancel !== undefined) {
+      if (!plans.remove(input.cancel)) throw new Error(`No plan ${input.cancel}. Run "vicar plan" for the list.`);
+      return `Plan ${input.cancel} is off.`;
+    }
+    if (!input.command) {
+      if (['at', 'in', 'every', 'online', 'offline', 'reach', 'done', 'until'].some((k) => input[k] !== undefined)) throw new Error('Say what to run then: plan ... -- <command>, e.g. -- wake "check the backup".');
+      return plans.list().map((p) => `${p.id} | ${plans.when(p)} | ${p.command}${p.who ? ` ${p.who}` : ''}: ${p.what.slice(0, 100)}`).join('\n') || 'No plans.';
+    }
+    const p = plans.add(checkPlan(input, ctx));
+    return `Planned (${p.id}): ${plans.when(p)}.`;
+  },
+
+  async forget({ query }, { memory, notes }) {
+    if (notes?.remove(query)) return `Deleted the note "${query}" (a copy stays in the trash folder).`;
     if (!memory) throw new Error('Memory is not available');
     const res = memory.forget(query);
     if (res.error) throw new Error(res.error);
@@ -477,6 +575,29 @@ const IMPL = {
   },
 };
 
+/** A question as the orchestrator gets it to see. It can answer only one it was shown. */
+function showQuestion(q, questions) {
+  questions.shown?.set(q.sessionId, q.id);
+  return describeQuestion(q);
+}
+
+/** Answer the question the orchestrator was shown, not whatever is on the screen by now. */
+async function answerShown(questions, sessionId, index, opts) {
+  const now = questions.get(sessionId);
+  const seen = questions.shown?.get(sessionId);
+  if (now && seen !== now.id) throw new Error(`Not answered: it asks something else than you were shown. Tell the user what it asks and answer only after they decide.\n${showQuestion(now, questions)}`);
+  try {
+    return await questions.answer(sessionId, index, { ...opts, id: seen });
+  } catch (err) {
+    const next = questions.get(sessionId);
+    if (next && next.id !== seen) throw new Error(`${err.message}\n${showQuestion(next, questions)}`);
+    throw err;
+  }
+}
+
+/** What a tool says when the agent did not get its task. */
+const notSent = (text) => ({ text, sent: false });
+
 function labelOf(s) {
   return tr('{who} on {machine}', { who: `${s.agent ?? tr('session')}${s.topic ?? s.name ? ` "${s.topic ?? s.name}"` : ''}`, machine: s.machine });
 }
@@ -500,24 +621,38 @@ function describeRisk(name, input, ctx) {
           .map((n) => q?.options?.[Number(n) - 1]?.label ?? n)
           .concat(input.text ?? [])
           .join(', ');
-        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : '' };
+        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: aboutQuestion(q) };
       }
       if (input.option !== undefined) {
         const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
         const choice = input.text ?? q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });
-        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: q ? q.title : input.summary ?? '' };
+        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: aboutQuestion(q) || (input.summary ?? '') };
       }
       return { title: tr('Answer {label}', { label }), detail: `${input.summary ?? ''}\n${tr('Keys: {keys}', { keys: (input.keys ?? []).join(' ') })}`.trim() };
     }
+    case 'start_agent':
+      return {
+        title: tr('Start {agent} with extra arguments', { agent: input.kind }),
+        detail: [`${input.kind} ${(input.args ?? []).join(' ')}`, [input.cwd, input.machine].filter(Boolean).join(' · '), input.prompt].filter(Boolean).join('\n'),
+      };
     case 'interrupt_session':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
     case 'close_session':
       return { title: tr('Close {label}', { label }), detail: tr('Ends the process in that pane.') };
+    case 'plan': {
+      const p = checkPlan(input, ctx);
+      return { title: tr('Plan “{command}”, {when}', { command: p.command, when: ctx.plans.when(p) }), detail: [p.who, input.args?.args?.length ? tr('Extra arguments: {args}', { args: input.args.args.join(' ') }) : null, p.what].filter(Boolean).join('\n') };
+    }
     case 'run_command':
       return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.cwd}$ ${input.command}` };
     default:
       return { title: name, detail: JSON.stringify(input) };
   }
+}
+
+/** What a question is about, for the confirmation: with the command or text it shows. */
+function aboutQuestion(q) {
+  return q ? [q.title, q.detail].filter(Boolean).join('\n') : '';
 }
 
 export class ToolRunner {
@@ -545,19 +680,49 @@ export class ToolRunner {
     const args = input && typeof input === 'object' ? input : {};
     const missing = (def.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === '');
     if (missing.length) return { ok: false, text: `Missing required argument(s): ${missing.join(', ')}` };
-    const userTurn = hooks.turnKind === 'user' && def.userTurnOk?.(args);
-    if (def.risk === 'confirm' && !userTurn && this.ctx.settings.get().orchestrator.confirmDangerous) {
-      const ask = describeRisk(name, args, this.ctx);
-      hooks.onConfirm?.(ask);
-      const approved = await this.ctx.confirm({ ...ask, spokenTitle: () => describeRisk(name, args, this.ctx).title });
-      if (!approved) return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
-    }
     try {
-      const text = await impl(args, { ...this.ctx, signal: hooks.signal });
-      return { ok: true, text: String(text) };
+      def.check?.(args, this.ctx);
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
+    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt) };
+    const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
+    // `approved`: a plan, whose command you agreed to when it was made.
+    const verdict = hooks.approved ? null : decide(name, args, turn);
+    if (verdict?.refuse) {
+      note('refused', verdict.refuse);
+      return { ok: false, text: verdict.refuse };
+    }
+    let confirmed = hooks.approved ? 'planned' : undefined;
+    if (verdict === 'confirm' && this.ctx.settings.get().orchestrator.confirmDangerous) {
+      const ask = describeRisk(name, args, this.ctx);
+      hooks.onConfirm?.(ask);
+      const spoken = () => {
+        const { title, detail } = describeRisk(name, args, this.ctx);
+        return { title, detail };
+      };
+      const approved = await this.ctx.confirm({ ...ask, spoken });
+      if (!approved) {
+        note('declined', '');
+        return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
+      }
+      confirmed = 'yes';
+    }
+    try {
+      const out = await impl(args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted, onBlocked: hooks.onBlocked });
+      const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
+      note('ok', '', confirmed);
+      return { ok: true, text: String(text), ...(sent ? {} : { sent }) };
+    } catch (err) {
+      note('error', err.message, confirmed);
+      return { ok: false, text: `Error: ${err.message}` };
+    }
+  }
+
+  /** Whether an agent already asked this when the user spoke: only then can they have meant it. */
+  askedBefore(input, turnAt) {
+    const q = this.ctx.questions?.get(safe(() => questionId(input.session, this.ctx)));
+    return !q || !turnAt || q.asked <= turnAt;
   }
 }
 

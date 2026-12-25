@@ -77,6 +77,7 @@ export class Voice {
     this.update({ phase: 'listening', live: '' });
     if (this.useKroko) {
       this.readyForAudio = false;
+      this.endWhenReady = false;
       this.backlog = [];
       this.socket.send({ type: 'stt.start', dictate: Boolean(target) });
       try {
@@ -128,7 +129,7 @@ export class Voice {
     if (this.phase !== 'listening' || !this.useKroko) return;
     if (!this.readyForAudio) {
       this.backlog.push(samples);
-      if (this.backlog.length > 60) this.backlog.shift();
+      if (this.backlog.length > 600) this.backlog.shift();
       return;
     }
     this.socket.send(samples.buffer);
@@ -136,8 +137,12 @@ export class Voice {
 
   /** Server says Kroko is listening: send what we captured meanwhile. */
   onReady() {
+    if (this.phase === 'idle') return;
     this.readyForAudio = true;
     for (const s of this.backlog.splice(0)) this.socket.send(s.buffer);
+    if (!this.endWhenReady) return;
+    this.endWhenReady = false;
+    this.socket.send({ type: 'stt.stop' });
   }
 
   end() {
@@ -151,7 +156,9 @@ export class Voice {
       return;
     }
     this.mic.stop();
-    this.socket.send({ type: 'stt.stop' });
+    // Said while the model still loads: it goes there first, then the end.
+    if (this.readyForAudio) this.socket.send({ type: 'stt.stop' });
+    else this.endWhenReady = true;
     this.update({ phase: 'finishing', continuous: false });
   }
 
@@ -159,7 +166,8 @@ export class Voice {
     if (this.recognizer) this.recognizer.dropped = true;
     this.recognizer?.stop();
     this.recognizer = null;
-    if (this.mic.active) {
+    if (this.mic.active || this.endWhenReady) {
+      this.endWhenReady = false;
       this.mic.stop();
       this.socket.send({ type: 'stt.cancel' });
     }

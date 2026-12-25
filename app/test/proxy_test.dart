@@ -119,6 +119,24 @@ void main() {
     client.close();
   });
 
+  test('a Vicar that is away: 502, and the reason for the screen', () async {
+    final gone = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final port = gone.port;
+    await gone.close(force: true);
+    final away = VicarProxy(upstream: Uri.parse('http://127.0.0.1:$port'), token: 't');
+    await away.start();
+    addTearDown(away.stop);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final enter = await client.getUrl(away.entry());
+    enter.followRedirects = false;
+    final cookie = (await enter.close()).cookies.single;
+    final req = await client.getUrl(Uri.parse('http://127.0.0.1:${away.port}/'));
+    req.cookies.add(cookie);
+    expect((await req.close()).statusCode, 502);
+    expect(away.lastError, isNotNull);
+  });
+
   test('a running proxy needs no revival', () async {
     expect(await proxy.revive(), isFalse);
   });

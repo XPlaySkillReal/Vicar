@@ -91,6 +91,8 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Scheduled tasks** (*Settings → Scheduled tasks*) give an agent a task at a set time, such as running the tests every morning and reporting. Each runs at most once a day, and never while its last run is still busy.
 
+**Plan by talking.** Tell Vicar "run the tests tonight at ten", "when the build server is back, check the deploy" or "remind me in two hours". It plans one of its own commands for a time, again and again, when a machine or any address is reachable (or gone), or when an agent is done. Vicar waits without model calls; the plans are listed next to the conversation and in *Settings → Scheduled tasks*, where you can cancel them.
+
 **Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. A session with an answer you have not read is marked *New* until you open it, on all your devices.
 
 **Type into a session directly.** The *herdr* tab of a session is its terminal itself: every key you press goes straight into it.
@@ -194,7 +196,8 @@ Settings files are written only into the orchestrator's own folder, never into y
 
 - **Memory** holds preferences, rules, workflows and projects. After a conversation Vicar looks back at it and keeps what helps next time, such as a name it kept mishearing; every change is gated, listed and undoable, and learning can be set to *Ask first* or *Off*. See [docs/memory.md](docs/memory.md).
 - **Secrets** sit in a vault encrypted with a key derived from your password, which is never stored. No telemetry, no third-party scripts. See [docs/security.md](docs/security.md).
-- **Token use** stays low: one compact command, diffed status snapshots, memory only when relevant, no polling ([why](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+- **Second brain:** longer notes Vicar writes and links itself, in Markdown files you can also open with Obsidian (`data/notes`). Only titles that fit your words are shown to it; it opens a note, or one section, when it needs it.
+- **Token use** stays low: one compact command, diffed status snapshots, memory only when relevant, notes only on demand, no polling ([why](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
 
 <details>
 <summary>Diagrams: how Vicar learns and how secrets are protected</summary>

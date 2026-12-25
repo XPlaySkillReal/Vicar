@@ -16,6 +16,7 @@
 // there with the arrow keys and confirm with Enter. Anything else returns null
 // and the user answers in the terminal.
 
+import { createHash } from 'node:crypto';
 import { reflow } from '../../web/js/chat-parse.js';
 
 const POINTER = /^(\s*)([❯›>▶▸➤→●◉])(\s+)(\S.*)$/;
@@ -67,7 +68,7 @@ function indent(line) {
  *   heading?: string, step?: {at: number|null, of: number, tabs?: {label: string, done: boolean}[]},
  *   review?: boolean, blocks: {kind: 'text'|'code'|'diff'|'answers', text?: string, pairs?: [string, string][]}[],
  *   options: {label: string, description?: string, free?: 'type'|'enter', typed?: string, checked?: boolean, action?: boolean}[],
- *   auto?: number,
+ *   auto?: number, id: string,
  *   multi?: {toggle: string, submit: {option?: number, key?: string} | null},
  *   selected: number|null, keys: {next: string, prev: string}, hint: string,
  * }}
@@ -98,10 +99,24 @@ export function parseQuestion(text, ansi = '') {
     q.hint = q.hint.replace(AUTO_CONTINUE, '');
   }
   finishOptions(q);
-  const { ask, ...above } = aboveOptions(lines, start, ansiLines);
+  const { ask, said, ...above } = aboveOptions(lines, start, ansiLines);
   if (ask && !above.review) ownWords(q);
   Object.assign(q, above);
+  q.id = questionId(q, said);
   return q;
+}
+
+// A line of the agent's own that moves while it waits (a spinner, a clock).
+const MOVING = /^\s*[✻✽✶✢✳⠀-⣿]|\besc to interrupt\b/i;
+
+/**
+ * Names what exactly is asked: everything the dialog says and its options, but
+ * not what changes while you answer it (highlight, ticks, typed text). "Yes"
+ * to one command is never taken for another that looks like it.
+ */
+function questionId(q, said) {
+  const parts = [q.heading ?? '', q.step?.at ?? '', q.step?.of ?? '', Boolean(q.review), said.filter((l) => !MOVING.test(l)), q.options.map((o) => o.label)];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 }
 
 const AUTO_CONTINUE = /(?: · )?auto-continue in (\d+)\s*s\b(?: · any key to stay)?/i;
@@ -471,6 +486,8 @@ function aboveOptions(lines, optionsStart, ansiLines) {
     } else if (tabs.questions.length === 1) heading = tabs.questions[0].label;
   }
 
+  const said = items.filter((x) => x.text).map((x) => x.text.trim());
+
   // Which lines are code: between dashed rules, indented deeper than the rest,
   // or a shell command ("$ ls").
   const base = Math.min(...items.filter((x) => x.text).map((x) => indent(x.text)));
@@ -533,7 +550,7 @@ function aboveOptions(lines, optionsStart, ansiLines) {
   }
 
   const blocks = toBlocks(items, base, { heading, review });
-  const out = { title: title.slice(0, 300), detail: detailText(blocks), blocks };
+  const out = { title: title.slice(0, 300), detail: detailText(blocks), blocks, said };
   // "Question" over a question says nothing (Antigravity CLI).
   if (heading && !/^Question$/i.test(heading)) out.heading = heading;
   if (step) out.step = step;
@@ -708,8 +725,7 @@ export function takesOwnWords(q) {
   return Boolean(q.multi?.submit?.option !== undefined && q.options.some((o) => o.free === 'type'));
 }
 
-/** Do two parses show the same choice (same option labels)? */
-export function sameChoice(a, b) {
-  if (!a?.options || !b?.options || a.options.length !== b.options.length) return false;
-  return a.options.every((o, k) => o.label === b.options[k].label);
+/** Do two parses show the same question (what it is about included)? */
+export function sameQuestion(a, b) {
+  return Boolean(a?.id && a.id === b?.id);
 }

@@ -13,6 +13,7 @@ export const state = {
   tasks: [],
   questions: [], // agents waiting for an answer (see questions.js on the server)
   schedules: [], // tasks that run at a set time (schedules.js on the server)
+  plans: [], // what the orchestrator planned for later (plans.js on the server)
   later: [], // prompts waiting for an agent to finish (later.js on the server)
   usage: null, // usage limits and contexts the agents show (usage.js on the server)
   cache: {}, // session id -> until when Claude's prompt cache lives (cache.js on the server)

@@ -41,6 +41,15 @@ pub struct Session {
     /// Tags of the notifications on the desktop.
     notes: RefCell<HashSet<String>>,
     ended: Cell<bool>,
+    network_watch: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(id) = self.network_watch.take() {
+            gio::NetworkMonitor::default().disconnect(id);
+        }
+    }
 }
 
 impl Session {
@@ -66,6 +75,7 @@ impl Session {
             failed: Cell::new(true),
             notes: RefCell::default(),
             ended: Cell::new(false),
+            network_watch: RefCell::default(),
         });
         session.connect();
         Ok(session)
@@ -129,6 +139,21 @@ impl Session {
                 check();
             }
         });
+        // Later requests and the socket do not commit a load: in another
+        // network, look again whether this is still Vicar.
+        let weak = Rc::downgrade(self);
+        let monitor = gio::NetworkMonitor::default();
+        let watch = monitor.connect_network_changed(move |_, up| {
+            let Some(s) = weak.upgrade().filter(|s| up && !s.ended.get()) else { return };
+            glib::spawn_future_local(async move {
+                if let Some(pin) = &s.pin {
+                    if let Ok(false) = s.home.presents(pin).await {
+                        s.wrong_certificate();
+                    }
+                }
+            });
+        });
+        self.network_watch.replace(Some(watch));
         let reload = on(|s| s.retry_later());
         self.view.connect_web_process_terminated(move |_, _| reload());
     }

@@ -29,6 +29,9 @@ class VicarProxy {
   final String _key = _randomKey();
   HttpServer? _server;
 
+  /// Why the last request did not get through, for the screen in place of the page.
+  String? lastError;
+
   static const _cookie = 'vicar_app';
 
   /// The same port every time if it is free, so the page keeps its origin
@@ -155,6 +158,7 @@ class VicarProxy {
 
   Future<void> _fail(HttpRequest req, Object error) async {
     try {
+      lastError = error is HandshakeException ? 'The certificate is not the one this phone was paired with.' : '$error';
       req.response.statusCode = HttpStatus.badGateway;
       req.response.headers.contentType = ContentType.json;
       final message = error is HandshakeException ? 'The certificate is not the one this phone was paired with.' : 'Cannot reach Vicar: $error';

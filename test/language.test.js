@@ -128,7 +128,7 @@ test('app in English, voice in German: shown in English, said in German, and "ja
   orchestrator.on('confirm.request', (c) => shown.push(c.title));
 
   const title = () => tr('Close {label}', { label: 'shop' });
-  const asked = orchestrator.requestConfirm({ title: title(), detail: '', spokenTitle: title });
+  const asked = orchestrator.requestConfirm({ title: title(), detail: '', spoken: () => ({ title: title(), detail: '' }) });
   assert.deepEqual(shown, ['Close shop']);
   assert.deepEqual(said.splice(0), [[`${DE['Close {label}'].replace('{label}', 'shop')}? Sag ja oder nein.`, 'de-DE']]);
   orchestrator.say('ja');
@@ -139,6 +139,7 @@ test('app in English, voice in German: shown in English, said in German, and "ja
   const own = 'My cache is cold. Send it anyway, or start a new session?';
   orchestrator.buildContent = () => '';
   orchestrator.placeFiles = async () => '';
+  orchestrator.brain.ensure = async () => {};
   orchestrator.brain.turn = async ({ emit }) => {
     emit({ type: 'text', delta: tr(own), spoken: () => tr(own) });
     emit({ type: 'break' });

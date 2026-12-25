@@ -4,7 +4,7 @@
 import { SentenceStream, speakable } from './speech.js';
 import { logger } from '../log.js';
 import { mayInterrupt } from '../../web/js/quiet.js';
-import { LANGUAGES, getLanguage, inLanguage } from '../../web/js/i18n.js';
+import { LANGUAGES, getLanguage, inLanguage, tr } from '../../web/js/i18n.js';
 
 const log = logger('voice');
 
@@ -138,7 +138,16 @@ export class VoicePipeline {
         client.send({ type: 'stt.partial', text: state.finals.join(' ') });
       }
     });
-    state.stream.on('error', (err) => client.send({ type: 'stt.error', message: err.message }));
+    const failed = (message) => {
+      if (state.closed) return;
+      state.closed = true;
+      if (this.listening.get(client) === state) this.listening.delete(client);
+      client.send({ type: 'stt.error', message });
+      state.stream.close();
+    };
+    state.stream.on('error', (err) => failed(err.message));
+    // Unloaded or replaced under an open microphone: say so instead of hearing nothing.
+    state.stream.on('close', () => failed(tr('Speech recognition was restarted. Turn the microphone on again.')));
     client.send({ type: 'stt.ready' });
   }
 

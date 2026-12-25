@@ -13,6 +13,9 @@
 import { StringDecoder } from 'node:string_decoder';
 
 let seq = 0;
+// A line longer than this is no answer herdr gives; a machine that sends one
+// is cut off before it fills the memory.
+const MAX_LINE = 32 * 1024 * 1024;
 
 export class HerdrError extends Error {
   constructor(code, message) {
@@ -20,6 +23,18 @@ export class HerdrError extends Error {
     this.code = code;
   }
 }
+
+/** One JSON object per line; null for anything else. */
+function parseLine(line) {
+  try {
+    const msg = JSON.parse(line);
+    return msg && typeof msg === 'object' ? msg : null;
+  } catch {
+    return null;
+  }
+}
+
+const herdrError = (e) => new HerdrError(e?.code ?? 'error', String(e?.message ?? 'herdr error'));
 
 function lineReader(stream, onLine) {
   let buf = '';
@@ -32,6 +47,10 @@ function lineReader(stream, onLine) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (line) onLine(line);
+    }
+    if (buf.length > MAX_LINE) {
+      buf = '';
+      stream.destroy?.(new Error('herdr sent more than Vicar takes'));
     }
   });
   return () => buf;
@@ -59,27 +78,16 @@ export async function herdrRequest(open, method, params = {}, { timeoutMs = 2000
       timeoutMs,
     );
     const rest = lineReader(stream, (line) => {
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        return finish(reject, new HerdrError('bad_response', `Unparseable herdr response: ${line.slice(0, 200)}`));
-      }
-      if (msg.error) return finish(reject, new HerdrError(msg.error.code ?? 'error', msg.error.message ?? 'herdr error'));
+      const msg = parseLine(line);
+      if (!msg) return finish(reject, new HerdrError('bad_response', `Unparseable herdr response: ${line.slice(0, 200)}`));
+      if (msg.error) return finish(reject, herdrError(msg.error));
       finish(resolve, msg.result);
     });
     stream.on('error', (err) => finish(reject, new HerdrError('io', err.message)));
     stream.on('close', () => {
-      const tail = rest().trim();
-      if (tail) {
-        try {
-          const msg = JSON.parse(tail);
-          if (msg.error) return finish(reject, new HerdrError(msg.error.code ?? 'error', msg.error.message));
-          return finish(resolve, msg.result);
-        } catch {
-          /* fall through */
-        }
-      }
+      const msg = parseLine(rest().trim());
+      if (msg?.error) return finish(reject, herdrError(msg.error));
+      if (msg) return finish(resolve, msg.result);
       finish(reject, new HerdrError('closed', `herdr closed the connection during ${method}`));
     });
     stream.write(JSON.stringify({ id, method, params }) + '\n');
@@ -106,19 +114,15 @@ export async function herdrSubscribe(open, subscriptions, onEvent, { ackTimeoutM
   const ack = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new HerdrError('timeout', 'herdr subscription not acknowledged')), ackTimeoutMs);
     lineReader(stream, (line) => {
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        return;
-      }
+      const msg = parseLine(line);
+      if (!msg) return;
       if (!acked) {
         clearTimeout(timer);
-        if (msg.error) return reject(new HerdrError(msg.error.code ?? 'error', msg.error.message));
+        if (msg.error) return reject(herdrError(msg.error));
         acked = true;
         return resolve();
       }
-      if (msg.event) onEvent(normalizeEventName(msg.event), msg.data ?? {});
+      if (msg.event) onEvent(normalizeEventName(msg.event), msg.data && typeof msg.data === 'object' ? msg.data : {});
     });
     stream.on('error', (err) => {
       clearTimeout(timer);

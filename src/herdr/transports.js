@@ -20,6 +20,8 @@ import { paths, ensureDir } from '../config.js';
 import { shWrap } from '../shell.js';
 
 const { Client } = ssh2;
+const MAX_OUTPUT = 96 * 1024 * 1024; // of one command: a transcript window at most
+const closedWhileConnecting = () => new Error('The connection was closed');
 
 // Prints `herdr session list --json` if herdr is found, otherwise {"home": ...}
 // so the default socket path can still be derived.
@@ -80,8 +82,8 @@ function runCapture(cmd, args, timeoutMs) {
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
+    child.stdout.on('data', (d) => (out = (out + d).slice(0, 1 << 20)));
+    child.stderr.on('data', (d) => (err = (err + d).slice(-10000)));
     child.on('error', (e) => {
       clearTimeout(timer);
       reject(e);
@@ -185,6 +187,7 @@ export class SshTransport extends EventEmitter {
     const def = this.def;
     return new Promise((resolve, reject) => {
       const client = new Client();
+      this.connecting = client;
       let hostKeyError = null;
       const opts = {
         host: def.host,
@@ -223,6 +226,10 @@ export class SshTransport extends EventEmitter {
       let settled = false;
       client.once('ready', () => {
         settled = true;
+        if (this.closed) {
+          client.end();
+          return reject(closedWhileConnecting());
+        }
         this.client = client;
         client.on('close', () => {
           if (this.client === client) this.client = null;
@@ -240,6 +247,11 @@ export class SshTransport extends EventEmitter {
         if (hostKeyError) return reject(hostKeyError);
         const msg = err.level === 'client-authentication' ? 'SSH authentication failed (check user and credentials)' : err.message;
         reject(new Error(msg));
+      });
+      client.once('close', () => {
+        if (settled) return;
+        settled = true;
+        reject(hostKeyError ?? closedWhileConnecting());
       });
       try {
         client.connect(opts);
@@ -272,8 +284,15 @@ export class SshTransport extends EventEmitter {
         }, timeoutMs);
         stream.setEncoding('utf8');
         stream.stderr.setEncoding('utf8');
-        stream.on('data', (d) => (out += d));
-        stream.stderr.on('data', (d) => (errOut += d));
+        stream.on('data', (d) => {
+          out += d;
+          if (out.length <= MAX_OUTPUT) return;
+          clearTimeout(timer);
+          stream.close();
+          reject(new Error('The remote command printed too much'));
+          out = '';
+        });
+        stream.stderr.on('data', (d) => (errOut = (errOut + d).slice(-10000)));
         stream.on('close', (code) => {
           clearTimeout(timer);
           if (code === 0 || code === undefined || code === null) resolve(out);
@@ -317,7 +336,9 @@ export class SshTransport extends EventEmitter {
   }
 
   close() {
-    this.client?.end();
+    this.closed = true;
+    if (this.client) this.client.end();
+    else this.connecting?.destroy(); // not up yet: 'close' ends connect()
     this.client = null;
   }
 }
@@ -353,6 +374,7 @@ export class OpenSshTransport extends EventEmitter {
       const out = await runCapture('ssh', [...this.baseArgs(), this.def.target, shWrap(DISCOVER_SCRIPT)], 20000);
       this.socketPath = pickSocketPath(out, this.def.session);
     }
+    if (this.closed) throw closedWhileConnecting();
     try {
       fs.unlinkSync(this.localSocket);
     } catch {
@@ -370,13 +392,22 @@ export class OpenSshTransport extends EventEmitter {
     this.child = child;
     let stderr = '';
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('close', () => {
-      this.child = null;
+    child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-10000)));
+    const gone = () => {
+      if (this.child === child) this.child = null;
       this.emit('close');
+    };
+    child.on('close', gone);
+    child.on('error', (err) => {
+      stderr = err.code === 'ENOENT' ? 'There is no ssh command on this computer' : err.message;
+      gone();
     });
     const started = Date.now();
     while (!fs.existsSync(this.localSocket)) {
+      if (this.closed) {
+        child.kill();
+        throw closedWhileConnecting();
+      }
       if (!this.child) throw new Error(stderr.trim() || 'ssh exited');
       if (Date.now() - started > 15000) {
         child.kill();
@@ -403,6 +434,7 @@ export class OpenSshTransport extends EventEmitter {
   }
 
   close() {
+    this.closed = true;
     this.child?.kill();
     this.child = null;
     try {

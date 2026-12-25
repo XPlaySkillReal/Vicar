@@ -47,11 +47,24 @@ object Notifications {
         return PendingIntent.getActivity(ctx, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
+    /** Questions that arrived while the app was on screen, by key. */
+    private val later = LinkedHashMap<String, JSONObject>()
+
+    /** The app was left: tell what is still open. */
+    fun showLater(ctx: Context) {
+        val open = synchronized(later) { later.values.toList().also { later.clear() } }
+        for (ev in open) show(ctx, ev)
+    }
+
     /** A `notify` event from Vicar. */
     fun show(ctx: Context, ev: JSONObject) {
         val key = ev.optString("key").ifEmpty { return }
         val kind = ev.optString("kind")
-        if (MainActivity.inFront && !Store.whileOpen(ctx) && kind != "test") return
+        if (MainActivity.inFront && !Store.whileOpen(ctx) && kind != "test") {
+            // What still waits for an answer comes up once the app is left.
+            if (kind == "attention") synchronized(later) { later[key] = ev }
+            return
+        }
         val nm = NotificationManagerCompat.from(ctx)
         if (!nm.areNotificationsEnabled()) return
         val attention = kind == "attention"
@@ -67,8 +80,9 @@ object Notifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openApp(ctx, view, key.hashCode()))
             .setAutoCancel(true)
-            // A question whose text changes is updated in place without buzzing again.
-            .setOnlyAlertOnce(true)
+            // A question whose text changes is updated in place without buzzing again;
+            // anything else under the same key (a repeating reminder) is news.
+            .setOnlyAlertOnce(attention)
             .setWhen(ev.optLong("ts", System.currentTimeMillis()))
             .setShowWhen(true)
             .setPriority(if (attention) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -84,7 +98,8 @@ object Notifications {
                     .putExtra(ActionReceiver.EXTRA_VIEW, view)
                     .putExtra(ActionReceiver.EXTRA_ACTION, action.toString())
                 val pi = PendingIntent.getBroadcast(ctx, (key + i).hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                b.addAction(0, action.optString("label"), pi)
+                // Not from a locked screen: whoever holds the phone could answer an agent.
+                b.addAction(NotificationCompat.Action.Builder(0, action.optString("label"), pi).setAuthenticationRequired(true).build())
             }
         }
         try {
@@ -94,10 +109,14 @@ object Notifications {
         }
     }
 
-    fun cancel(ctx: Context, key: String) = NotificationManagerCompat.from(ctx).cancel(key, EVENT_ID)
+    fun cancel(ctx: Context, key: String) {
+        synchronized(later) { later.remove(key) }
+        NotificationManagerCompat.from(ctx).cancel(key, EVENT_ID)
+    }
 
     /** After a reconnect: questions no longer open in Vicar go away here too. */
     fun keepOnly(ctx: Context, open: Set<String>) {
+        synchronized(later) { later.keys.retainAll(open) }
         if (Build.VERSION.SDK_INT < 23) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         for (n in nm.activeNotifications) {

@@ -17,6 +17,7 @@ import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
 import { httpError } from './auth.js';
 import { sessionLabel } from './herdr/topic.js';
+import { sendFile } from './http/http.js';
 import { tr } from '../web/js/i18n.js';
 
 /**
@@ -53,7 +54,9 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
   // --- pairing -----------------------------------------------------------------------
 
   // A code for the QR code in Settings → Phone app.
+  // Not from a phone: a stolen one could let others in that stay when it is unpaired.
   r.on('POST', '/api/devices/pairing', (ctx) => {
+    if (ctx.device) throw httpError(403, tr('Show the code in a browser you signed in to, or type the Vicar password on the new phone.'));
     const { code, expires } = devices.newPairingCode();
     return { code, expires, fingerprint: fingerprint(), addresses: addresses(ctx) };
   });
@@ -121,7 +124,7 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
         'content-disposition': 'attachment; filename="vicar.apk"',
         'cache-control': 'no-store',
       });
-      fs.createReadStream(apk).pipe(ctx.res);
+      sendFile(apk, ctx.res);
       ctx.raw = true;
     },
     { auth: false },
@@ -180,7 +183,7 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
       notifier.clear(`q:${id}`);
     }
     for (const [id, q] of now) {
-      const sig = JSON.stringify([q.title, q.options.map((o) => o.label)]);
+      const sig = JSON.stringify([q.id, q.title, q.options.map((o) => o.label)]);
       if (shown.get(id) === sig) continue;
       shown.set(id, sig);
       notifier.send(questionEvent(q));
@@ -224,7 +227,6 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
 }
 
 function questionEvent(q) {
-  const labels = q.options.map((o) => o.label);
   const choices = q.options
     .map((o, option) => ({ label: o.action && o.label === 'Submit' ? tr('Submit') : o.label, option, free: o.free }))
     .filter((c) => !c.free);
@@ -244,7 +246,7 @@ function questionEvent(q) {
     // text is answered in the app.
     actions:
       !q.multi && choices.length && choices.length <= 3
-        ? choices.map(({ label, option }) => ({ label: label.slice(0, 40), answer: { session: q.sessionId, option, expect: labels } }))
+        ? choices.map(({ label, option }) => ({ label: label.slice(0, 40), answer: { session: q.sessionId, option, id: q.id } }))
         : [],
   };
 }

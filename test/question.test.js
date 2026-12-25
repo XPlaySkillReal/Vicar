@@ -146,10 +146,10 @@ test('answering moves to the option, checks the highlight, then presses Enter', 
   assert.equal(question.title, 'Do you want to proceed?');
   assert.equal(questions.list().length, 1);
 
-  await assert.rejects(questions.answer('local/w1:p1', 1, { expect: ['Yes', 'No'] }), /changed/);
+  await assert.rejects(questions.answer('local/w1:p1', 1, { id: 'another' }), /changed/);
   assert.deepEqual(ui.keys, [], 'nothing pressed when the dialog changed');
 
-  const res = await questions.answer('local/w1:p1', 2, { expect: labels(question) });
+  const res = await questions.answer('local/w1:p1', 2, { id: question.id });
   assert.equal(res.answered, 'No');
   assert.deepEqual(ui.keys, ['down', 'down', 'enter']);
   assert.equal(res.status, 'working');
@@ -259,7 +259,18 @@ test('the orchestrator answers by option: no extra confirmation when the user ju
   const declined = await runner.run('answer_session', { session: 'api', option: 1 }, { turnKind: 'event' });
   assert.equal(declined.ok, false);
   assert.match(asked[0].title, /^Answer .+: “Yes”$/);
-  assert.equal(asked[0].detail, 'Do you want to proceed?');
+  assert.equal(asked[0].detail, 'Do you want to proceed?\nrm -rf build', 'with the command it is about');
+  assert.deepEqual(ui.keys, []);
+
+  // Nothing it was not shown: the question comes back first.
+  const unseen = await runner.run('answer_session', { session: 'api', option: 1 }, { turnKind: 'user' });
+  assert.equal(unseen.ok, false);
+  assert.match(unseen.text, /asks something else[\s\S]*rm -rf build/);
+  assert.deepEqual(ui.keys, []);
+
+  // Asked only after the user spoke: they cannot have meant it.
+  await runner.run('answer_session', { session: 'api', option: 1 }, { turnKind: 'user', turnAt: 1 });
+  assert.equal(asked.length, 2);
   assert.deepEqual(ui.keys, []);
 
   // Right after the user said what to pick, it just happens.
@@ -267,7 +278,15 @@ test('the orchestrator answers by option: no extra confirmation when the user ju
   assert.equal(done.ok, true, done.text);
   assert.match(done.text, /Chose "Yes"/);
   assert.deepEqual(ui.keys, ['enter']);
-  assert.equal(asked.length, 1);
+  assert.equal(asked.length, 2);
+});
+
+test('the same options about another command are another question', () => {
+  const ask = (cmd) => parseQuestion(['Bash command', '', `  ${cmd}`, '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel'].join('\n'));
+  const [a, b] = [ask('ls'), ask('rm -rf build')];
+  assert.ok(a.id && b.id);
+  assert.notEqual(a.id, b.id);
+  assert.equal(ask('ls').id, a.id);
 });
 
 // --- what a dialog is about: headings, code, diffs, plans -------------------------

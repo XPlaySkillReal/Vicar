@@ -53,7 +53,17 @@ export class ToolBridge {
     this.tokens.delete(t);
   }
 
+  /** A command that is cut off (its agent was stopped) must not take Vicar down. */
   async handle(req, res) {
+    try {
+      await this.answer(req, res);
+    } catch (err) {
+      log.debug(`request ended early: ${err.message}`);
+      res.destroy();
+    }
+  }
+
+  async answer(req, res) {
     const reply = (status, text) => {
       res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(text);

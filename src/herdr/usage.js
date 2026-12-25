@@ -127,7 +127,7 @@ function resetText(text, now) {
   if (!text) return { label: null, at: null };
   const clean = text.replace(/\s*\([A-Za-z_]+\/[A-Za-z_]+\)/, '').replace(/\s+·.*$/, '').trim();
   const rel = /^in\s+((?:\d+\s*[dhm]\s*)+)$/i.exec(clean);
-  if (!rel) return { label: clean, at: null };
+  if (!rel) return { label: clean, at: resetTime(`resets ${text}`, now) };
   let ms = 0;
   for (const [, n, u] of rel[1].matchAll(/(\d+)\s*([dhm])/gi)) ms += Number(n) * { d: 86400e3, h: 3600e3, m: 60e3 }[u.toLowerCase()];
   return { label: null, at: now + ms };
@@ -254,7 +254,7 @@ function wallParts(ts, zone) {
 export function resetTime(text, now = Date.now()) {
   const span = /\bin\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m)\b[\s,]*(?:and\s+)?)+)/i.exec(text);
   if (span) return [...span[1].matchAll(/(\d+)\s*([dhm])/gi)].reduce((t, [, n, u]) => t + Number(n) * UNIT_MS[u.toLowerCase()], now);
-  const c = /\b(?:resets?|again|automatically|at)\b[^\d]*?(?:(?<mon>[a-z]{3})[a-z]*\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:\d{4},?\s+)?(?:at\s+)?)?(?<h>\d{1,2})(?::(?<min>\d\d))?\s?(?<ap>[ap]m)?\b/i.exec(text)?.groups;
+  const c = /\b(?:resets?|again|automatically|at)\b[^\d]*?(?:(?<mon>[a-z]{3})[a-z]*\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:\d{4},?\s+)?(?:at\s+)?)?(?<h>\d{1,2})(?::(?<min>\d\d))?(?:\s?(?<ap>[ap]m))?\b(?:\s+on\s+(?<day2>\d{1,2})\s+(?<mon2>[a-z]{3}))?/i.exec(text)?.groups;
   if (!c || (!c.min && !c.ap)) return null;
   let hour = Number(c.h);
   if (c.ap) hour = (hour % 12) + (/p/i.test(c.ap) ? 12 : 0);
@@ -267,11 +267,12 @@ export function resetTime(text, now = Date.now()) {
     zone = undefined;
     today = wallParts(now, zone);
   }
-  const month = c.mon ? MONTHS.indexOf(c.mon.toLowerCase()) : -1;
+  const month = MONTHS.indexOf((c.mon ?? c.mon2 ?? '').toLowerCase());
+  const day = Number(c.day ?? c.day2); // Codex: "04:02 on 2 Sep"
   const min = Number(c.min ?? 0);
   if (month >= 0) {
-    const at = wallTime(today.year, month, Number(c.day), hour, min, zone);
-    return at < now - 180 * 86400e3 ? wallTime(today.year + 1, month, Number(c.day), hour, min, zone) : at;
+    const at = wallTime(today.year, month, day, hour, min, zone);
+    return at < now - 180 * 86400e3 ? wallTime(today.year + 1, month, day, hour, min, zone) : at;
   }
   const at = wallTime(today.year, today.month - 1, today.day, hour, min, zone);
   if (at >= now) return at - now > 12 * 3600e3 ? now : at;

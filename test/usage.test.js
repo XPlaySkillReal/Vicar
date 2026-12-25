@@ -20,9 +20,11 @@ const NOW = Date.parse('2026-12-21T15:00:00Z');
 test("Claude Code's /usage: the 5-hour session and the week, with their resets", () => {
   const got = parseLimits(read('claude-usage'), NOW);
   assert.deepEqual(got.limits, [
-    { window: '5h', scope: null, label: 'Session', used: 60, resets: '4:40pm', resetsAt: null },
-    { window: 'week', scope: 'all models', label: 'Week (all models)', used: 32, resets: 'Dec 27, 10pm', resetsAt: null },
+    { window: '5h', scope: null, label: 'Session', used: 60, resets: '4:40pm', resetsAt: got.limits[0].resetsAt },
+    { window: 'week', scope: 'all models', label: 'Week (all models)', used: 32, resets: 'Dec 27, 10pm', resetsAt: got.limits[1].resetsAt },
   ]);
+  assert.ok(got.limits[0].resetsAt > NOW && got.limits[0].resetsAt <= NOW + 24 * 3600_000);
+  assert.ok(got.limits[1].resetsAt > NOW + 4 * 24 * 3600_000 && got.limits[1].resetsAt < NOW + 8 * 24 * 3600_000);
 });
 
 test("Antigravity CLI's /usage: what is left of the week, per model group", () => {
@@ -45,9 +47,12 @@ test("Codex's /status card (its documented layout): limits left, the context lin
     '│  Weekly limit:     [███████████████████░] 98% left (resets 04:02 on 2 Sep)  │',
     '╰──────────────────────────────────────────────────────────────────────────╯',
   ].join('\n');
-  assert.deepEqual(parseLimits(card, NOW).limits, [
-    { window: '5h', scope: null, label: '5h limit', used: 3, resets: '00:08 on 27 Aug', resetsAt: null },
-    { window: 'week', scope: null, label: 'Weekly limit', used: 2, resets: '04:02 on 2 Sep', resetsAt: null },
+  const { limits } = parseLimits(card, NOW);
+  const at = limits.map((l) => new Date(l.resetsAt));
+  assert.deepEqual(at.map((d) => [d.getDate(), d.getMonth()]), [[27, 7], [2, 8]]);
+  assert.deepEqual(limits, [
+    { window: '5h', scope: null, label: '5h limit', used: 3, resets: '00:08 on 27 Aug', resetsAt: +at[0] },
+    { window: 'week', scope: null, label: 'Weekly limit', used: 2, resets: '04:02 on 2 Sep', resetsAt: +at[1] },
   ]);
 });
 
@@ -180,6 +185,12 @@ test("an agent's last reply, after the last prompt, for the orchestrator's repor
   const { text } = lastReply(screen, 'agy');
   assert.match(text, /^Laut README\.md handelt es sich bei Demo/);
   assert.ok(!/^>/m.test(text), 'no prompt in it');
+  // The answer to show: the last message from its start, however long the rest was.
+  const turn = ['❯ do it', '', '● I look at the files first.', '', '● Bash(ls)', '  ⎿  a.txt', '', `● It is done. ${'word '.repeat(60)}`, '', '  - one', '  - two', ''].join('\n');
+  const { final, text: cut } = lastReply(turn, 'claude', { max: 80 });
+  assert.ok(cut.startsWith('…'));
+  assert.ok(final.startsWith('It is done.'), final);
+  assert.match(final, /- two$/);
   assert.ok(lastReply(screen, 'agy', { max: 80 }).text.length <= 82);
 });
 

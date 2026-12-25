@@ -23,7 +23,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, readJson, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { checkWrite, matches, similarity, tokens } from './gate.js';
+import { checkWrite, matches, opposed, similarity, tokens } from './gate.js';
 import { tr } from '../../web/js/i18n.js';
 
 const DIR = path.join(DATA_DIR, 'memory');
@@ -48,6 +48,7 @@ export class Memory extends EventEmitter {
     this.settings = settings;
     this.fleet = fleet;
     ensureDir(DIR);
+    for (const f of [FILES.journal, FILES.ledger]) endLine(f);
     this.items = readJson(FILES.items, { items: [] }).items;
     this.projects = readJson(FILES.projects, { projects: [] }).projects;
     this.state = readJson(FILES.state, {});
@@ -120,16 +121,22 @@ export class Memory extends EventEmitter {
     const reason = checkWrite({ kind, text, title, when, steps });
     if (reason) return { error: tr('Not saved: {reason}.', { reason: tr(reason) }) };
     const probe = kind === 'playbook' ? `${title} ${when ?? ''}` : text;
-    const dup = this.items.find(
-      (i) => i.status !== 'archived' && i.kind === kind && similarity(probe, i.kind === 'playbook' ? `${i.title} ${i.when ?? ''}` : i.text) >= 0.6,
-    );
+    const other = (i) => kind !== 'playbook' && opposed(text, i.text);
+    const alike = this.items.filter((i) => i.status !== 'archived' && i.kind === kind && similarity(probe, i.kind === 'playbook' ? `${i.title} ${i.when ?? ''}` : i.text) >= 0.6);
+    let dup = alike.find((i) => !other(i)) ?? alike[0];
+    if (dup && other(dup) && actor === 'user') dup = undefined; // you know what you write
+    // The contrary of something known, or other words for something you pinned: you decide.
+    if (dup && actor !== 'user' && dup.status !== 'proposed' && (other(dup) || (dup.pinned && actor === 'live' && dup.text !== (text ?? null)))) status = 'proposed';
     if (dup && status === 'proposed') {
+      if (this.items.some((i) => i.status === 'proposed' && i.replaces === dup.id && i.text === (text ?? null) && i.steps === (steps ?? null))) return { error: tr('Already proposed.') };
       if (dup.status === 'proposed') return { error: tr('Already proposed.') };
       replaces ??= dup.id;
     } else if (dup) {
       if (dup.pinned && actor === 'reflection') return { error: tr('Already known.') };
       // Same idea already known: refresh it instead of adding a near-copy.
-      return this.update(dup.id, kind === 'playbook' ? { steps, when } : { text }, { actor, reason: 'merged near-duplicate' });
+      // Said again by you, a proposal counts, unless it would replace something you pinned.
+      const counts = dup.status === 'proposed' && actor !== 'reflection' && !this.items.some((i) => i.id === dup.replaces && i.pinned);
+      return this.update(dup.id, { ...(kind === 'playbook' ? { steps, when } : { text }), ...(counts ? { status: 'active' } : {}) }, { actor, reason: 'merged near-duplicate' });
     }
     const now = Date.now();
     const item = {
@@ -176,6 +183,7 @@ export class Memory extends EventEmitter {
       if (this.items.some((i) => i.id === old)) this.archive(old, { actor, reason: `replaced by ${id}` });
     }
     this.ledger({ actor, op: 'update', itemId: id, before, after: structuredClone(item), reason });
+    if (isCore(item)) this.enforceCoreBudget();
     this.saveItems();
     if (actor !== 'user') this.emit('learned', { item, actor, updated: true });
     return { item };
@@ -226,6 +234,7 @@ export class Memory extends EventEmitter {
       if (size <= CORE_BUDGET) break;
       const before = structuredClone(v);
       v.kind = 'note';
+      v.lastUsed = Date.now(); // it was in use until now: notes fade from here
       size -= v.text.length + 3;
       this.ledger({ actor: 'vicar', op: 'update', itemId: v.id, before, after: structuredClone(v), reason: 'core over budget, demoted to note' });
     }
@@ -540,9 +549,25 @@ const sayingOf = (i) => (i.kind === 'playbook' ? `${i.title}${i.when ? ` (when $
 /** The last `n` records of a JSON-lines file; none when it cannot be read. */
 function readJsonlTail(file, n) {
   try {
-    return fs.readFileSync(file, 'utf8').trim().split('\n').slice(-n).map((l) => JSON.parse(l));
+    return fs.readFileSync(file, 'utf8').trim().split('\n').slice(-n).flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return []; // cut short by a crash: only this one is lost
+      }
+    });
   } catch {
     return [];
+  }
+}
+
+/** A last line cut short must not swallow the next record. */
+function endLine(file) {
+  try {
+    const text = fs.readFileSync(file);
+    if (text.length && text.at(-1) !== 10) fs.appendFileSync(file, '\n');
+  } catch {
+    /* not there yet */
   }
 }
 

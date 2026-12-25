@@ -3,6 +3,9 @@
 // and memory work the same whichever agent is thinking. `say` is how the
 // agent talks to the user; `submit` returns the result of a background job.
 
+/** What a plan may run, besides `wake`. */
+export const PLANNABLE = ['start', 'send', 'later', 'say', 'run', 'close', 'interrupt'];
+
 const COMMANDS = {
   say: { special: 'say', rest: 'text', usage: 'say "<what to tell the user>"', help: 'Speak to the user. The only thing they hear.' },
   sessions: {
@@ -57,8 +60,29 @@ const COMMANDS = {
     usage: 'remember preference|rule|fact|note "<text>"   |   remember playbook --title T --when W --steps -',
     help: 'Save a lasting preference, rule, fact (what a word means, how the setup is), note or playbook.',
   },
-  recall: { tool: 'recall', rest: 'query', usage: 'recall "<query or id>"', help: 'Search your memory; get playbook steps by id.' },
-  forget: { tool: 'forget', rest: 'query', usage: 'forget "<query or id>"', help: 'Archive a memory item that is wrong.' },
+  recall: {
+    tool: 'recall',
+    rest: 'query',
+    flags: { from: 'from:int' },
+    usage: 'recall "<query, id or note title>" [--from N]',
+    help: 'Search memory, notes and earlier conversations (a line each). A note\'s exact title opens it, "Title#Heading" only that section; a playbook\'s id gives its steps.',
+  },
+  forget: { tool: 'forget', rest: 'query', usage: 'forget "<query, id or note title>"', help: 'Archive a memory item that is wrong, or a note by its exact title.' },
+  note: {
+    tool: 'write_note',
+    pos: ['title'],
+    rest: 'text',
+    flags: { replace: 'replace:bool' },
+    usage: 'note "<title>" "<text>" [--replace]',
+    help: 'Write a Markdown note, or add to the one with that title; --replace rewrites it. Link others with [[Title]].',
+  },
+  plan: {
+    tool: 'plan',
+    flags: { at: 'at', in: 'in', every: 'every', online: 'online', offline: 'offline', reach: 'reach', done: 'done', until: 'until', cancel: 'cancel' },
+    usage: 'plan [--at T | --in D] [--every E] [--online M] [--offline M] [--reach host:port|URL] [--done <session>] [--until T] -- <command>   |   plan   |   plan --cancel <id>',
+    help: `Run one of these commands later: ${PLANNABLE.join(', ')}, or wake "<what to look at then>", which gives you a turn. It runs once all conditions hold. T is the user's local time: 22:00, "tomorrow 08:00", "fri 08:00", "2026-03-01 08:00". D is 30m, 2h, 3d. E is day, weekdays, mon,thu (with --at) or 6h. --online/--offline: a machine from the snapshot; --reach: anything else that answers; --done: an agent has finished; --until: give up then (default 14 days for conditions). Alone it lists the plans.`,
+  },
+  wake: { special: 'wake', rest: 'text', hidden: true, usage: 'plan ... -- wake "<text>"', help: '' },
   tasks: { tool: 'list_tasks', usage: 'tasks', help: 'Tasks you handed to agents and their state.' },
   usage: {
     tool: 'usage_limits',
@@ -94,6 +118,14 @@ export function parseCli(argv, stdin) {
   const positional = [];
   const flags = spec.flags ?? {};
   let onlyPositional = false;
+  if (name === 'plan') {
+    // From the first word that is no option on, it is the command to run then.
+    let at = 0;
+    while (at < rest.length && rest[at].startsWith('--') && rest[at].length > 2) at += rest[at].includes('=') ? 1 : 2;
+    const inner = rest.splice(at);
+    if (inner[0] === '--') inner.shift();
+    if (inner.length) Object.assign(args, plannedCommand(inner, stdin));
+  }
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!onlyPositional && a === '--') {
@@ -139,10 +171,18 @@ export function parseCli(argv, stdin) {
   for (const [p] of pos) {
     if (args[p] === '-') args[p] = (stdin ?? '').trim();
   }
-  if (name === 'remember' && !['preference', 'rule', 'note', 'playbook'].includes(args.kind)) {
-    throw new Error(`remember needs the kind first: preference, rule, note or playbook. Usage: vicar ${spec.usage}`);
+  if (name === 'remember' && !['preference', 'rule', 'fact', 'note', 'playbook'].includes(args.kind)) {
+    throw new Error(`remember needs the kind first: preference, rule, fact, note or playbook. Usage: vicar ${spec.usage}`);
   }
   return { command: name, tool: spec.tool, special: spec.special, args };
+}
+
+/** The command inside a plan, checked now rather than at night. */
+function plannedCommand(argv, stdin) {
+  const inner = argv[0] === 'vicar' || argv[0].endsWith('/vicar') ? argv.slice(1) : argv;
+  if (!PLANNABLE.includes(inner[0]) && inner[0] !== 'wake') throw new Error(`A plan can run ${PLANNABLE.join(', ')} or wake, not "${inner[0] ?? ''}".`);
+  const { command, tool, args } = parseCli(inner, stdin);
+  return { argv: inner, ...(inner.includes('-') || inner.some((a) => a.endsWith('=-')) ? { stdin: stdin ?? '' } : {}), command, tool, args };
 }
 
 function convert(value, type, key) {
@@ -151,8 +191,20 @@ function convert(value, type, key) {
     if (!Number.isFinite(n)) throw new Error(`--${key} needs a number`);
     return n;
   }
-  if (type === 'list') return value.split(/\s+/).filter(Boolean);
+  if (type === 'list') return words(value, key);
   return value;
+}
+
+/** Split like a shell does: "-c 'a b'" is two words. */
+function words(text, key) {
+  const out = [];
+  const re = /\s*((?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)/gsy;
+  let at = 0;
+  for (let m; (m = re.exec(text)); at = re.lastIndex) {
+    out.push(m[1].replace(/\\(.)|"((?:[^"\\]|\\.)*)"|'([^']*)'/gs, (_all, esc, dq, sq) => esc ?? sq ?? dq.replace(/\\(["\\$`])/g, '$1')));
+  }
+  if (text.slice(at).trim()) throw new Error(`--${key} has a quote that is not closed`);
+  return out;
 }
 
 /**
@@ -181,5 +233,6 @@ export async function runCli(argv, stdin, ctx) {
     if (!text) return { ok: false, text: 'Nothing to submit.' };
     return { ok: true, text: ctx.submit(text) };
   }
+  if (parsed.special) return { ok: false, text: `Only as part of a plan: vicar ${COMMANDS[parsed.command].usage}` };
   return ctx.runTool(parsed.tool, parsed.args);
 }

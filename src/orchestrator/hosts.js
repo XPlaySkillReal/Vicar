@@ -22,6 +22,19 @@ import { logger } from '../log.js';
 
 const log = logger('hosts');
 const IS_WINDOWS = process.platform === 'win32';
+
+/** One argument for a .cmd file: cmd.exe reads it twice, then the program once. */
+export function cmdQuote(arg) {
+  const quoted = `"${String(arg).replace(/\r?\n/g, ' ').replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
+  const caret = (s) => s.replace(/[()[\]%!^"`<>&|;, *?]/g, '^$&');
+  return caret(caret(quoted));
+}
+
+/** spawn, also for the .cmd files npm installs on Windows, which only cmd.exe runs. */
+function start(file, args, opts) {
+  if (!IS_WINDOWS || /\.exe$/i.test(file)) return spawn(file, args, opts);
+  return spawn(`"${file}"`, args.map(cmdQuote), { ...opts, shell: true });
+}
 export const CLI_SCRIPT = path.join(ROOT_DIR, 'bin', 'vicar-cli.js');
 
 // Agent CLIs install themselves into the user's home; services often start
@@ -88,7 +101,7 @@ export class LocalHost {
   async runCommand(bin, args, { timeoutMs = 20000 } = {}) {
     const file = this.which(bin);
     if (!file) throw new Error(`There is no "${bin}" command on this computer.`);
-    const r = await collect(spawn(file, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), timeoutMs);
+    const r = await collect(start(file, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'] }), timeoutMs);
     return commandResult(bin, r);
   }
 
@@ -96,14 +109,14 @@ export class LocalHost {
   exec(bin, args, { input = '', timeoutMs = 20000, signal } = {}) {
     const file = this.which(bin);
     if (!file) return Promise.resolve({ code: 127, stdout: '', stderr: '' });
-    const child = spawn(file, args, { cwd: os.homedir(), env: this.env(), stdio: ['pipe', 'pipe', 'pipe'], shell: IS_WINDOWS && !/\.exe$/i.test(file) });
+    const child = start(file, args, { cwd: os.homedir(), env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdin.on('error', () => {}); // it exited without reading
     child.stdin.end(input);
     return collect(child, timeoutMs, signal);
   }
 
   async loginStatus({ claude, codex }) {
-    const run = (cmd, args) => collect(spawn(this.which(cmd) ?? cmd, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WINDOWS }), 15000);
+    const run = (cmd, args) => collect(start(this.which(cmd) ?? cmd, args, { env: this.env(), stdio: ['ignore', 'pipe', 'pipe'] }), 15000);
     const [c, x] = await Promise.all([
       claude ? run('claude', ['auth', 'status', '--json']).then(parseClaudeStatus) : null,
       codex ? run('codex', ['login', 'status']).then((r) => r.code === 0) : null,
@@ -200,12 +213,21 @@ export class RemoteHost {
           signal?.removeEventListener('abort', onAbort);
           resolve({ code, stdout, stderr });
         };
-        const timer = setTimeout(() => {
+        // Closing the channel alone leaves the program running there.
+        const quit = () => {
+          try {
+            ch.signal('TERM');
+          } catch {
+            /* not every server takes signals */
+          }
           ch.close();
+        };
+        const timer = setTimeout(() => {
+          quit();
           end(124);
         }, timeoutMs);
         const onAbort = () => {
-          ch.close();
+          quit();
           end(130);
         };
         signal?.addEventListener('abort', onAbort, { once: true });
@@ -288,6 +310,12 @@ export class RemoteHost {
     return { dir, cli };
   }
 
+  /** Whether the way back to Vicar went down with an earlier connection. */
+  cutOff() {
+    const client = this.machine.transport?.client;
+    return Boolean(client) && this.forward?.client !== client;
+  }
+
   /** Let the agent on that machine reach Vicar through an SSH remote forward. */
   async ensureForward() {
     const client = this.client;
@@ -342,12 +370,13 @@ export function remoteCliScript(url, authFile) {
 # Calls Vicar through a port that SSH forwards back to it.
 command -v curl >/dev/null 2>&1 || { echo "vicar: curl is needed on this machine" >&2; exit 2; }
 use_stdin=
-for a in "$@"; do [ "$a" = - ] && use_stdin=1; done
+for a in "$@"; do case "$a" in -|--*=-) use_stdin=1 ;; esac; done
 n=$#
 for a in "$@"; do set -- "$@" --data-urlencode "arg=$a"; done
 shift "$n"
 [ -n "$use_stdin" ] && set -- "$@" --data-urlencode "stdin@-"
-out=$(curl -sS -m 900 -H @${shQuote(authFile)} --data-urlencode "v=1" "$@" -w '
+# Its token must not go through a proxy, nor to where a ~/.curlrc points.
+out=$(curl -q -sS --noproxy '*' -m 900 -H @${shQuote(authFile)} --data-urlencode "v=1" "$@" -w '
 %{http_code}' ${shQuote(url)}) || { echo "vicar: cannot reach Vicar. Is it running?" >&2; exit 2; }
 code=\${out##*"
 "}

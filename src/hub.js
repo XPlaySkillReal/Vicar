@@ -10,7 +10,11 @@ import { Transcript, transcriptRef } from './herdr/transcript.js';
 import { logger } from './log.js';
 
 const log = logger('hub');
+const CHECK_MS = 60 * 1000; // how often it is checked that a browser is still signed in
 const AUDIO_FRAME = 1; // [u8 kind][u32 sampleRate LE][int16 PCM LE...]
+
+/** The close code a browser gets when its sign-in no longer counts. */
+export const SIGNED_OUT = 4401;
 
 export class Hub {
   constructor({ fleet }) {
@@ -21,6 +25,8 @@ export class Hub {
     this.transcripts = new Map(); // sessionId -> Transcript (Claude Code sessions)
     this.speakingUntil = 0;
     this.handlers = {};
+    this.checkTimer = setInterval(() => this.dropRevoked(), CHECK_MS);
+    this.checkTimer.unref?.();
   }
 
   get speaking() {
@@ -37,13 +43,35 @@ export class Hub {
     this.broadcast({ type: 'tts.stop' });
   }
 
-  handleUpgrade(req, socket, head) {
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws));
+  /** `allowed()`: whether the sign-in this connection was opened with still counts. */
+  handleUpgrade(req, socket, head, allowed) {
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws, allowed));
   }
 
-  attach(ws) {
+  /** Signed out, a new password, a phone unpaired: its open connections end now. */
+  dropRevoked() {
+    for (const c of [...this.clients]) if (!c.allowed()) this.drop(c);
+  }
+
+  drop(client) {
+    this.detach(client);
+    client.ws.close(SIGNED_OUT, 'signed out');
+    // One that does not answer the goodbye is cut off.
+    setTimeout(() => client.ws.terminate(), 2000).unref?.();
+  }
+
+  detach(client) {
+    if (!this.clients.delete(client)) return;
+    this.unwatch(client);
+    client.term?.close();
+    client.term = null;
+    this.handlers.close?.(client);
+  }
+
+  attach(ws, allowed = () => true) {
     const client = {
       ws,
+      allowed,
       audio: true,
       watch: null,
       send: (msg) => {
@@ -52,28 +80,34 @@ export class Hub {
     };
     this.clients.add(client);
     ws.on('message', (data, isBinary) => {
-      if (isBinary) return this.handlers.audio?.(client, data);
-      let msg;
+      if (!this.clients.has(client)) return; // already dropped
+      if (!client.allowed()) return this.drop(client);
       try {
-        msg = JSON.parse(data.toString());
-      } catch {
-        return;
+        this.receive(client, data, isBinary);
+      } catch (err) {
+        log.warn(`message from a browser: ${err.message}`);
       }
-      if (msg.type === 'audio') client.audio = Boolean(msg.enabled);
-      else if (msg.type === 'watch') this.watch(client, msg.session);
-      else if (msg.type === 'unwatch') this.unwatch(client);
-      else if (msg.type === 'more' || msg.type === 'less') this.setDepth(client, msg.type === 'more');
-      else if (msg.type?.startsWith?.('term.')) this.onTerminal(client, msg);
-      else this.handlers.message?.(client, msg);
     });
-    ws.on('close', () => {
-      this.unwatch(client);
-      client.term?.close();
-      this.clients.delete(client);
-      this.handlers.close?.(client);
-    });
+    ws.on('close', () => this.detach(client));
     ws.on('error', () => {});
     this.handlers.open?.(client);
+  }
+
+  receive(client, data, isBinary) {
+    if (isBinary) return this.handlers.audio?.(client, data);
+    let msg;
+    try {
+      msg = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+    if (msg.type === 'audio') client.audio = Boolean(msg.enabled);
+    else if (msg.type === 'watch') this.watch(client, msg.session);
+    else if (msg.type === 'unwatch') this.unwatch(client);
+    else if (msg.type === 'more' || msg.type === 'less') this.setDepth(client, msg.type === 'more');
+    else if (msg.type.startsWith('term.')) this.onTerminal(client, msg);
+    else this.handlers.message?.(client, msg);
   }
 
   on(name, fn) {
@@ -107,6 +141,7 @@ export class Hub {
       client.term?.close();
       client.term = null;
       const { n } = msg;
+      if (typeof msg.session !== 'string') return;
       const { machine, paneId } = this.fleet.locate(msg.session);
       if (!machine || !paneId) return client.send({ type: 'term.closed', n, reason: tr('Machine is not connected') });
       const term = new LiveTerminal({
@@ -140,7 +175,7 @@ export class Hub {
 
   watch(client, sessionId) {
     this.unwatch(client);
-    if (!sessionId) return;
+    if (!sessionId || typeof sessionId !== 'string') return;
     const key = sessionId;
     client.watch = key;
     let w = this.watchers.get(key);
@@ -259,10 +294,12 @@ export class Hub {
       tx = new Transcript(ref);
       this.transcripts.set(sessionId, tx);
     }
+    tx.readTail = ref.read; // the machine may have been edited since: read over its new connection
     return tx.available ? tx : null;
   }
 
   closeAll() {
+    clearInterval(this.checkTimer);
     for (const w of this.watchers.values()) clearTimeout(w.timer);
     this.watchers.clear();
     for (const c of this.clients) {

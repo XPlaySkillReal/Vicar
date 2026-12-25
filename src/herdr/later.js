@@ -114,8 +114,9 @@ export class Later extends EventEmitter {
 
   /** Send the next prompt of a session if its agent is ready for it. */
   async flush(sessionId) {
-    const item = this.items.find((i) => i.sessionId === sessionId);
-    if (!item || item.held || this.sending?.has(sessionId)) return;
+    // One held back since a restart waits for you; those after it do not.
+    const item = this.items.find((i) => i.sessionId === sessionId && !i.held);
+    if (!item || this.sending?.has(sessionId)) return;
     let session;
     try {
       session = this.fleet.resolve(sessionId).session;

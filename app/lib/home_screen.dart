@@ -96,7 +96,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await web.setNavigationDelegate(
       NavigationDelegate(
         onNavigationRequest: _onNavigation,
-        onPageFinished: (_) => setState(() => _loading = false),
+        onPageFinished: (_) {
+          if (!mounted) return;
+          setState(() => _loading = false);
+          _checkPaired(); // the page reloads itself when Vicar signs it out
+        },
+        // The proxy answers for a Vicar it cannot reach: its message is no page.
+        onHttpError: (e) {
+          final path = (e.request?.uri ?? e.response?.uri)?.path;
+          if (mounted && e.response?.statusCode == 502 && (path == '/' || path == '')) setState(() => _error = proxy.lastError ?? 'HTTP 502');
+        },
         onWebResourceError: (e) {
           if (e.isForMainFrame ?? true) setState(() => _error = e.description);
         },
@@ -126,7 +135,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return true;
     } on VicarError catch (e) {
       if (e.unauthorized) {
-        setState(() => _unpaired = true);
+        if (mounted) setState(() => _unpaired = true);
         return false;
       }
       // Not reachable right now: the web view shows that itself.

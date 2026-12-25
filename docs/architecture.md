@@ -103,11 +103,13 @@ Some dialogs never turn the agent `blocked` in herdr (Antigravity's file edit ap
 
 Open questions go to the UI (`questions` messages, part of `/api/bootstrap`), into the orchestrator's snapshot ("Waiting for an answer: …, Options: 1) … 2) …") and into a `[Vicar event]` (see *Reports*), so the orchestrator does not need to read the screen. Agents that were already waiting when Vicar started are picked up from the fleet snapshot without an announcement.
 
-An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) re-reads the screen, checks that the options are still the ones the user saw, presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. An option that is a text field while highlighted (Claude Code's "Type something else" and "Tell Claude what to change", marked `free`) takes your own words (`text`, `vicar answer <session> <n> --text "…"`): they are typed once the highlight is there, and Enter follows only when they show up in place of the option. Where several options can be ticked, `pick` (`vicar answer <session> --pick "1 3"`) moves to each box that has to change, presses the agent's toggle key, checks that the box flipped, and then sends the lot the agent's way. Next to the ticks, `text` goes into Claude Code's own field among the boxes, which ticks itself. Text somebody already typed there is recognized (it replaces the label "Type something else") and cleared with Ctrl+U before anything else is typed or sent. With `askUserQuestionTimeout` set, Claude Code counts down ("auto-continue in 19s") and goes on without an answer; the card shows the seconds. Afterwards the status is checked again; a follow-up dialog (the next question, the review) becomes the new question.
+An answer (`POST /api/questions/answer`, or `vicar answer <session> <n>`) names the question it is for (`id`: a hash over everything the dialog says and its options, `questionId` in `question.js`). Vicar re-reads the screen, refuses the answer if it asks something else by now (the same "Yes / No" about another command included), presses the arrow keys towards the chosen option, waits until the highlight is on it (up to about 2 s) and then presses Enter. If the highlight does not move, nothing is confirmed. An option that is a text field while highlighted (Claude Code's "Type something else" and "Tell Claude what to change", marked `free`) takes your own words (`text`, `vicar answer <session> <n> --text "…"`): they are typed once the highlight is there, and Enter follows only when they show up in place of the option. Where several options can be ticked, `pick` (`vicar answer <session> --pick "1 3"`) moves to each box that has to change, presses the agent's toggle key, checks that the box flipped, and then sends the lot the agent's way. Next to the ticks, `text` goes into Claude Code's own field among the boxes, which ticks itself. Text somebody already typed there is recognized (it replaces the label "Type something else") and cleared with Ctrl+U before anything else is typed or sent. With `askUserQuestionTimeout` set, Claude Code counts down ("auto-continue in 19s") and goes on without an answer; the card shows the seconds. Afterwards the status is checked again; a follow-up dialog (the next question, the review) becomes the new question.
 
 Once over, Claude Code's own questions stay in the chat as a block with each question and its answer (or that they were declined, or left open), read from its screen (`Answered Claude's questions:`) or its transcript. While the card is open, the chat leaves out the terminal's copy of the dialog; the *Terminal* view still has it.
 
 In the web UI a card shows the dialog's heading, which question of how many this is, the title and what it is about: code and diffs in the terminal's colors (added and removed lines marked), text formatted, the answers of a review as a list. Long content folds to a few lines with *Show all*. The options are a list with their descriptions; options that turn something down (No, Reject, Cancel, …) are set apart in color, boxes to tick are sent together with *Send selection*, the chosen one shows that it is on its way, and in a session view the keys 1–9 pick (or tick) an option while no text field has the focus. On the phone, a question with up to three choices gets buttons in its notification; one with boxes to tick opens the app.
+
+The orchestrator can only answer a question it was shown (`Questions.shown`); otherwise it gets the question back to look at first.
 
 The orchestrator's own pane is not one of your sessions, but its questions work the same way: `brain.js` reports while it waits, and the card appears in the orchestrator view.
 
@@ -180,6 +182,17 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach terminal agents
 - **Fallbacks:** the browser's Web Speech API (recognition) and speechSynthesis (voice).
 - **Memory:** neither model loads at startup. They load when a browser connects (the WebSocket `open`), and each frees itself after `voice.unloadAfterMinutes` (default 15) without use: Kokoro disposes its ONNX sessions, the Kroko and Supertonic child processes exit.
 
+## Plans
+
+`vicar plan <conditions> -- <command>` runs one of the orchestrator's commands later (`orchestrator/plans.js`). Every 15 seconds Vicar looks whether all conditions of a plan hold: `--at`, `--in` and `--every` (in the time zone of the browser you last used), `--online` and `--offline` for a machine (offline = gone for a minute), `--reach` for any other address (a TCP connection or a web request from the Vicar server), and `--done` for an agent. Waiting makes no model calls.
+
+- The command is checked when it is planned. What needs your OK (`run`, `close`, `interrupt`, `start` with `--args`) is asked then, not when it runs. So is repeating work the orchestrator plans on its own account.
+- `start`, `send`, `later` and `say` run without the orchestrator; only `wake`, the output of `run` and whatever went wrong give it a turn.
+- A plan leaves `data/plans.json` before it runs, so a restart never repeats it. One with only a time that is over an hour late does not run. Conditions are waited for 14 days unless `--until` says otherwise.
+- Repeating plans run at most every 15 minutes, not while their last run still works and not close to the usage limit. Three failures in a row end them.
+
+The snapshot of machines and sessions is sent whole at first and every 30 turns; in between only its changed lines (`contextChanges` in `tools.js`).
+
 ## Orchestrator model
 
 Settings → Orchestrator → Model passes the agent's own model option (`--model` for most) when Vicar starts the orchestrator agent. OpenCode, Kilo and Antigravity CLI can list their models (`opencode models`, `agy models`), which Vicar runs on the orchestrator's machine and caches for ten minutes; for the others there are suggestions or free text. A change restarts the orchestrator agent; its memory stays.
@@ -191,7 +204,7 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 - **Getting it:** `scripts/build-android.sh` builds the Android app (arm64) into `dist/vicar-android.apk`, which a deploy carries along. Settings → Phone app offers it for download, with a QR code of the download link for the phone; the login page links to it on Android. `VICAR_SERVER=host:port` at build time is the address the app suggests when you pair by hand. In the app's settings the address can be changed later (another network, a VPN); the new one is checked with the phone's token and pinned certificate before it is kept.
 - **Pairing:** Settings → Phone app shows a QR code with Vicar's address, a one-time code (10 minutes) and, for the self-signed certificate, its SHA-256 fingerprint. The app trades the code (or the Vicar password) for a device token at `POST /api/devices/pair`. Vicar stores only the token's SHA-256 (`data/devices.json`); unpairing deletes it. The same phone shows the same machines as the web UI: its entry also holds the vault key sealed with a key from its token (`Devices.keepVault`), so after a restart its first request opens the vault, as signing in would ([security](security.md)).
 - **Web view:** the app runs a small proxy on `127.0.0.1` (`app/lib/proxy.dart`). The web view loads the UI from it; the proxy forwards every request and the WebSocket to Vicar with the token as a bearer header and checks the pinned certificate. So the self-signed certificate works on both platforms, the page is a secure context (microphone) even when Vicar runs without TLS, and the token never reaches the page. Each request must carry a random key that only the web view has.
-- **Notifications:** `GET /api/notify/stream` is a server-sent event stream with nothing but notifications, filtered by the phone's switches (attention, tasks, agents, replies). Attention items (questions, confirmations) are kept open under a key and cleared when answered elsewhere; after a reconnect the phone sends the last id it saw and gets what it missed (one hour, 200 events). A comment line every 2–15 minutes (the phone picks) lets it notice a dead connection. In quiet hours (`web/js/quiet.js`, also asked by the voice and the page) only urgent items go out; other questions wait for the end, finished work is summed up in one line.
+- **Notifications:** `GET /api/notify/stream` is a server-sent event stream with nothing but notifications, filtered by the phone's switches (attention, tasks, agents, replies). Attention items (questions, confirmations) are kept open under a key and cleared when answered elsewhere; after a reconnect the phone sends the last id it saw and gets what it missed (one hour, 200 events). A comment line every 2–15 minutes (the phone picks) lets it notice a dead connection. In quiet hours (`web/js/quiet.js`, also asked by the voice and the page) only urgent items go out; other questions wait for the end, failed plans and scheduled tasks too, finished work is summed up in one line. A reminder comes at the time you picked. `data/notify.json` keeps what a phone may have missed over a restart.
 - **Android:** `NotifyService` is a foreground service (type `specialUse`) holding that stream with `HttpsURLConnection`. No wake locks and no polling: between events nothing travels. After a drop it backs off up to five minutes, and retries at once when a network comes back. Questions with up to three choices and confirmations get buttons that answer through the API without opening the app (an answer in your own words, or boxes to tick, are given in the app). It restarts after a reboot or an update.
 - **iOS:** apps cannot keep a connection in the background there, and Vicar uses no push service, so the iOS app has no notifications while it is closed.
 
@@ -205,6 +218,10 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 - **Vault:** WebKit runs in its ephemeral mode, without files on disk. Every few seconds and before locking, `session.rs` takes the session cookie and the page's local and session storage and `vault.rs` writes them, encrypted, to `~/.local/share/vicar-desktop/vault`; after unlocking they are put back before the page's scripts run. Locking ends WebKit's processes.
 - **Notifications:** WebKit refuses them in ephemeral mode, so `notify.js` replaces the page's `Notification` and the app shows them; locking takes them back.
 
+## What the orchestrator may do
+
+`orchestrator/policy.js` decides per tool and kind of turn whether a command runs, asks you first or is refused: in a turn you started, in one an event started, for a plan you agreed to, and in a maintenance message (only `submit`). Confirmations are asked one at a time, with the command they are about, also when spoken. Every call goes to `data/audit.jsonl` (time, kind of turn, tool, arguments without secrets, outcome, whether you were asked); the last 5 MB and one older file are kept. No agent is shown it.
+
 ## Files in `data/`
 
 | Path | Contents |
@@ -216,11 +233,15 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `later.json` | prompts waiting for an agent (*Send when done*) |
 | `memory/` | items, projects, journal, ledger |
+| `notes/` | the second brain, one Markdown file per note |
+| `plans.json` | what the orchestrator planned |
 | `souffleur/` | prompts, notes and learned rules with their versions, ledger, feedback, log of sent tasks |
 | `tls/` | self-signed certificate |
 | `run/` | SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<key>`: `de`, `de-accurate`, …), Kokoro cache, the German voice (`supertonic/`) |
 | `attachments/` | files attached to prompts, one folder per file (`data`, `meta.json`), kept for a week |
+| `audit.jsonl` | what the orchestrator did, one line per command |
+| `notify.json` | notifications a phone may still have to get after a restart |
 | `devices.json` | paired phones: name, notification switches, SHA-256 of each token, the vault key sealed with the phone's own key |
 
 The orchestrator agent's folder is `~/.cache/vicar/brain` on the machine it runs on (`VICAR_BRAIN_DIR` overrides it locally).

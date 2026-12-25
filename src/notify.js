@@ -15,25 +15,65 @@
 //   replies    the orchestrator answered
 
 import { DEFAULT_NOTIFY, publicDevice } from './devices.js';
+import { readJson, writeFileAtomic } from './config.js';
+import { logger } from './log.js';
 import { tr } from '../web/js/i18n.js';
+
+const log = logger('notify');
+const SAVE_MS = 1000;
 
 const KEEP_MS = 60 * 60 * 1000; // missed events are replayed for an hour
 const KEEP_MAX = 200;
 
 export class Notifier {
-  /** `may(urgent)`: whether a phone may ring now (quiet hours). */
-  constructor({ devices, may = () => true }) {
+  /** `may(urgent)`: whether a phone may ring now (quiet hours). `file`: keeps what a phone may still have to get over a restart. */
+  constructor({ devices, may = () => true, file = null }) {
     this.devices = devices;
     this.may = may;
     this.waiting = new Map(); // key -> attention event kept for the end of the quiet hours
     this.missed = { tasks: 0, agents: 0 };
     this.streams = new Set();
     this.buffer = [];
-    this.lastId = 0;
     this.open = new Map(); // key -> attention event still waiting
+    // Ids are times: a phone that was here before the restart asks for what came after its last one.
+    this.lastId = Date.now();
+    this.file = file;
+    this.load();
     devices.on('removed', (id) => {
       for (const s of this.streams) if (s.deviceId === id) s.end();
     });
+  }
+
+  /** Questions are read anew after a restart; the rest is kept. */
+  load() {
+    if (!this.file) return;
+    try {
+      const saved = readJson(this.file, {});
+      const list = (v) => (Array.isArray(v) ? v.filter((e) => e && typeof e === 'object' && e.kind !== 'attention') : []);
+      this.buffer = list(saved.buffer).filter((e) => e.type === 'notify' && e.ts > Date.now() - KEEP_MS);
+      for (const what of list(saved.waiting)) this.hold(what);
+      for (const kind of Object.keys(this.missed)) if (Number.isInteger(saved.missed?.[kind])) this.missed[kind] = saved.missed[kind];
+      if (Object.values(this.missed).some(Boolean)) this.watch();
+    } catch (err) {
+      log.warn(err.message);
+    }
+  }
+
+  save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (!this.file) return;
+    try {
+      writeFileAtomic(this.file, JSON.stringify({ buffer: this.buffer, waiting: [...this.waiting.values()], missed: this.missed }));
+    } catch (err) {
+      log.warn(`saving failed: ${err.message}`);
+    }
+  }
+
+  saveSoon() {
+    if (!this.file || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.save(), SAVE_MS);
+    this.saveTimer.unref?.();
   }
 
   nextId() {
@@ -41,20 +81,26 @@ export class Notifier {
     return this.lastId;
   }
 
-  /** Something to tell the phones. `key` names the thing, so later updates replace it. `asked`: you asked for it just now, so it comes in quiet hours too. */
+  /** Something to tell the phones. `key` names the thing, so later updates replace it. `asked`: you asked for it (now, or for this time), so it comes in quiet hours too. `keep`: after them it comes as it is, not only counted. */
   send({ asked = false, ...what }) {
     this.release();
     if (!asked && !this.may(what.kind === 'attention')) return this.hold(what);
     return this.deliver(what);
   }
 
-  /** Quiet hours: questions wait for their end, the rest is only counted. */
+  /** Quiet hours: questions (and what must not get lost) wait for their end, the rest is only counted. */
   hold(what) {
-    if (what.kind === 'attention') this.waiting.set(what.key, what);
+    if (what.kind === 'attention' || what.keep) this.waiting.set(what.key, what);
     else if (what.kind in this.missed) this.missed[what.kind] += 1;
+    this.watch();
+    this.saveSoon();
+    return null;
+  }
+
+  /** Look for the end of the quiet hours. */
+  watch() {
     this.timer ??= setInterval(() => this.release(), 30_000);
     this.timer.unref?.();
-    return null;
   }
 
   /** The quiet hours are over: what still waits for you, and one line about the rest. */
@@ -95,6 +141,7 @@ export class Notifier {
 
   remember(ev) {
     this.buffer.push(ev);
+    this.saveSoon();
     const cutoff = Date.now() - KEEP_MS;
     while (this.buffer.length > KEEP_MAX || (this.buffer.length && this.buffer[0].ts < cutoff)) this.buffer.shift();
   }
@@ -174,6 +221,7 @@ export class Notifier {
 
   closeAll() {
     clearInterval(this.timer);
+    this.save();
     for (const s of this.streams) s.end();
   }
 }

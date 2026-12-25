@@ -1,7 +1,7 @@
 import { h, clear, icon, timeAgo } from '../dom.js';
 import { post } from '../api.js';
 import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
-import { questionCard } from './question-card.js';
+import { QuestionCards } from './question-card.js';
 import { openUsage, usageOverview } from './usage.js';
 import { AttachTray, sentFiles } from './attach.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
@@ -9,6 +9,7 @@ import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
 import { openTasks, taskList } from './task-list.js';
+import { planList } from './plan-list.js';
 import { stepsLine } from '../steps.js';
 import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
@@ -30,6 +31,8 @@ const TOOL_LABELS = {
   remember: 'Remembered',
   recall: 'Recalled',
   forget: 'Forgot',
+  write_note: 'Wrote a note',
+  plan: 'Planned',
   list_tasks: 'Checked tasks',
   usage_limits: 'Looked at usage limits',
 };
@@ -152,7 +155,7 @@ export class OrchestratorView {
       }),
       on(['cache', 'orchestrator', 'fleet'], () => this.renderCache()),
       on(['souffleur', 'settings'], () => this.renderSouffleur()),
-      on(['fleet', 'tasks', 'questions', 'usage'], () => this.renderSide()),
+      on(['fleet', 'tasks', 'plans', 'questions', 'usage'], () => this.renderSide()),
       on('questions', () => this.renderConfirms()),
       on('voiceui', () => this.renderVoice()),
       on('voicedraft', () => this.takeDraft()),
@@ -466,14 +469,19 @@ export class OrchestratorView {
   }
 
   renderConfirms() {
-    const cs = state.orchestrator.confirms ?? [];
     const own = (state.questions ?? []).filter((q) => q.orchestrator);
+    this.ownCards ??= new QuestionCards();
+    this.ownCards.redraw(own, () => this.drawConfirms(own));
+  }
+
+  drawConfirms(own) {
+    const cs = state.orchestrator.confirms ?? [];
     const openOwn = () => state.orchestrator.brainSession && this.ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
     const held = state.orchestrator.held;
     clear(
       this.confirmBox,
       held ? this.heldCard(held) : null,
-      own.map((q) => h('div.confirm-card', questionCard(q, { showLabel: false, open: openOwn }))),
+      own.map((q) => h('div.confirm-card', this.ownCards.card(q, { showLabel: false, open: openOwn }))),
       cs.map((c) =>
         h(
           'div.confirm-card',
@@ -494,6 +502,11 @@ export class OrchestratorView {
 
   // ---- right column: attention + tasks ----
   renderSide() {
+    this.sideCards ??= new QuestionCards();
+    this.sideCards.redraw((state.questions ?? []).filter((q) => !q.orchestrator), () => this.drawSide());
+  }
+
+  drawSide() {
     const blocked = allSessions().filter((s) => s.status === 'blocked');
     const asks = new Map((state.questions ?? []).filter((q) => !q.orchestrator).map((q) => [q.sessionId, q]));
     const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
@@ -515,7 +528,7 @@ export class OrchestratorView {
             'div.attention',
             blocked.map((s) =>
               asks.has(s.id)
-                ? questionCard({ ...asks.get(s.id), label: sessionTitle(s) }, { compact: true, open: () => open(s.id) })
+                ? this.sideCards.card({ ...asks.get(s.id), label: sessionTitle(s) }, { compact: true, open: () => open(s.id) })
                 : h(
                     'button.attn',
                     { onclick: () => open(s.id) },
@@ -526,6 +539,7 @@ export class OrchestratorView {
           )
         : null,
       taskList({ open, redraw: () => this.renderSide() }),
+      state.plans.length ? h('div', h('div.panel-title', tr('Planned')), planList()) : null,
       h('div.panel-title.row.side-limits', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('Details'))),
       usageOverview({ compact: true }),
     );

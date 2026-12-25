@@ -13,7 +13,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from './config.js';
 import { shQuote, shWrap } from './shell.js';
@@ -86,12 +86,18 @@ export class Attachments {
     const meta = { id, name: safeName(name), type: cleanType(type), size: 0, at: this.now() };
     const out = fs.createWriteStream(path.join(folder, 'data'), { mode: 0o600 });
     try {
-      for await (const chunk of stream) {
-        meta.size += chunk.length;
-        if (meta.size > this.maxBytes) throw fail(413, tr('That file is too big (at most {mb} MB).', { mb: Math.round(this.maxBytes / 1048576) }));
-        if (!out.write(chunk)) await once(out, 'drain');
-      }
-      await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+      const { maxBytes } = this;
+      await pipeline(
+        stream,
+        async function* counted(chunks) {
+          for await (const chunk of chunks) {
+            meta.size += chunk.length;
+            if (meta.size > maxBytes) throw fail(413, tr('That file is too big (at most {mb} MB).', { mb: Math.round(maxBytes / 1048576) }));
+            yield chunk;
+          }
+        },
+        out,
+      );
       if (!meta.size) throw fail(400, tr('That file is empty.'));
       await fsp.writeFile(path.join(folder, 'meta.json'), JSON.stringify(meta), { mode: 0o600 });
     } catch (err) {
@@ -185,22 +191,32 @@ async function putLocal(dir, name, data) {
       return false;
     }
   };
-  if (!(await usable(base))) base = path.join(os.homedir(), '.cache', 'vicar');
+  // A project can bring its own .vicar as a link to anywhere: never through one.
+  const linked = async (d) => {
+    for (const p of [path.join(d, '.vicar'), path.join(d, '.vicar', 'attachments')]) if ((await fsp.lstat(p).catch(() => null))?.isSymbolicLink()) return true;
+    return false;
+  };
+  if (!(await usable(base)) || (await linked(base))) base = path.join(os.homedir(), '.cache', 'vicar');
+  if (await linked(base)) throw new Error(tr('Vicar’s folder for attached files is a link: {dir}. Remove it first.', { dir: path.join(base, '.vicar') }));
   const folder = path.join(base, '.vicar', 'attachments');
   await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
-  const ignore = path.join(base, '.vicar', '.gitignore');
-  if (!fs.existsSync(ignore)) await fsp.writeFile(ignore, '*\n');
+  // 'wx': only when nothing has that name yet, a link included.
+  await fsp.writeFile(path.join(base, '.vicar', '.gitignore'), '*\n', { flag: 'wx' }).catch(() => {});
   await pruneFolder(folder);
   const file = path.join(folder, name);
-  await fsp.writeFile(file, data, { mode: 0o600 });
+  await fsp.rm(file, { force: true });
+  await fsp.writeFile(file, data, { mode: 0o600, flag: 'wx' });
   return file;
 }
+
+const PLACED = /^[a-f0-9]{6}-/; // what `deliver` calls them
 
 async function pruneFolder(folder) {
   const cutoff = Date.now() - KEEP_MS;
   for (const n of await fsp.readdir(folder).catch(() => [])) {
+    if (!PLACED.test(n)) continue; // not from Vicar
     const f = path.join(folder, n);
-    const st = await fsp.stat(f).catch(() => null);
+    const st = await fsp.lstat(f).catch(() => null);
     if (st?.isFile() && st.mtimeMs < cutoff) await fsp.rm(f, { force: true });
   }
 }
@@ -212,11 +228,15 @@ export function placeScript(dir, name) {
     `d=${shQuote(dir ?? '')}`,
     'case "$d" in "~") d="$HOME" ;; "~/"*) d="$HOME/${d#??}" ;; esac',
     'if [ -z "$d" ] || [ ! -d "$d" ] || [ ! -w "$d" ]; then d="$HOME/.cache/vicar"; fi',
+    // Never through a link a project brought along.
+    'if [ -L "$d/.vicar" ] || [ -L "$d/.vicar/attachments" ]; then d="$HOME/.cache/vicar"; fi',
+    'if [ -L "$d/.vicar" ] || [ -L "$d/.vicar/attachments" ]; then echo "$d/.vicar is a link" >&2; exit 1; fi',
     'a="$d/.vicar/attachments"',
     'mkdir -p "$a" || exit 1',
-    '[ -e "$d/.vicar/.gitignore" ] || printf \'*\\n\' > "$d/.vicar/.gitignore"',
-    `find "$a" -type f -mtime +${KEEP_DAYS} -exec rm -f {} + 2>/dev/null`,
+    '[ -e "$d/.vicar/.gitignore" ] || [ -L "$d/.vicar/.gitignore" ] || printf \'*\\n\' > "$d/.vicar/.gitignore"',
+    `find "$a" -maxdepth 1 -type f -name '${'[0-9a-f]'.repeat(6)}-*' -mtime +${KEEP_DAYS} -exec rm -f {} + 2>/dev/null`,
     `f="$a/"${shQuote(name)}`,
+    'rm -f "$f"',
     'cat > "$f" || exit 1',
     'printf %s "$f"',
   ].join('\n');
@@ -253,8 +273,8 @@ function execSsh2(client, command, input, timeoutMs) {
       }, timeoutMs);
       ch.setEncoding('utf8');
       ch.stderr.setEncoding('utf8');
-      ch.on('data', (d) => (out += d));
-      ch.stderr.on('data', (d) => (errOut += d));
+      ch.on('data', (d) => (out = (out + d).slice(-10000)));
+      ch.stderr.on('data', (d) => (errOut = (errOut + d).slice(-10000)));
       ch.on('exit', (c) => (code = c));
       ch.on('close', () => {
         clearTimeout(timer);
@@ -273,8 +293,8 @@ function collect(child, input, timeoutMs) {
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (errOut += d));
+    child.stdout.on('data', (d) => (out = (out + d).slice(-10000)));
+    child.stderr.on('data', (d) => (errOut = (errOut + d).slice(-10000)));
     child.on('error', (e) => {
       clearTimeout(timer);
       reject(e);

@@ -53,6 +53,11 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!inFront) Notifications.showLater(this)
+    }
+
     private fun takeIntent(intent: Intent?) {
         intent ?: return
         intent.getStringExtra(EXTRA_OPEN)?.let { pendingOpen = it }

@@ -11,7 +11,7 @@
 import { EventEmitter } from 'node:events';
 import { readJson, writeFileAtomic } from './config.js';
 import { randomToken } from './crypto.js';
-import { TIME, minutesOf, zonedNow } from '../web/js/clock.js';
+import { TIME, minutesOf, zonedNow, zonedTime } from '../web/js/clock.js';
 import { tr } from '../web/js/i18n.js';
 import { logger } from './log.js';
 
@@ -107,14 +107,20 @@ export class Schedules extends EventEmitter {
 
   /** Today's date when its time today is over, else null. */
   passed(s) {
-    const at = zonedNow(s.zone, this.now());
-    return at.minutes >= minutesOf(s.time) ? at.day : null;
+    const { day, late } = this.today(s);
+    return late >= 0 ? day : null;
+  }
+
+  /** The day where the user is, and how many minutes ago its time was. One the clocks jump over in spring counts right after the jump. */
+  today(s) {
+    const now = this.now();
+    const { day, weekday } = zonedNow(s.zone, now);
+    return { day, weekday, late: Math.floor((now.getTime() - zonedTime(s.zone, day, minutesOf(s.time))) / 60_000) };
   }
 
   isDue(s) {
-    const at = zonedNow(s.zone, this.now());
-    const late = at.minutes - minutesOf(s.time);
-    return s.enabled && s.day !== at.day && s.days.includes(at.weekday) && late >= 0 && late < GRACE_MIN;
+    const { day, weekday, late } = this.today(s);
+    return s.enabled && s.day !== day && s.days.includes(weekday) && late >= 0 && late < GRACE_MIN;
   }
 
   tick() {
@@ -143,8 +149,10 @@ export class Schedules extends EventEmitter {
         this.note(s, 'skipped', why, before);
         return null;
       }
-      const session = await this.start(s, (err) => this.failed(s, err, session));
-      s.fails = 0;
+      // The last one got through: only failures in a row count. (This one may still fail later.)
+      if (s.last?.state === 'started') s.fails = 0;
+      let session = null;
+      session = await this.start(s, (err) => this.failed(s, err, session));
       s.last = { at: Date.now(), state: 'started', session };
       if (before && before !== session && status && s.closeLast) await this.closeSession(before).catch((err) => log.warn(`closing the last run: ${err.message}`));
       return session;

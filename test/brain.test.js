@@ -110,6 +110,7 @@ test('at its usage limit the orchestrator says so once, then events are only sho
   o.buildContent = (item) => item.text;
   o.placeFiles = async () => '';
   Object.assign(o.brain, {
+    ensure: async () => {},
     turnCount: () => 1,
     turn: async ({ content }) => {
       turns.push(content);

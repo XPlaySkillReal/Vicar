@@ -6,6 +6,7 @@ import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
 import { askSchedule, dayName } from './new-session.js';
+import { planList } from './plan-list.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
 
 const SECTIONS = [
@@ -35,7 +36,7 @@ const USES = {
   machines: ['fleet', 'machines'],
   orchestrator: ['settings', 'orchestrator'],
   sessions: ['settings'],
-  schedules: ['schedules'],
+  schedules: ['schedules', 'plans'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices'],
@@ -73,7 +74,7 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'schedules', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'schedules', 'plans', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showInstallProgress(p)),
       on('ttsInstall', (p) => this.showTtsInstallProgress(p)),
@@ -184,9 +185,14 @@ class SettingsModal {
   }
 
   async removeMachine(def) {
-    if (!confirm(tr('Remove {name}? Its sessions disappear from Vicar; nothing changes on the machine.', { name: def.label }))) return;
-    await del(`/api/machines/${def.id}`);
-    await this.refreshMachines();
+    dialog(tr('Remove machine'), h('p', tr('Remove {name}? Its sessions disappear from Vicar; nothing changes on the machine.', { name: def.label })), {
+      submit: tr('Remove'),
+      danger: true,
+      onSubmit: async () => {
+        await del(`/api/machines/${def.id}`);
+        await this.refreshMachines();
+      },
+    });
   }
 
   machineDialog(existing = null) {
@@ -1054,6 +1060,7 @@ class SettingsModal {
         ),
       ),
       h('button.btn.primary', { type: 'button', onclick: () => askSchedule() }, icon('plus'), tr('New scheduled task')),
+      h('div.section', h('h2', tr('Planned by Vicar')), h('p', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')), state.plans.length ? planList() : h('p.faint', tr('Nothing is planned.'))),
     ];
   }
 
@@ -1269,10 +1276,12 @@ class SettingsModal {
             type: 'button',
             title: tr('Unpair {name}', { name: d.name }),
             'aria-label': tr('Unpair {name}', { name: d.name }),
-            onclick: async () => {
-              if (!confirm(tr('Unpair {name}? It stops getting notifications and has to be paired again.', { name: d.name }))) return;
-              await del(`/api/devices/${d.id}`).catch(toastError);
-            },
+            onclick: () =>
+              dialog(tr('Unpair phone'), h('p', tr('Unpair {name}? It stops getting notifications and has to be paired again.', { name: d.name })), {
+                submit: tr('Unpair'),
+                danger: true,
+                onSubmit: () => del(`/api/devices/${d.id}`),
+              }),
           },
           icon('trash'),
         ),
@@ -1330,10 +1339,23 @@ class SettingsModal {
   }
 
   // ------------------------------------------------------------ security
+  signOutEverywhere() {
+    const phones = h('input', { type: 'checkbox', checked: true });
+    dialog(tr('Sign out everywhere'), h('div', h('p', tr('All other browsers have to sign in again.')), h('label.row', { style: { gap: '8px' } }, phones, tr('Unpair all phones too'))), {
+      submit: tr('Sign out everywhere'),
+      danger: true,
+      onSubmit: async () => {
+        await post('/api/logout-everywhere', { phones: phones.checked });
+        toast(tr('Signed out everywhere else.'));
+      },
+    });
+  }
+
   render_security() {
     const cur = h('input.input', { type: 'password', autocomplete: 'current-password' });
     const next = h('input.input', { type: 'password', autocomplete: 'new-password', minLength: 10 });
     const msg = h('div');
+    const phones = h('input', { type: 'checkbox' });
     return [
       h(
         'div.callout',
@@ -1346,7 +1368,7 @@ class SettingsModal {
           onsubmit: async (ev) => {
             ev.preventDefault();
             try {
-              await post('/api/password', { current: cur.value, next: next.value });
+              await post('/api/password', { current: cur.value, next: next.value, phones: phones.checked });
               clear(msg, h('div.callout', tr('Password changed. Other devices were signed out.')));
               cur.value = next.value = '';
             } catch (err) {
@@ -1356,9 +1378,13 @@ class SettingsModal {
         },
         h('div.field', h('label', tr('Current password')), cur),
         h('div.field', h('label', tr('New password')), next, h('span.hint', tr('At least 10 characters.'))),
+        h('label.row', { style: { gap: '8px', marginBottom: '12px' } }, phones, tr('Unpair all phones too')),
         msg,
         h('button.btn.primary', { type: 'submit' }, tr('Change password')),
       ),
+      h('h3', tr('Sign out everywhere')),
+      h('p.muted', tr('Ends every other sign-in at once, for example after losing a device. This browser stays signed in.')),
+      h('button.btn', { type: 'button', onclick: () => this.signOutEverywhere() }, icon('logout'), tr('Sign out everywhere')),
     ];
   }
 }

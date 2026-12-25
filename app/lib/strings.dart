@@ -91,5 +91,8 @@ const _de = <String, String>{
   'This phone is no longer paired with Vicar.': 'Dieses Handy ist nicht mehr mit Vicar gekoppelt.',
   'Pair again': 'Neu koppeln',
   'Vicar needs the microphone to hear you.': 'Vicar braucht das Mikrofon, um dich zu hören.',
+  'Pair with this Vicar?': 'Mit diesem Vicar koppeln?',
+  'A link wants to pair this phone with {address}. Continue only if that is your Vicar.':
+      'Ein Link möchte dieses Handy mit {address} koppeln. Fahr nur fort, wenn das dein Vicar ist.',
   'Could not save: {error}': 'Konnte nicht speichern: {error}',
 };

@@ -1,3 +1,4 @@
+import { ownZone } from './clock.js';
 import { h, clear, icon, debounce } from './dom.js';
 import { get, post, put, Socket } from './api.js';
 import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, allSessions, brainLabel, findSession, tildify, folderName, inApp } from './store.js';
@@ -16,7 +17,7 @@ import { MemoryView } from './views/memory.js';
 import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
 import { openUsage } from './views/usage.js';
 import { openSettings } from './views/settings.js';
-import { pruneDrafts } from './drafts.js';
+import { draftText, keepText, pruneDrafts } from './drafts.js';
 import { getLanguage, setLanguage, tr } from './i18n.js';
 
 const root = document.getElementById('root');
@@ -121,16 +122,22 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'plans', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
 async function enterApp() {
-  applyBoot(await get('/api/bootstrap'));
+  applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
 
   socket = new Socket({
     onMessage: handleMessage,
     onAudio: (buf) => voice.speaker.playFrame(buf),
+    onSignedOut: (unsent) => {
+      // What did not get through is in the message box again after signing in.
+      const said = unsent.map((m) => JSON.parse(m)).filter((m) => m.type === 'say').map((m) => m.text);
+      if (said.length) keepText('orchestrator', [...said, draftText('orchestrator')].filter(Boolean).join('\n'));
+      location.reload();
+    },
     onStatus: (s) => {
       set('socket', s);
       if (s === 'open') {
@@ -174,7 +181,7 @@ async function enterApp() {
 
 async function refresh() {
   try {
-    applyBoot(await get('/api/bootstrap'));
+    applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
   } catch (err) {
     if (err.status === 401) location.reload();
   }
@@ -239,6 +246,9 @@ function handleMessage(msg) {
       break;
     case 'questions':
       set('questions', msg.questions);
+      break;
+    case 'plans':
+      set('plans', msg.plans);
       break;
     case 'schedules':
       set('schedules', msg.schedules);

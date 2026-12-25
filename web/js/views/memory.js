@@ -3,6 +3,7 @@ import { get, post, put, del } from '../api.js';
 import { state, on } from '../store.js';
 import { saveSettings } from '../main.js';
 import { toast, toastError } from '../toast.js';
+import { dialog } from '../dialog.js';
 import { tr } from '../i18n.js';
 
 const KIND_LABEL = { preference: 'Preference', rule: 'Rule', fact: 'Fact', note: 'Note', playbook: 'Playbook' };
@@ -91,10 +92,51 @@ export class MemoryView {
       ),
       h('div.section', h('h2', tr('Playbooks')), h('p', tr('Step-by-step workflows Vicar picked up. It knows their titles and looks up the steps when one fits.')), playbooks.length ? playbooks.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
       h('div.section', h('h2', tr('Notes')), h('p', tr('Shown to Vicar when your words touch them.')), notes.length ? notes.map((i) => this.itemEl(i)) : h('p.faint', tr('None yet.'))),
+      this.pagesEl(),
       this.projectsEl(),
       this.ledgerEl(),
       archived.length ? h('div.section', h('h2', tr('Archived')), h('p', tr('Unused or unhelpful items fade out here. Restore any of them.')), archived.map((i) => this.itemEl(i, { archived: true }))) : null,
     );
+  }
+
+  /** The second brain: Markdown notes Vicar opens only when it needs one. */
+  pagesEl() {
+    const pages = this.data.pages ?? [];
+    return h(
+      'div.section',
+      h('h2', tr('Second brain')),
+      h('p', tr('Longer notes that cost nothing until Vicar opens one. They are Markdown files with [[links]], so Obsidian can open the folder too (data/notes).')),
+      pages.length
+        ? pages.map((p) =>
+            h(
+              'div.mem-item',
+              h('div.body', h('div', p.title), h('div.meta', h('span.faint', { style: { fontSize: '12px' } }, [timeAgo(p.at), p.links.length ? `→ ${p.links.join(', ')}` : null].filter(Boolean).join(' · ')))),
+              h(
+                'div.actions',
+                h('button.icon-btn', { title: tr('Edit'), 'aria-label': tr('Edit'), onclick: () => this.editPage(p.title) }, icon('edit')),
+                h('button.icon-btn', { title: tr('Delete'), 'aria-label': tr('Delete'), onclick: () => dialog(tr('Delete this note?'), h('p', p.title), { submit: tr('Delete'), danger: true, onSubmit: () => del(`/api/notes/${encodeURIComponent(p.title)}`) }) }, icon('trash')),
+              ),
+            ),
+          )
+        : h('p.faint', tr('None yet.')),
+      h('button.btn', { type: 'button', onclick: () => this.editPage() }, icon('plus'), tr('New note')),
+    );
+  }
+
+  async editPage(name = null) {
+    try {
+      const note = name ? await get(`/api/notes/${encodeURIComponent(name)}`) : { title: '', text: '' };
+      const title = h('input.input', { value: note.title, maxLength: 80, required: true, disabled: Boolean(name) });
+      const text = h('textarea.input', { rows: 16, required: true }, note.text);
+      dialog(name ?? tr('New note'), h('div', name ? null : h('div.field', h('label', tr('Title')), title), h('div.field', h('label', tr('Text')), text)), {
+        onSubmit: () => {
+          if (!name && this.data.pages.some((p) => p.title.toLowerCase() === title.value.trim().toLowerCase())) throw new Error(tr('There is already a note with this title.'));
+          return put(`/api/notes/${encodeURIComponent(title.value.trim())}`, { text: text.value, ...(name ? {} : { fresh: true }) });
+        },
+      });
+    } catch (err) {
+      toastError(err);
+    }
   }
 
   /** Whether it learns at all: when it last looked back, and what came of it. */
@@ -276,8 +318,13 @@ export class MemoryView {
           onsubmit: async (ev) => {
             ev.preventDefault();
             const body = Object.fromEntries(Object.entries(fields).map(([k, el]) => [k, el.value]));
-            await this.patch(i.id, body);
+            try {
+              await put(`/api/memory/${i.id}`, body);
+            } catch (err) {
+              return toastError(err); // what you wrote stays open
+            }
             close();
+            this.load();
           },
         },
         h('h4', tr('Edit: {kind}', { kind: tr(KIND_LABEL[i.kind] ?? 'item') })),

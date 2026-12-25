@@ -205,7 +205,7 @@ export class KrokoService extends EventEmitter {
       });
       child.on('exit', (code, signal) => {
         clearTimeout(timer);
-        if (this.child !== child) return;
+        if (this.child !== child) return reject(new Error('Speech recognizer stopped')); // whoever still waits for it
         this.child = null;
         this.loading = null;
         if (signal !== 'SIGTERM') {

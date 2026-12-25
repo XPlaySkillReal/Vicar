@@ -32,6 +32,39 @@ function splitLabel(o) {
   return { label: o.label, note: '' };
 }
 
+/**
+ * Question cards that stand until their question changes: drawing the page
+ * around them anew must not take away what you are typing into one.
+ */
+export class QuestionCards {
+  constructor() {
+    this.kept = new Map(); // session id -> { key, el }
+  }
+
+  card(q, opts = {}) {
+    // `auto` counts down; everything else makes it another card.
+    const key = JSON.stringify({ ...q, auto: undefined });
+    const kept = this.kept.get(q.sessionId);
+    if (kept?.key === key) {
+      kept.el.countdown(q.auto ?? null);
+      return kept.el;
+    }
+    const el = questionCard(q, opts);
+    this.kept.set(q.sessionId, { key, el });
+    return el;
+  }
+
+  /** Draw with `draw`, keeping only the cards of `questions` and the focus. */
+  redraw(questions, draw) {
+    const open = new Set(questions.map((q) => q.sessionId));
+    for (const id of this.kept.keys()) if (!open.has(id)) this.kept.delete(id);
+    const focused = document.activeElement;
+    draw();
+    // Moving an element takes the focus out of it.
+    if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
+  }
+}
+
 /** A diff with its added and removed lines marked. */
 function diffEl(text) {
   return h(
@@ -148,7 +181,7 @@ export function questionCard(q, { compact = false, showLabel = true, keys = fals
     if (busy) return;
     setBusy(true, chosen);
     try {
-      const res = await post('/api/questions/answer', { session: q.sessionId, expect: q.options.map((o) => o.label), ...body });
+      const res = await post('/api/questions/answer', { session: q.sessionId, id: q.id, ...body });
       card.classList.replace('sending', 'answered');
       toast(tr('Answered “{choice}”.', { choice: res.answered }));
     } catch (err) {

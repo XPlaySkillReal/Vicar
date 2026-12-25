@@ -16,6 +16,7 @@ const BUSY_WAIT_MS = 400;
 // vim switch them to another form). Typed text before them goes first.
 const ARROWS = { A: 'up', B: 'down', C: 'right', D: 'left' };
 const SETTLE_MS = 25;
+const MAX_LINE = 16 * 1024 * 1024; // of one message; more is no herdr
 
 const clamp = (v, min, max, or) => (Number.isFinite(Number(v)) && v !== null ? Math.min(max, Math.max(min, Math.round(Number(v)))) : or);
 
@@ -96,6 +97,10 @@ export class LiveTerminal {
       proc.stdout.on('data', (chunk) => {
         const lines = (buf + decoder.write(chunk)).split('\n');
         buf = lines.pop();
+        if (buf.length > MAX_LINE) {
+          buf = '';
+          return proc.kill();
+        }
         for (const line of lines) {
           let msg;
           try {
@@ -103,10 +108,10 @@ export class LiveTerminal {
           } catch {
             continue;
           }
-          if (msg.type === 'terminal.frame' && msg.bytes) {
+          if (msg?.type === 'terminal.frame' && typeof msg.bytes === 'string') {
             drawn = true;
             if (!this.closed) this.onData(msg.bytes);
-          } else if (msg.type === 'terminal.closed') reason = String(msg.reason ?? '');
+          } else if (msg?.type === 'terminal.closed') reason = String(msg.reason ?? '');
         }
       });
       proc.onExit(() => {

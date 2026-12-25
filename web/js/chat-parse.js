@@ -728,7 +728,10 @@ export function reflow(lines) {
  * Markdown blocks of a message: paragraphs, headings, lists, code, tables,
  * quotes and rules. Inline marks are left in the text (chat-view.js).
  */
-export function markdownBlocks(text) {
+const MAX_NESTING = 12; // quotes and lists in each other; deeper ones stay text
+
+export function markdownBlocks(text, depth = 0) {
+  if (depth > MAX_NESTING) return [{ t: 'p', text: String(text) }];
   const lines = String(text).split('\n');
   const out = [];
   let i = 0;
@@ -777,7 +780,7 @@ export function markdownBlocks(text) {
       flush();
       const q = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
-      out.push({ t: 'quote', blocks: markdownBlocks(q.join('\n')) });
+      out.push({ t: 'quote', blocks: markdownBlocks(q.join('\n'), depth + 1) });
     } else if (LIST_START.test(line)) {
       flush();
       const ordered = /\d/.test(LIST_START.exec(line)[2]);
@@ -801,7 +804,7 @@ export function markdownBlocks(text) {
           i++; // a loose list: blank lines between items
         } else break;
       }
-      out.push({ t: ordered ? 'ol' : 'ul', start: items[0]?.n ?? 1, items: items.map((it) => ({ text: it.text, sub: it.sub.length ? markdownBlocks(dedent(it.sub).join('\n')) : [] })) });
+      out.push({ t: ordered ? 'ol' : 'ul', start: items[0]?.n ?? 1, items: items.map((it) => ({ text: it.text, sub: it.sub.length ? markdownBlocks(dedent(it.sub).join('\n'), depth + 1) : [] })) });
     } else {
       para.push(trimmed);
       i++;

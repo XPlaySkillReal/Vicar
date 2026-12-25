@@ -5,7 +5,7 @@ import { parseChat } from '../chat-parse.js';
 import { blockEl } from '../chat-view.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, shownStatus, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
-import { questionCard } from './question-card.js';
+import { QuestionCards } from './question-card.js';
 import { usageStrip } from './usage.js';
 import { askCloseSession } from './close-session.js';
 import { renameButton } from './rename-session.js';
@@ -263,8 +263,12 @@ export class SessionView {
   renderAsk() {
     const q = (state.questions ?? []).find((x) => x.sessionId === this.id);
     // Its own screen is right above: no need to repeat an unreadable one.
-    this.card = q ? questionCard({ ...q, screen: '' }, { showLabel: false, keys: matchMedia('(pointer: fine)').matches }) : null;
-    clear(this.askBox, this.card);
+    this.cards ??= new QuestionCards();
+    this.cards.redraw(q ? [q] : [], () => {
+      const card = q ? this.cards.card({ ...q, screen: '' }, { showLabel: false, keys: matchMedia('(pointer: fine)').matches }) : null;
+      if (card === this.card && card?.isConnected) return;
+      clear(this.askBox, (this.card = card));
+    });
     // The card stands in for the agent's own dialog in the chat.
     this.chatLive.classList.toggle('carded', Boolean(q?.options.length));
   }
@@ -657,7 +661,9 @@ export class SessionView {
 
   async send() {
     const text = this.box.value;
-    if (!text.trim() && !this.tray.hasFiles()) return;
+    // Enter again while the last one is on its way would send it twice.
+    if (this.sending || (!text.trim() && !this.tray.hasFiles())) return;
+    this.sending = true;
     this.sendBtn.disabled = true;
     try {
       await this.tray.settled();
@@ -673,6 +679,7 @@ export class SessionView {
       if (err.code === 'agent_blocked') toast(tr('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).'), { level: 'warn' });
       else toastError(err);
     } finally {
+      this.sending = false;
       this.sendBtn.disabled = false;
       this.box.focus();
     }
@@ -707,7 +714,9 @@ export class SessionView {
 
   async sendLater() {
     const text = this.box.value;
+    if (this.sending) return;
     if (!text.trim() && !this.tray.hasFiles()) return this.box.focus();
+    this.sending = true;
     this.laterBtn.disabled = true;
     try {
       await this.tray.settled();
@@ -719,6 +728,7 @@ export class SessionView {
     } catch (err) {
       toastError(err);
     } finally {
+      this.sending = false;
       this.laterBtn.disabled = false;
       this.box.focus();
     }

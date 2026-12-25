@@ -29,4 +29,33 @@ jobs:
       # The speech engines are optional and large; the tests do without them.
       - run: npm ci --omit=optional
       - run: npm run check
+      # Includes the page in the runner's own Chrome (test/browser.test.js).
       - run: npm test
+
+  phone-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  desktop-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

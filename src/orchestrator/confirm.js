@@ -17,6 +17,8 @@ const NO = [
   'no', 'nope', 'nah', 'cancel', 'stop', 'wait', 'hold on', "don't", 'dont', 'do not', 'deny', 'abort', 'reject',
   'nein', 'nee', 'nö', 'abbrechen', 'abbruch', 'stopp', 'halt', 'warte', 'moment', 'lass', 'lass es', 'lieber nicht', 'nicht',
 ];
+// Words that may come with a no without asking for anything else.
+const AFTER_NO = ['it', 'that', 'this', 'do', 'please', 'not', 'yet', 'thanks', 'es', 'das', 'mach', 'mal', 'noch', 'sein', 'lieber', 'kurz', 'a', 'minute', 'second'];
 
 // Answers to "Send it anyway, or start a new session?": only these words, so a
 // task that happens to mention a new session is not mistaken for one.
@@ -43,7 +45,8 @@ export function heldAnswer(text, language = 'en') {
 const any = (words) => `(?:${words.join('|')})(?= |$)`;
 
 /**
- * 'yes' | 'no' | 'unclear' (starts like a yes, but says more) | null (something else).
+ * 'yes' | 'no' | 'unclear' (starts like a yes, but says more) | 'instead'
+ * (a no that says more: "no, run the tests first") | null (something else).
  */
 export function confirmationAnswer(text, language = 'en') {
   const said = String(text ?? '')
@@ -53,7 +56,7 @@ export function confirmationAnswer(text, language = 'en') {
     .trim();
   const yes = YES[language] ?? YES.en;
   const filler = FILLER[language] ?? FILLER.en;
-  if (new RegExp(`^${any(NO)}`).test(said)) return 'no';
+  if (new RegExp(`^${any(NO)}`).test(said)) return new RegExp(`^(?:${any([...NO, ...filler, ...AFTER_NO])} ?)+$`).test(said) ? 'no' : 'instead';
   const onlyAgreement = new RegExp(`^(?:${any([...yes, ...filler])} ?)+$`).test(said);
   if (onlyAgreement && new RegExp(`(?:^| )${any(yes)}`).test(said)) return 'yes';
   return new RegExp(`^${any(yes)}`).test(said) ? 'unclear' : null;

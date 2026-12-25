@@ -32,12 +32,16 @@ export const post = (p, b = {}) => api('POST', p, b);
 export const put = (p, b = {}) => api('PUT', p, b);
 export const del = (p) => api('DELETE', p);
 
+// What is still meant once the connection is back; the rest is about this moment, or sent anew then.
+const KEPT = new Set(['say', 'confirm', 'held', 'seen']);
+
 /** Auto-reconnecting WebSocket. onMessage(json), onAudio(ArrayBuffer). */
 export class Socket {
-  constructor({ onMessage, onAudio, onStatus }) {
+  constructor({ onMessage, onAudio, onStatus, onSignedOut }) {
     this.onMessage = onMessage;
     this.onAudio = onAudio;
     this.onStatus = onStatus;
+    this.onSignedOut = onSignedOut;
     this.ws = null;
     this.retry = 0;
     this.pending = [];
@@ -65,14 +69,21 @@ export class Socket {
     ws.onclose = () => {
       this.onStatus?.('closed');
       const delay = Math.min(10000, 500 * 2 ** this.retry++);
-      setTimeout(() => this.connect(), delay);
+      setTimeout(() => this.again(), delay);
     };
+  }
+
+  /** Reconnect, unless this browser was signed out: then it could go on trying for ever. */
+  async again() {
+    const status = await get('/api/status').catch(() => null); // away: keep trying
+    if (status?.authenticated === false) this.onSignedOut?.(this.pending.splice(0));
+    else this.connect();
   }
 
   send(msg) {
     const data = typeof msg === 'string' || msg instanceof ArrayBuffer || ArrayBuffer.isView(msg) ? msg : JSON.stringify(msg);
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
-    else if (typeof data === 'string') this.pending.push(data);
+    else if (KEPT.has(msg?.type)) this.pending.push(data);
   }
 
   /** Only if it can go out this moment; says whether it did. */

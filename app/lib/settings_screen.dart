@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'link.dart';
 import 'net.dart';
+import 'pair_screen.dart' show confirmUnencrypted;
 import 'platform.dart';
 import 'strings.dart';
 
@@ -137,6 +138,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final server = normalizeAddress(entered);
     if (server == null) return _toast(t('That is not an address like 192.168.0.10:3077.'));
     if (server == widget.pairing.server) return;
+    // The phone's token would travel in the open.
+    if (server.scheme == 'http' && widget.pairing.server.scheme == 'https' && (!mounted || !await confirmUnencrypted(context))) return;
     setState(() => _checking = true);
     final api = VicarApi(server, token: widget.pairing.token, pin: widget.pairing.pin);
     try {

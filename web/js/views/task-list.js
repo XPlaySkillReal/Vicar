@@ -2,6 +2,7 @@
 // answered and how long it took. Part of the orchestrator view's side column.
 
 import { h, icon, timeAgo, duration } from '../dom.js';
+import { markdown } from '../chat-view.js';
 import { post } from '../api.js';
 import { state } from '../store.js';
 import { toastError } from '../toast.js';
@@ -30,7 +31,7 @@ function taskEl(t, open) {
     ),
     h('div.what', { title: t.text }, t.text),
     t.result
-      ? h('details.task-result', { open: unfolded.has(t.id), ontoggle: (ev) => (ev.target.open ? unfolded.add(t.id) : unfolded.delete(t.id)) }, h('summary', tr('Answer')), h('div.task-answer', t.result))
+      ? h('details.task-result', { open: unfolded.has(t.id), ontoggle: (ev) => (ev.target.open ? unfolded.add(t.id) : unfolded.delete(t.id)) }, h('summary', tr('Answer')), h('div.task-answer.cv-text', markdown(t.result)))
       : null,
     h('div.faint', { style: { fontSize: '12px' } }, [timeAgo(t.updatedAt), took].filter(Boolean).join(' · ')),
   );

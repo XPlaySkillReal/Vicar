@@ -27,9 +27,8 @@ export class Tasks {
 
   create({ sessionId, sessionLabel, text }) {
     // A new prompt to the same session supersedes the previous open task.
-    for (const t of this.items) {
-      if (t.sessionId === sessionId && (t.state === 'sent' || t.state === 'working')) t.state = 'superseded';
-    }
+    const before = this.items.filter((t) => t.sessionId === sessionId && (t.state === 'sent' || t.state === 'working')).map((t) => [t, t.state]);
+    for (const [t] of before) t.state = 'superseded';
     const task = {
       id: 't_' + randomToken(6),
       sessionId,
@@ -40,8 +39,18 @@ export class Tasks {
       updatedAt: Date.now(),
     };
     this.items.push(task);
+    this.replaced = { id: task.id, before };
     this.save();
     return task;
+  }
+
+  /** Its prompt never reached the agent: as if it had not been made. */
+  drop(id) {
+    const before = this.items.length;
+    this.items = this.items.filter((t) => t.id !== id);
+    if (this.items.length === before) return;
+    if (this.replaced?.id === id) for (const [t, state] of this.replaced.before) if (t.state === 'superseded') t.state = state;
+    this.save();
   }
 
   /** Apply an agent status transition. Returns the task it completed/blocked, if any. */

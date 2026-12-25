@@ -978,12 +978,14 @@ textarea.input {
   white-space: nowrap;
 }
 
-.ov-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
+.ov-text.folded {
+  max-height: 11em;
   overflow: hidden;
-  margin: 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+
+.ov-text {
   font-size: 14px;
   color: var(--text-soft);
   overflow-wrap: anywhere;
@@ -2132,8 +2134,6 @@ button.q-opt.q-decline:hover:not(:disabled) {
   max-height: 260px;
   margin-bottom: 6px;
   overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* ---------- session view ---------- */

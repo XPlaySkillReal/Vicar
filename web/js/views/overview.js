@@ -6,6 +6,7 @@ import { h, clear, icon, duration } from '../dom.js';
 import { state, on, allSessions, agentName, glyph, sessionTitle, findSession, folderName } from '../store.js';
 import { groupSessions } from '../find.js';
 import { questionCard } from './question-card.js';
+import { markdown } from '../chat-view.js';
 import { askNewSession } from './new-session.js';
 import { tr } from '../i18n.js';
 
@@ -16,6 +17,9 @@ export const sinceText = (s) => (s.since ? tr('for {time}', { time: duration(Dat
 export function placeOf(s, machines = state.fleet.tree.length) {
   return [s.workspace.label, folderName(s.cwd, s.workspace.label), machines > 1 ? s.machine.label : null].filter(Boolean).join(' · ');
 }
+
+/** More than the card has room for: it fades out at the end. */
+const long = (text) => text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 65)), 0) > 7;
 
 export class OverviewView {
   constructor(ctx) {
@@ -122,7 +126,7 @@ export class OverviewView {
     return h(
       'article.ov-card.done',
       this.head(s),
-      task?.result ? h('p.ov-text', task.result) : null,
+      task?.result ? h(`div.ov-text.cv-text${long(task.result) ? '.folded' : ''}`, markdown(task.result)) : null,
       h(
         'div.row',
         h('button.btn.small', { type: 'button', onclick: () => this.open(s.id) }, tr('Read the answer')),

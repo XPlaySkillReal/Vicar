@@ -33,6 +33,9 @@ import { Orchestrator } from './orchestrator/orchestrator.js';
 import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
+import { Notes } from './memory/notes.js';
+import { Plans } from './orchestrator/plans.js';
+import { parseCli } from './orchestrator/cli.js';
 import { Souffleur } from './souffleur/souffleur.js';
 import { SouffleurStore } from './souffleur/store.js';
 import { claudeEngine } from './souffleur/engine.js';
@@ -44,7 +47,7 @@ import { Hub } from './hub.js';
 import { Devices } from './devices.js';
 import { Notifier } from './notify.js';
 import { setupPhones } from './phone.js';
-import { Router, SECURITY_HEADERS, parseCookies, readJsonBody, sameOrigin, sendJson, serveStatic } from './http/http.js';
+import { Router, SECURITY_HEADERS, parseCookies, readJsonBody, requestUrl, sameOrigin, sendFile, sendJson, serveStatic } from './http/http.js';
 import { loadTls } from './tls.js';
 import { randomToken } from './crypto.js';
 import { logger } from './log.js';
@@ -54,6 +57,14 @@ const log = logger('vicar');
 export const VERSION = '0.1.0';
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+const validZone = (zone) => {
+  try {
+    return Boolean(new Intl.DateTimeFormat('en-US', { timeZone: zone }));
+  } catch {
+    return false;
+  }
+};
 
 export async function createApp() {
   ensureDir(DATA_DIR);
@@ -107,7 +118,25 @@ export async function createApp() {
     store: new SouffleurStore(),
     engine,
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, file: paths.transcript });
+  const notes = new Notes();
+  // What the orchestrator planned: its commands, run at a time or when something comes true.
+  const plans = new Plans({
+    file: paths.plans,
+    fleet,
+    zone: () => settings.get().ui.zone || settings.get().notifications.quiet.zone || '',
+    execute: (plan) => orchestrator.runPlan(plan),
+    obstacle: (plan) => {
+      const { args } = parseCli(plan.argv, plan.stdin);
+      if (plan.command === 'send' || plan.command === 'later') {
+        const s = fleet.sessions().find((x) => x.id === args.session);
+        if (s?.status === 'working' || s?.status === 'blocked') return tr('The last run is still working.');
+        return s ? nearLimit({ kind: s.agent, machine: s.machineId }) : null;
+      }
+      if (plan.command !== 'start') return null;
+      return nearLimit({ kind: args.kind === 'default' ? '' : args.kind, machine: fleet.findMachine(args.machine)?.id });
+    },
+  });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, plans, notes, file: paths.transcript, audit: paths.audit });
   // The review has a model call of its own. Without Claude Code there, the
   // orchestrator's agent does it as a quiet message.
   const think = async (job) => {
@@ -137,8 +166,11 @@ export async function createApp() {
   // A new password makes every phone's seal of the vault key old (devices.js).
   vault.on('rekeyed', () => devices.forgetSeals());
   vault.on('locked', () => devices.sealed.clear());
+  // Whoever is signed out or unpaired also loses the connections they have open.
+  auth.on('revoked', () => hub.dropRevoked());
+  devices.on('removed', () => hub.dropRevoked());
   for (const ev of ['unlocked', 'locked']) vault.on(ev, () => hub.broadcast({ type: 'vault', unlocked: vault.unlocked }));
-  const notifier = new Notifier({ devices, may: (urgent) => mayInterrupt(settings.get().notifications.quiet, urgent) });
+  const notifier = new Notifier({ devices, file: paths.notify, may: (urgent) => mayInterrupt(settings.get().notifications.quiet, urgent) });
   let tlsCert = null; // set by listen(); the phone app pins it
 
   // --- live updates to browsers ---------------------------------------------
@@ -207,7 +239,7 @@ export async function createApp() {
     const ended = from === 'working' && (to === 'done' || to === 'idle');
     let read = null;
     const reply = () => (read ??= replyOf(session));
-    if (ended && task) reply().then((r) => tasks.setResult(task.id, r.text), (err) => log.warn(`reading the reply of ${session.id} failed: ${err.message}`));
+    if (ended && task) reply().then((r) => tasks.setResult(task.id, r.final), (err) => log.warn(`reading the reply of ${session.id} failed: ${err.message}`));
     phones.agentStatus(session, from, to, task);
     if (from === 'blocked' && to !== 'blocked') questions.clear(session.id);
     if (to === 'blocked') {
@@ -258,6 +290,25 @@ export async function createApp() {
     await machine.refresh().catch(() => {});
   }
 
+  /** Its usage limit is nearly used up, as last read: the rest is for you. */
+  function nearLimit(s) {
+    const kind = s.kind || settings.get().sessions.agent || 'claude';
+    const account = usage.list().accounts.find((a) => a.machineId === (s.machine || 'local') && a.kind === kind);
+    const full = account?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && (!l.scope || /^all models$/i.test(l.scope)));
+    return full ? tr('Its usage limit is nearly used up.') : null;
+  }
+
+  plans.on('change', (list) => hub.broadcast({ type: 'plans', plans: list }));
+  plans.on('trouble', ({ plan, text }) => {
+    if (orchestrator.canReport()) return orchestrator.planTrouble(plan, text);
+    const title = tr('A plan did not work out');
+    notice(`${title}: ${text}`, { speak: false, level: 'warn' });
+    notifier.send({ kind: 'tasks', keep: true, key: `p:${plan.id}`, title, body: `${text}\n${plan.what.slice(0, 120)}` });
+  });
+  // A planned reminder also reaches the phone, in quiet hours too: you picked the time.
+  orchestrator.on('reminder', ({ plan, text }) => notifier.send({ asked: true, kind: 'tasks', key: `p:${plan.id}`, title: tr('Reminder'), body: text }));
+  notes.on('change', () => hub.broadcast({ type: 'memory.changed' }));
+
   const schedules = new Schedules({
     file: paths.schedules,
     start: (s, onFail) => {
@@ -266,20 +317,14 @@ export async function createApp() {
     },
     status: (id) => fleet.sessions().find((x) => x.id === id && x.agent)?.status ?? null,
     close: closeSession,
-    // Its usage limit is nearly used up, as last read: the rest is for you.
-    obstacle: (s) => {
-      const kind = s.kind || settings.get().sessions.agent || 'claude';
-      const account = usage.list().accounts.find((a) => a.machineId === (s.machine || 'local') && a.kind === kind);
-      const full = account?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && !l.scope);
-      return full ? tr('Its usage limit is nearly used up.') : null;
-    },
+    obstacle: nearLimit,
   });
   schedules.on('change', (list) => hub.broadcast({ type: 'schedules', schedules: list }));
   schedules.on('trouble', ({ schedule, state, text, paused }) => {
     const title = state === 'failed' ? tr('A scheduled task failed') : tr('A scheduled task was skipped');
     const body = [text, paused ? tr('It is paused now, after three failures in a row.') : '', schedule.prompt.slice(0, 120)].filter(Boolean).join('\n');
     notice(`${title}: ${body}`, { speak: false, level: 'warn' });
-    notifier.send({ kind: 'tasks', key: `p:${schedule.id}`, title, body });
+    notifier.send({ kind: 'tasks', keep: true, key: `p:${schedule.id}`, title, body });
   });
 
   /** The last reply of a session, as its transcript or its screen has it. */
@@ -375,7 +420,7 @@ export async function createApp() {
     }
     setTimeout(() => questions.get(session.id) && questions.capture(where).catch(() => {}), 4000).unref?.();
 
-    if (noticedRecently(`${session.id}:blocked:${question.title}`)) return;
+    if (noticedRecently(`${session.id}:blocked:${question.id}`)) return;
     const n = settings.get().notifications;
     if (!n.announceBlocked) return;
     if (shouldReport(n, task)) {
@@ -385,7 +430,7 @@ export async function createApp() {
           (question.multi ? ` ${tr('Several can be ticked: answer {id} --pick "<numbers>".', at)}` : '')
         : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
       // Answered before the orchestrator gets to it (by you, or by itself): nothing to report.
-      const valid = () => questions.get(session.id)?.title === question.title;
+      const valid = () => questions.get(session.id)?.id === question.id;
       orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask()}`), {
         valid,
         label: tr('{label} on {machine} asks: {title}', { ...at, title: question.title }),
@@ -538,6 +583,8 @@ export async function createApp() {
           throw httpError(400, tr('That private key cannot be read: {error}', { error: err.message }));
         }
       } else if (type === 'password') {
+        // A saved password goes only to the server it was entered for.
+        if (!body.auth.password && prev.password && (moved || existing.username !== def.username)) throw httpError(400, tr('The address or user changed: enter the password again.'));
         def.auth.password = body.auth.password ? body.auth.password : prev.password;
         if (!def.auth.password) throw httpError(400, tr('Enter the password.'));
       } else if (type === 'vicar-key') {
@@ -547,7 +594,7 @@ export async function createApp() {
     } else if (kind === 'openssh') {
       def.target = String(body.target ?? '').trim();
       def.port = body.port ? Number(body.port) : undefined;
-      if (!def.target || /[\s;&|`$]/.test(def.target)) throw httpError(400, tr('Enter an SSH target like user@host or a Host alias from ~/.ssh/config.'));
+      if (!def.target || def.target.startsWith('-') || /[\s;&|`$]/.test(def.target)) throw httpError(400, tr('Enter an SSH target like user@host or a Host alias from ~/.ssh/config.'));
     }
     return def;
   }
@@ -581,6 +628,7 @@ export async function createApp() {
       cache: cache.list(),
       later: later.list(),
       schedules: schedules.list(),
+      plans: plans.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       souffleur: souffleur.publicState(),
@@ -625,6 +673,7 @@ export async function createApp() {
     '/api/setup',
     async (ctx) => {
       const token = await auth.setup(ctx.body.password);
+      devices.removeAll(); // phones from before a reset
       ctx.setSession(token);
       fleet.syncFromVault();
       return { ok: true };
@@ -651,22 +700,36 @@ export async function createApp() {
     return { unlocked: vault.unlocked };
   });
 
+  // Everyone out: every browser, and the phones too if you say so.
+  r.on('POST', '/api/logout-everywhere', (ctx) => {
+    if (ctx.body.phones === true) devices.removeAll();
+    auth.signOutAll();
+    if (!ctx.device) ctx.setSession(auth.createSession());
+    return { ok: true };
+  });
+
   r.on('POST', '/api/logout', (ctx) => {
     auth.logout(ctx.token);
     ctx.clearSession();
     return { ok: true };
   });
 
-  r.on('GET', '/api/bootstrap', () => bootstrap());
+  r.on('GET', '/api/bootstrap', (ctx) => {
+    // The clock the orchestrator plans by is yours, not the server's.
+    const zone = ctx.query.get('zone');
+    if (zone && zone !== settings.get().ui.zone && validZone(zone)) settings.update({ ui: { zone } });
+    return bootstrap();
+  });
 
   // Answer an agent's question by choosing one of its options (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
-    const { session, option, expect, text, pick } = ctx.body ?? {};
+    const { session, option, id, text, pick } = ctx.body ?? {};
     const picks = Array.isArray(pick) && pick.length <= 50 && pick.every(Number.isInteger) ? pick : undefined;
     if (typeof session !== 'string' || (!Number.isInteger(option) && !picks)) throw httpError(400, 'session and option (or pick) are required');
     try {
       const res = await questions.answer(session, option, {
-        expect: Array.isArray(expect) ? expect.map(String) : undefined,
+        // Without one (an old page): not the question that is open now, whatever it is.
+        id: typeof id === 'string' ? id : 'unknown',
         text: typeof text === 'string' ? text : undefined,
         pick: picks,
       });
@@ -812,7 +875,8 @@ export async function createApp() {
   });
 
   r.on('POST', '/api/password', async (ctx) => {
-    const token = await auth.changePassword(ctx.body.current, ctx.body.next);
+    const token = await auth.changePassword(ctx.body.current, ctx.body.next, ctx.ip);
+    if (ctx.body.phones === true) devices.removeAll();
     ctx.setSession(token);
     return { ok: true };
   });
@@ -838,7 +902,10 @@ export async function createApp() {
     return { ok: true };
   });
 
-  // Scheduled tasks. Only you make them: the orchestrator has no tool for it.
+  // What the orchestrator planned (vicar plan).
+  r.on('DELETE', '/api/plans/:id', (ctx) => ({ ok: plans.remove(ctx.params.id) }));
+
+  // Scheduled tasks. These you make yourself; the orchestrator has its plans.
   const scheduleCall = (fn) => {
     try {
       const schedule = fn();
@@ -934,7 +1001,7 @@ export async function createApp() {
       'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
       'cache-control': 'private, max-age=86400',
     });
-    fs.createReadStream(attachments.file(meta.id)).pipe(ctx.res);
+    sendFile(attachments.file(meta.id), ctx.res);
   });
   r.on('DELETE', '/api/attachments/:id', (ctx) => {
     orchestrator.detach(ctx.params.id);
@@ -1010,7 +1077,22 @@ export async function createApp() {
   });
 
   // Memory
-  r.on('GET', '/api/memory', () => memory.publicState());
+  r.on('GET', '/api/memory', () => ({ ...memory.publicState(), pages: notes.publicState() }));
+  // The second brain: a note's text only when you open it.
+  const noteCall = (fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      throw httpError(400, err.message);
+    }
+  };
+  r.on('GET', '/api/notes/:title', (ctx) => {
+    const note = notes.get(ctx.params.title);
+    if (!note) throw httpError(404, tr('That note is gone.'));
+    return { title: note.title, text: note.text };
+  });
+  r.on('PUT', '/api/notes/:title', (ctx) => noteCall(() => notes.write(ctx.params.title, ctx.body.text, { replace: true, fresh: ctx.body.fresh === true })));
+  r.on('DELETE', '/api/notes/:title', (ctx) => ({ ok: notes.remove(ctx.params.title) }));
   r.on('POST', '/api/memory', (ctx) => {
     const b = ctx.body;
     const res = memory.add({ kind: b.kind, text: b.text, title: b.title, when: b.when, steps: b.steps, actor: 'user' });
@@ -1132,9 +1214,19 @@ export async function createApp() {
 
   // --- server -----------------------------------------------------------------
 
+  /** Nothing a client sends may end the process: whatever goes wrong becomes its answer. */
   async function handle(req, res) {
+    try {
+      await answer(req, res);
+    } catch (err) {
+      if (!err.status) log.warn(`${req.method} ${req.url}: ${err.message}`);
+      sendJson(res, err.status ?? 500, { error: err.message });
+    }
+  }
+
+  async function answer(req, res) {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
-    const url = new URL(req.url, 'http://x');
+    const url = requestUrl(req);
     if (!url.pathname.startsWith('/api/')) return serveStatic(WEB_DIR, req, res);
 
     const cookies = parseCookies(req.headers.cookie);
@@ -1194,7 +1286,16 @@ export async function createApp() {
     tlsCert = tls?.cert ?? null;
     const server = useTls ? https.createServer(tls, handle) : http.createServer(handle);
     server.on('upgrade', (req, socket, head) => {
-      const url = new URL(req.url, 'http://x');
+      socket.on('error', () => {}); // gone before it was answered
+      try {
+        upgrade(req, socket, head);
+      } catch (err) {
+        if (!err.status) log.warn(`${req.url}: ${err.message}`);
+        socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      }
+    });
+    const upgrade = (req, socket, head) => {
+      const url = requestUrl(req);
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
       const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const device = bearer ? devices.verify(bearer) : null;
@@ -1203,12 +1304,13 @@ export async function createApp() {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         return socket.destroy();
       }
-      hub.handleUpgrade(req, socket, head);
-    });
+      hub.handleUpgrade(req, socket, head, () => (device ? Boolean(devices.get(device.id)) : auth.validate(token)));
+    };
     await orchestrator.start();
     fleet.start();
     schedules.begin();
-    await new Promise((resolve) => server.listen(port, host, resolve));
+    plans.begin();
+    await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
     if (!auth.isSetUp()) log.info('First start: open the page to create your Vicar password.');
@@ -1218,6 +1320,7 @@ export async function createApp() {
   async function shutdown() {
     later.close();
     schedules.stop();
+    plans.stop();
     reflector.stop();
     notifier.closeAll();
     hub.closeAll();

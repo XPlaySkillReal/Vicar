@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Vicar command line.
 //   vicar                 start the server
-//   vicar reset-password  forget the password AND the encrypted vault (machines, keys)
+//   vicar reset-password  forget the password, the encrypted vault (machines, keys) AND the paired phones
 //   vicar help
 
 import fs from 'node:fs';
 import readline from 'node:readline/promises';
 import { DATA_DIR, paths } from '../src/config.js';
+import { logger } from '../src/log.js';
 
 const cmd = process.argv[2] ?? 'start';
 
@@ -15,7 +16,7 @@ if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
 
 Usage:
   vicar                  Start the server (default https://localhost:3077)
-  vicar reset-password   Delete the password and the encrypted vault, then set up again
+  vicar reset-password   Delete the password, the encrypted vault and all paired phones, then set up again
   vicar help             Show this help
 
 Environment:
@@ -35,21 +36,21 @@ Data directory: ${DATA_DIR}`);
 if (cmd === 'reset-password') {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const answer = await rl.question(
-    'This deletes your Vicar password and the encrypted vault (saved machines, SSH keys). Type "reset" to continue: ',
+    'This deletes your Vicar password and the encrypted vault (saved machines, SSH keys), and unpairs all phones. Type "reset" to continue: ',
   );
   rl.close();
   if (answer.trim() !== 'reset') {
     console.log('Cancelled.');
     process.exit(1);
   }
-  for (const f of [paths.auth, paths.vault]) {
+  for (const f of [paths.auth, paths.vault, paths.devices]) {
     try {
       fs.rmSync(f);
     } catch {
       /* not there */
     }
   }
-  console.log('Done. Start Vicar and open the page to set a new password.');
+  console.log('Done. Restart Vicar and open the page to set a new password.');
   process.exit(0);
 }
 
@@ -61,6 +62,11 @@ if (cmd !== 'start') {
 const { createApp } = await import('../src/app.js');
 const app = await createApp();
 await app.listen();
+
+// A mistake somewhere must not take the connections to all machines down with
+// it: after a restart the vault stays locked until someone signs in.
+const log = logger('vicar');
+for (const ev of ['uncaughtException', 'unhandledRejection']) process.on(ev, (err) => log.error(`${ev}: ${err?.stack ?? err}`));
 
 let stopping = false;
 for (const sig of ['SIGINT', 'SIGTERM']) {

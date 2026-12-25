@@ -70,6 +70,17 @@ export class Vault extends EventEmitter {
     }
   }
 
+  /** Whether this key opens the vault as it is on disk. */
+  opensWith(key) {
+    try {
+      const box = readJson(this.file, null);
+      if (box) decryptJson(Buffer.from(key), box);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Open the vault with a seal; false when the seal does not open it. */
   unlockSealed(wrappingKey, box) {
     if (this.unlocked) return true;
@@ -95,9 +106,15 @@ export class Vault extends EventEmitter {
   /** Re-encrypt with a new key (password change). Returns the box written. */
   rekey(newKey) {
     this.requireUnlocked();
-    this.key.fill(0);
+    const old = this.key;
     this.key = Buffer.from(newKey);
-    this.persist();
+    try {
+      this.persist();
+    } catch (err) {
+      this.key = old; // what is on disk still has the old one
+      throw err;
+    }
+    old.fill(0);
     this.emit('rekeyed');
   }
 

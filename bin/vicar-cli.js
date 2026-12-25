@@ -3,7 +3,7 @@
 // runs it in its shell (Vicar writes a small wrapper into the agent's folder);
 // it sends the arguments to Vicar on 127.0.0.1 and prints the answer.
 //   vicar-cli.js <config.json> <command> [args...]
-// A lone "-" argument stands for text read from stdin.
+// A lone "-" argument (or --option=-) stands for text read from stdin.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -22,7 +22,7 @@ try {
   fail('this command only works inside the orchestrator session Vicar started.');
 }
 
-const stdin = argv.includes('-') ? fs.readFileSync(0, 'utf8') : undefined;
+const stdin = argv.some((a) => a === '-' || /^--[\w-]+=-$/.test(a)) ? fs.readFileSync(0, 'utf8') : undefined;
 const body = JSON.stringify({ argv, stdin });
 const url = new URL(conf.url);
 const req = http.request(

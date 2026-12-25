@@ -13,6 +13,22 @@ import 'platform.dart';
 import 'strings.dart';
 import 'theme.dart';
 
+/// Before anything secret goes to an address without TLS.
+Future<bool> confirmUnencrypted(BuildContext context) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(t('Unencrypted connection')),
+      content: Text(t('This Vicar runs without TLS: everything, including your password, travels unencrypted. Only continue at home or over a VPN.')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Cancel'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Continue'))),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key, required this.onPaired, this.link});
 
@@ -33,7 +49,23 @@ class _PairScreenState extends State<PairScreen> {
   void initState() {
     super.initState();
     final link = widget.link;
-    if (link != null) WidgetsBinding.instance.addPostFrameCallback((_) => _pairWithLink(link));
+    if (link != null) WidgetsBinding.instance.addPostFrameCallback((_) => _openedWith(link));
+  }
+
+  /// Any page or app can open such a link: pair only if you meant to.
+  Future<void> _openedWith(PairingLink link) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t('Pair with this Vicar?')),
+        content: Text(t('A link wants to pair this phone with {address}. Continue only if that is your Vicar.', {'address': addressText(link.server)})),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Pair'))),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await _pairWithLink(link);
   }
 
   Future<void> _scan() async {
@@ -115,20 +147,7 @@ class _PairScreenState extends State<PairScreen> {
     return ok ?? false;
   }
 
-  Future<bool> _confirmUnencrypted() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('Unencrypted connection')),
-        content: Text(t('This Vicar runs without TLS: everything, including your password, travels unencrypted. Only continue at home or over a VPN.')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Continue'))),
-        ],
-      ),
-    );
-    return ok ?? false;
-  }
+  Future<bool> _confirmUnencrypted() => confirmUnencrypted(context);
 
   @override
   Widget build(BuildContext context) {

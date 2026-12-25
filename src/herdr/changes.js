@@ -1,8 +1,11 @@
 // What changed in a session's folder, from git: the files, the diff against
 // the last commit (new files included) and the last commits. Read only, with
 // one `sh` command on the agent's machine: here directly, elsewhere over
-// Vicar's own SSH connection. Helpers a project's git config could name
-// (external diffs, text converters, the file system monitor) stay off.
+// Vicar's own SSH connection. Looking must not run anything the project
+// brought: programs its git config could name (external diffs, text converters,
+// content filters, signature checks, hooks, the file system monitor, fetching
+// missing objects) stay off, submodules are not looked into, and a repository
+// hidden in a folder of another one does not count.
 
 import { execFile } from 'node:child_process';
 import { tr } from '../../web/js/i18n.js';
@@ -10,27 +13,37 @@ import { shQuote, shWrap } from '../shell.js';
 
 const MAX_DIFF = 400_000; // bytes
 const MAX_NEW_FILES = 60;
-const GIT = 'git -c core.fsmonitor=false -c core.quotePath=false -c color.ui=false --no-pager';
-const DIFF = '--no-ext-diff --no-textconv --no-color -M';
+const GIT = 'git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.quotePath=false -c color.ui=false -c log.showSignature=false -c safe.bareRepository=explicit --no-pager';
+const DIFF = '--no-ext-diff --no-textconv --no-color --ignore-submodules=dirty -M';
+// "$@": switches off every filter that is configured, by name (exit 6 for a
+// name that cannot be passed on; a filter must never run unnoticed).
+const FILTERS_OFF = [
+  'set --',
+  `names=$(${GIT} config --name-only --get-regexp '^filter\\..*\\.(clean|smudge|process|required)$' | sed 's/^filter\\.//; s/\\.[a-z]*$//' | sort -u)`,
+  "nl=$(printf '\\n.'); nl=${nl%.}; old=$IFS; IFS=$nl; set -f",
+  'for n in $names; do case "$n" in *[!A-Za-z0-9._-]*) exit 6 ;; esac; set -- "$@" -c "filter.$n.clean=" -c "filter.$n.smudge=" -c "filter.$n.process=" -c "filter.$n.required=false"; done',
+  'IFS=$old; set +f',
+];
+const SAFE_GIT = GIT.replace('git ', 'git "$@" ');
 const MARK = '\x1e'; // between the parts of the answer
 
 export function changesScript(dir, commit = null) {
   // "~" is for the shell on that machine to resolve.
   const folder = /^~(?=\/|$)/.test(dir) ? `"$HOME"${shQuote(dir.slice(1))}` : shQuote(dir);
-  const start = ['export GIT_OPTIONAL_LOCKS=0 LC_ALL=C', `cd ${folder} 2>/dev/null || exit 3`, 'command -v git >/dev/null 2>&1 || exit 4', `r=$(${GIT} rev-parse --show-toplevel 2>/dev/null) && cd "$r" || exit 5`];
+  const start = ['export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C', `cd ${folder} 2>/dev/null || exit 3`, 'command -v git >/dev/null 2>&1 || exit 4', `r=$(${GIT} rev-parse --show-toplevel 2>/dev/null) && cd "$r" && [ -e .git ] || exit 5`, ...FILTERS_OFF];
   const mark = "printf '\\036'";
-  if (commit) return [...start, `${GIT} show ${DIFF} --format= ${commit} -- | head -c ${MAX_DIFF + 1}`, 'exit 0'].join('\n');
+  if (commit) return [...start, `${SAFE_GIT} show ${DIFF} --format= ${commit} -- | head -c ${MAX_DIFF + 1}`, 'exit 0'].join('\n');
   return [
     ...start,
     'printf %s "$r"',
     mark,
-    `${GIT} status --porcelain=v1 -b -z`,
+    `${SAFE_GIT} status --porcelain=v1 -b -z --ignore-submodules=dirty`,
     mark,
-    `${GIT} log -n 10 --format='%h%x1f%ct%x1f%s' 2>/dev/null`,
+    `${SAFE_GIT} log -n 10 --format='%h%x1f%ct%x1f%s' 2>/dev/null`,
     mark,
     // Before the first commit there is no HEAD: compared with nothing.
     `b=$(${GIT} rev-parse -q --verify HEAD 2>/dev/null || ${GIT} hash-object -t tree /dev/null)`,
-    `{ ${GIT} diff ${DIFF} "$b" --; ${GIT} ls-files -o --exclude-standard | head -n ${MAX_NEW_FILES} | while IFS= read -r f; do ${GIT} diff ${DIFF} --no-index -- /dev/null "$f"; done; } | head -c ${MAX_DIFF + 1}`,
+    `{ ${SAFE_GIT} diff ${DIFF} "$b" --; ${GIT} ls-files -o --exclude-standard | head -n ${MAX_NEW_FILES} | while IFS= read -r f; do ${SAFE_GIT} diff ${DIFF} --no-index -- /dev/null "$f"; done; } | head -c ${MAX_DIFF + 1}`,
     'exit 0',
   ].join('\n');
 }
@@ -48,6 +61,7 @@ function friendly(err, dir) {
   if (code === 3) return new Error(tr('The folder {dir} is not there.', { dir }));
   if (code === 4) return new Error(tr('git is not installed on that machine.'));
   if (code === 5) return new Error(tr('{dir} is not in a git repository.', { dir }));
+  if (code === 6) return new Error(tr('The git filters of this project have names Vicar cannot switch off, so it does not look at its changes.'));
   return err;
 }
 

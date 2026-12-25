@@ -21,3 +21,15 @@ export function zonedNow(zone, now = new Date()) {
 
 /** The zone of this browser. */
 export const ownZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+
+/** The moment (ms) a clock in `zone` shows `minutes` since midnight on `day`. */
+export function zonedTime(zone, day, minutes) {
+  const wall = Date.parse(`${day}T00:00:00Z`) + minutes * 60_000;
+  let t = wall;
+  // Twice: the first guess may lie on the other side of a clock change.
+  for (let i = 0; i < 2; i++) {
+    const at = zonedNow(zone, new Date(t));
+    t += wall - (Date.parse(`${at.day}T00:00:00Z`) + at.minutes * 60_000);
+  }
+  return t;
+}

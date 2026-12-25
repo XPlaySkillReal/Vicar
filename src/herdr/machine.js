@@ -17,8 +17,27 @@ const STRUCTURE_EVENTS = [
 ];
 
 const EMPTY_SNAPSHOT = () => ({ workspaces: [], tabs: [], panes: [], agents: [] });
+const MAX_ITEMS = 5000; // of a kind in a snapshot
 const PROMPTS_KEPT = 30;
 const DIALOG_SETTLE_MS = 400; // a dialog may be drawn a moment after the status flips
+
+/**
+ * The part of a snapshot Vicar can work with. It comes from another machine:
+ * entries without an id, and fields that are no text where text belongs, are
+ * left out rather than believed.
+ */
+function entries(list, id) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((x) => x && typeof x === 'object' && typeof x[id] === 'string')
+    .slice(0, MAX_ITEMS)
+    .map((x) => {
+      const out = { ...x };
+      for (const k of TEXT_FIELDS) if (out[k] !== undefined && out[k] !== null && typeof out[k] !== 'string') delete out[k];
+      return out;
+    });
+}
+const TEXT_FIELDS = ['agent', 'agent_status', 'cwd', 'foreground_cwd', 'label', 'name', 'pane_id', 'tab_id', 'terminal_title', 'terminal_title_stripped', 'workspace_id'];
 
 export class Machine extends EventEmitter {
   /**
@@ -100,13 +119,14 @@ export class Machine extends EventEmitter {
     let backoff = 2000;
     while (!this.stopped) {
       let disconnected;
+      let transport = null;
       try {
         this.setStatus('connecting');
-        const transport = this.makeTransport();
+        transport = this.makeTransport();
         this.transport = transport;
         await transport.connect();
         const pong = await this.call('ping', {});
-        this.info = { version: pong.version, protocol: pong.protocol, ...transport.describe() };
+        this.info = { version: pong?.version, protocol: pong?.protocol, ...transport.describe() };
         await this.refresh();
         // Stopped or reconnected meanwhile (teardown dropped this transport): start over.
         if (this.transport !== transport) continue;
@@ -119,16 +139,22 @@ export class Machine extends EventEmitter {
           STRUCTURE_EVENTS.map((type) => ({ type })),
           () => this.scheduleRefresh(),
         );
+        if (this.transport !== transport) {
+          sub.close();
+          continue;
+        }
         this.subs.push(sub);
         sub.closed.then(() => this.wake?.());
         this.pollTimer = setInterval(() => this.refresh().catch(() => {}), 20000);
         this.setStatus('online');
-        this.log.info(`online (herdr ${pong.version})`);
+        this.log.info(`online (herdr ${pong?.version})`);
         backoff = 2000;
         await disconnected;
         if (!this.stopped) this.log.warn('connection lost');
       } catch (err) {
         if (this.stopped) break;
+        // Asked to reconnect while still connecting: at once, and it is no error.
+        if (transport && this.transport !== transport) continue;
         const code = err.code ?? null;
         if (err.fingerprint) this.lastSeenHostKey = err.fingerprint;
         this.setStatus('error', err.message, code);
@@ -177,13 +203,13 @@ export class Machine extends EventEmitter {
 
   async refresh() {
     const res = await this.call('session.snapshot', {});
-    const snap = res.snapshot ?? EMPTY_SNAPSHOT();
+    const snap = res?.snapshot ?? EMPTY_SNAPSHOT();
     const prev = new Map(this.snapshot.agents.map((a) => [a.pane_id, a]));
     this.snapshot = {
-      workspaces: snap.workspaces ?? [],
-      tabs: snap.tabs ?? [],
-      panes: snap.panes ?? [],
-      agents: snap.agents ?? [],
+      workspaces: entries(snap.workspaces, 'workspace_id'),
+      tabs: entries(snap.tabs, 'tab_id'),
+      panes: entries(snap.panes, 'pane_id'),
+      agents: entries(snap.agents, 'pane_id'),
     };
     for (const a of this.snapshot.agents) {
       const before = prev.get(a.pane_id);
@@ -254,7 +280,7 @@ export class Machine extends EventEmitter {
   onStatusEvent(data) {
     const paneId = data.pane_id;
     const to = data.agent_status;
-    if (!to || !this.snapshot.agents.some((a) => a.pane_id === paneId)) return this.scheduleRefresh();
+    if (typeof to !== 'string' || !to || !this.snapshot.agents.some((a) => a.pane_id === paneId)) return this.scheduleRefresh();
     // One pane's events in order: a look at its screen may sit between them.
     const next = (this.statusQueue.get(paneId) ?? Promise.resolve()).then(() => this.applyStatus(paneId, to)).catch((err) => this.log.debug('status', err.message));
     this.statusQueue.set(paneId, next);

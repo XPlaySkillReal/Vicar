@@ -18,7 +18,8 @@ There is deliberately no "remember me" unlock. A vault that unlocks itself on bo
 
 - HTTPS by default (self-signed or your own certificate). Microphone access requires a secure context anyway.
 - Session cookies: random 256-bit tokens, kept only in memory, `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS. Idle timeout is 7 days, absolute timeout 30 days.
-- Login is rate limited per client address with exponential backoff.
+- Login is rate limited per client address with exponential backoff; passwords are checked one after the other, so parallel guesses count too. Changing the password has the same limit.
+- **Sign out everywhere** (*Settings → Security*) ends every other sign-in and, if you like, unpairs all phones. Changing the password signs out the other browsers. Open connections of whoever lost access are closed at once.
 - Every state-changing request and every WebSocket upgrade must carry a matching `Origin` header (or none).
 - Strict Content-Security-Policy: no inline scripts, no third-party origins. Frame embedding is denied.
 
@@ -26,7 +27,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 
 ## Phone app
 
-- **Pairing** needs a one-time code from the signed-in web UI (8 characters, 10 minutes, single use) or the Vicar password; both are rate limited like the login. The code travels in the URL fragment, which browsers do not send to the server.
+- **Pairing** needs a one-time code from the signed-in web UI (8 characters, 10 minutes, single use) or the Vicar password; both are rate limited like the login. A phone cannot create codes for further phones. A `vicar://` link asks before the app pairs. The code travels in the URL fragment, which browsers do not send to the server.
 - **Device tokens** are 256-bit random values. Vicar stores only their SHA-256 and compares in constant time. A token is good for the phone's own settings, the notification stream and the normal API; unpairing (in the web UI or the app) revokes it at once and closes its stream.
 - **Opening the vault from the phone:** so that a phone shows the same machines as the web UI after a restart, its entry in `devices.json` holds the vault key sealed with AES-256-GCM under a key derived (HKDF-SHA256) from the secret half of its token. Vicar never stores that secret, only its SHA-256, which the sealing key cannot be derived from, so nothing on the server's disk opens the vault without the phone. The phone's next request after a restart opens it, as signing in would; the vault key stays in memory only. A password change drops every seal (the phones seal again on their next request), and unpairing a phone deletes its seal with its entry. A phone paired before this existed asks for the password once.
 - **On the phone**, Android keeps the token encrypted with an AES-256-GCM key in the Android Keystore (it never leaves the phone and is not backed up; app backups are off). iOS keeps it in the Keychain.
@@ -34,6 +35,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **Changing the address** in the app keeps the token and the pin: the new address must answer with the same certificate and accept the token before the app switches.
 - **The download** (`/api/app/android.apk`, `/api/app`) needs no sign-in, so a phone can fetch it from a QR code; it is the same public app as in the repository. Release builds are signed with the project's key, so Android installs updates only from the same signer.
 - **The app's proxy** listens on `127.0.0.1` only. Other apps on the phone could reach it, so every request must carry a random key that the app hands only to its web view (as an `HttpOnly` cookie); without it the proxy answers 403. The token itself never reaches the page.
+- **Buttons on notifications** need the phone to be unlocked (Android 12 and later).
 - **Notifications** carry the question or task text. They show on the lock screen according to the phone's own settings.
 
 ## Desktop app
@@ -53,7 +55,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - Remote herdr sockets are reached with OpenSSH stream-local forwarding, so nothing listens on a TCP port and nothing is installed on the remote side.
 - **Reading Claude Code's transcript** runs one fixed read-only `sh` command over the same connection (`wc` and `tail` on `~/.claude/projects/*/<session id>.jsonl`). The session id comes from herdr and must be a plain hex-and-dash id before it goes into the command. Only for sessions you open in the web UI, and only for Claude Code.
 - **Scheduled tasks** start agents without you being there, with the agent's normal permission questions. Only the web UI creates them, the orchestrator has no tool for it, and `src/schedules.js` limits how often they run.
-- **Changes** (what git says about a session's folder) also runs one fixed read-only `sh` command, only when you open that view, with external diff tools, text converters and the file system monitor of the project's git config switched off.
+- **Changes** (what git says about a session's folder) also runs one fixed read-only `sh` command, only when you open that view, with external diff tools, text converters, filters, hooks and the file system monitor of the project's git config switched off. A project whose filters cannot be switched off is not looked at.
 - "System ssh" machines leave all credentials to your OpenSSH setup. Vicar stores only the target name.
 
 ## The orchestrator's reach
@@ -62,7 +64,9 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **The `vicar` command** talks to Vicar's bridge on `127.0.0.1` only, with a random 256-bit bearer token. The token sits in a `0600` file in the agent's folder (`.vicar-cli.json` locally, `.vicar-auth` on a server, read by `curl -H @file`), never on a command line or in the instructions. A new token is issued whenever Vicar (re)writes that folder, and the old one stops working.
 - **Orchestrator on another machine:** Vicar writes the folder over its existing SSH connection and asks that server to forward a random port on its `127.0.0.1` back to Vicar's bridge (an SSH remote forward). Nothing listens on a public interface on either side. Other users on that server could reach the forwarded port, but not without the token.
 - **Answering an agent's question** happens only on your decision. A button in the UI answers directly. When the orchestrator answers with an option number in a turn you started (you just said what to pick), there is no second confirmation; in a turn Vicar started (an event), or with raw key presses, you confirm first. An answer is only sent if the dialog still shows the options you saw and the highlight is visibly on your choice.
-- **Other risky tools** (interrupting, closing a session, running a shell command) require your confirmation unless you turn that off.
+- **Other risky tools** (interrupting, closing a session, running a shell command, starting an agent with extra arguments) require your confirmation unless you turn that off.
+- **In a turn an event started**, where another agent's words may steer it, the orchestrator only proposes memories, and it cannot forget or rewrite any. `src/orchestrator/policy.js` holds these rules, `data/audit.jsonl` what it did.
+- **Codex as the orchestrator** runs without approval prompts, sandboxed to its own folder but with network access, which it needs to reach Vicar. Claude Code asks for everything except `vicar`.
 - **Memory** refuses to store text that looks like credentials or prompt injection, and refuses rules that would weaken confirmations or approve things automatically.
 - **The Souffleur** runs `claude -p` without tools, so text it rewrites cannot make it do anything; the result is checked before it is sent. Prompts and matching notes go to Anthropic through your own Claude Code account, like everything you give to Claude. Notes and learned rules that look like they contain credentials are refused, and so are learned rules that would weaken confirmations. A task that looks like it contains a secret is logged without its text.
 

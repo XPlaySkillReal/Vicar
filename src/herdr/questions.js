@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { agentStatus } from './pane.js';
-import { isDialog, parseQuestion, sameChoice, takesOwnWords } from './question.js';
+import { isDialog, parseQuestion, sameQuestion, takesOwnWords } from './question.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
 
@@ -18,6 +18,7 @@ export class Questions extends EventEmitter {
     this.fleet = fleet;
     this.open = new Map(); // session id -> question
     this.busy = new Map(); // session id -> running answer
+    this.shown = new Map(); // session id -> id of the question the orchestrator saw last
   }
 
   list() {
@@ -68,7 +69,9 @@ export class Questions extends EventEmitter {
       return { question: null, changed: true };
     }
     const prev = this.open.get(sessionId);
+    const id = parsed?.id ?? null;
     const q = {
+      id, // names what exactly is asked; an answer has to carry it
       sessionId,
       machineId: machine.id,
       paneId,
@@ -90,6 +93,7 @@ export class Questions extends EventEmitter {
       // The bottom of the screen, for questions Vicar cannot read as a choice.
       screen: parsed ? '' : tail(screen.text, 14),
       since: prev?.since ?? Date.now(),
+      asked: prev && prev.id === id ? prev.asked : Date.now(), // since when it is this question
     };
     const changed = !prev || signature(prev) !== signature(q);
     this.open.set(sessionId, q);
@@ -108,18 +112,19 @@ export class Questions extends EventEmitter {
   }
 
   clear(sessionId) {
+    this.shown.delete(sessionId);
     if (this.open.delete(sessionId)) this.emit('change');
   }
 
   /**
    * Choose option `index` (0-based), or, where several can be ticked, the
-   * options in `pick` (and `text`, your own words next to them). `expect` (the option labels the user saw, by default
-   * those of the open question) guards against a dialog that changed in the
-   * meantime.
+   * options in `pick` (and `text`, your own words next to them). `id`: the
+   * question the answer is meant for, by default the open one. Nothing is
+   * pressed when the screen asks something else by now.
    */
-  async answer(sessionId, index, { expect, text, pick } = {}) {
+  async answer(sessionId, index, { id, text, pick } = {}) {
     if (this.busy.has(sessionId)) throw new Error(tr('An answer for that session is already on its way.'));
-    const run = this.doAnswer(sessionId, index, { expect, text, pick }).finally(() => this.busy.delete(sessionId));
+    const run = this.doAnswer(sessionId, index, { id, text, pick }).finally(() => this.busy.delete(sessionId));
     this.busy.set(sessionId, run);
     return run;
   }
@@ -129,7 +134,7 @@ export class Questions extends EventEmitter {
    * is typed once the highlight is there and sent only if it shows up in place
    * of the option.
    */
-  async doAnswer(sessionId, index, { expect, text, pick }) {
+  async doAnswer(sessionId, index, { id, text, pick }) {
     const { machine, paneId } = this.locate(sessionId);
     const read = async () => {
       const s = await this.readScreen(machine, paneId);
@@ -138,8 +143,8 @@ export class Questions extends EventEmitter {
     const q = await read();
     if (!q?.options?.length) throw new Error(tr('There is no choice to make on its screen right now. Answer it in its terminal.'));
     const stored = this.open.get(sessionId);
-    const seen = expect ?? (stored?.options.length ? stored.options.map((o) => o.label) : null);
-    if (seen && !sameChoice(q, { options: seen.map((label) => ({ label })) })) {
+    const seen = id ?? stored?.id;
+    if (seen && q.id !== seen) {
       // Show what it asks now, so the next answer is about that.
       if (stored) await this.capture(whereOf(stored, machine, paneId));
       throw new Error(tr('The question has changed in the meantime. Look at it again.'));
@@ -195,7 +200,7 @@ export class Questions extends EventEmitter {
       for (let attempt = 0; attempt < 5 && !moved; attempt++) {
         await sleep(120 + attempt * 80);
         const now = await read();
-        if (now && sameChoice(now, q) && now.selected !== null && now.selected !== at) {
+        if (now && sameQuestion(now, q) && now.selected !== null && now.selected !== at) {
           at = now.selected;
           moved = true;
         }
@@ -268,7 +273,7 @@ export class Questions extends EventEmitter {
       for (let attempt = 0; attempt < 5 && !flipped; attempt++) {
         await sleep(120 + attempt * 80);
         const now = await read();
-        flipped = Boolean(now && sameChoice(now, q) && Boolean(now.options[k].checked) === want.has(k));
+        flipped = Boolean(now && sameQuestion(now, q) && Boolean(now.options[k].checked) === want.has(k));
         if (flipped) q.options = now.options;
       }
       if (!flipped) throw new Error(tr('The tick did not change on its screen, so nothing was sent. Answer it in its terminal.'));
@@ -293,7 +298,7 @@ export class Questions extends EventEmitter {
 
 /** What a question card shows, to tell whether it changed. */
 function signature(q) {
-  return JSON.stringify([q.title, q.screen, q.step, q.review, q.options.map((o) => [o.label, o.checked, o.typed])]);
+  return JSON.stringify([q.id, q.title, q.screen, q.step, q.review, q.options.map((o) => [o.label, o.checked, o.typed])]);
 }
 
 /** The `capture` argument for a question that is already open. */

@@ -82,8 +82,22 @@ export class HerdrBrain {
 
   /** Make sure the agent runs (start it, or adopt the one from an earlier run). */
   ensure() {
+    // The agent of the last conversation is still being closed: not that one.
+    if (this.resetting) return this.resetting.then(() => this.ensure());
     this.starting ??= this.attach().finally(() => (this.starting = null));
     return this.starting;
+  }
+
+  /** The agent runs, but its machine's connection was replaced: its `vicar` command leads nowhere. */
+  cutOff() {
+    if (!this.state) return false;
+    const machine = this.fleet.get(this.state.machineId);
+    if (machine?.status !== 'online') return false;
+    try {
+      return Boolean(this.hostFor(machine).cutOff?.());
+    } catch {
+      return false;
+    }
   }
 
   async attach() {
@@ -103,7 +117,7 @@ export class HerdrBrain {
     const restartKey = JSON.stringify([machine.id, kind, cfg.args, model]);
     const langKey = cfg.language;
 
-    if (this.state && own?.pane_id === this.state.paneId && own.agent === kind && this.restartKey === restartKey && this.langKey === langKey) {
+    if (this.state && own?.pane_id === this.state.paneId && own.agent === kind && this.restartKey === restartKey && this.langKey === langKey && !host.cutOff?.()) {
       return this.state;
     }
 
@@ -247,6 +261,7 @@ export class HerdrBrain {
     if (status === 'blocked') throw trError(() => tr(BLOCKED_TEXT));
     const before = quiet ? '' : await this.read(machine, st.paneId);
     const text = this.primed ? content : `${primer(st.dir, { adopted: this.adopted })}\n\n${content}`;
+    if (signal?.aborted) return; // stopped before it got anything
     this.current = { emit, said: false };
     const onAbort = () => machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -324,15 +339,30 @@ export class HerdrBrain {
   }
 
   /** New conversation: close the agent; the next message starts a fresh one. */
-  async reset() {
-    const st = this.state;
-    this.state = null;
-    this.restartKey = null;
-    this.turns = 0;
-    this.primed = false;
-    if (!st) return;
-    const m = this.fleet.get(st.machineId);
-    if (m?.status === 'online') await this.closePane(m, st.paneId);
+  reset() {
+    let st = this.state;
+    const forget = () => {
+      this.state = null;
+      this.restartKey = null;
+      this.turns = 0;
+      this.primed = false;
+    };
+    forget();
+    const { starting } = this;
+    const run = (async () => {
+      if (starting) {
+        // One that is just starting belongs to the old conversation, too.
+        st = (await starting.catch(() => null)) ?? st;
+        forget();
+      }
+      if (!st) return;
+      const m = this.fleet.get(st.machineId);
+      if (m?.status === 'online') await this.closePane(m, st.paneId);
+    })().finally(() => {
+      if (this.resetting === run) this.resetting = null;
+    });
+    this.resetting = run;
+    return run;
   }
 
   /** Vicar is shutting down: the agent keeps running in herdr for next time. */

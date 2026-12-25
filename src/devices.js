@@ -164,6 +164,18 @@ export class Devices extends EventEmitter {
     return true;
   }
 
+  /** Unpair every phone, and forget codes that were shown. */
+  removeAll() {
+    this.codes.clear();
+    const ids = this.items.map((d) => d.id);
+    if (!ids.length) return;
+    this.items = [];
+    this.sealed.clear();
+    this.save();
+    for (const id of ids) this.emit('removed', id);
+    this.emit('change');
+  }
+
   setNotify(id, patch) {
     const device = this.get(id);
     if (!device) return null;

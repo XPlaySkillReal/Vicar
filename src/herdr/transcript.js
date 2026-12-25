@@ -34,6 +34,7 @@ export class Transcript {
   }
 
   reset() {
+    this.round = (this.round ?? 0) + 1; // an answer to an earlier one no longer fits
     this.file = null;
     this.start = 0; // first byte read
     this.offset = 0; // next byte to read; always at a line start
@@ -63,12 +64,14 @@ export class Transcript {
 
   async doRefresh() {
     this.checkedAt = Date.now();
+    const { round } = this;
     let r;
     try {
       r = await this.readTail({ id: this.id, file: this.file, from: this.loaded ? this.offset : -this.window });
     } catch {
       r = null;
     }
+    if (this.round !== round) return this.doRefresh(); // asked for more meanwhile
     if (!r) {
       if (!this.loaded) this.missingAt = Date.now();
       return this.loaded;
@@ -88,7 +91,9 @@ export class Transcript {
       if (r.from > 0) {
         // The window starts inside a line.
         const nl = data.indexOf('\n');
-        at += Buffer.byteLength(data.slice(0, nl + 1));
+        // ... and maybe inside a character, whose bytes come as one mark each.
+        const torn = /^\ufffd{0,3}/.exec(data)[0].length;
+        at += torn + Buffer.byteLength(data.slice(torn, nl + 1));
         data = nl < 0 ? '' : data.slice(nl + 1);
       }
       this.loaded = true;

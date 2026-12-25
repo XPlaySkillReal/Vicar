@@ -36,7 +36,8 @@ npm test                          # all tests, about 30 s; GitHub runs them on e
 node --test test/cache.test.js    # one file
 ```
 
-The tests use temporary folders and a fake herdr. A new test that imports Vicar
+The tests use temporary folders and a fake herdr. `test/browser.test.js` needs
+Chrome or Chromium (on the `PATH`, or `CHROME=<program>`) and is skipped without. A new test that imports Vicar
 modules sets `VICAR_DATA_DIR` to a temp dir before the import (`test/helpers.js`).
 
 Phone app, needs Flutter (`app/README.md`): `flutter test` and `flutter analyze`
