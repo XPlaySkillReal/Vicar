@@ -15,4 +15,8 @@ if [ -n "${VICAR_SERVER:-}" ]; then set -- "$@" "--dart-define=VICAR_SERVER=$VIC
 flutter "$@"
 mkdir -p ../dist
 cp build/app/outputs/flutter-apk/app-release.apk ../dist/vicar-android.apk
+# Which version it is, for the app's own update check (src/phone.js).
+version=$(sed -n 's/^version: *//p' pubspec.yaml)
+printf '{"name":"%s","code":%s,"size":%s,"sha256":"%s"}\n' "${version%+*}" "${version#*+}" \
+  "$(wc -c < ../dist/vicar-android.apk | tr -d ' ')" "$(openssl dgst -sha256 -r ../dist/vicar-android.apk | cut -d' ' -f1)" > ../dist/vicar-android.json
 ls -l ../dist/vicar-android.apk

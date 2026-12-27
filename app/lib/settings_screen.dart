@@ -12,6 +12,8 @@ import 'net.dart';
 import 'pair_screen.dart' show confirmUnencrypted;
 import 'platform.dart';
 import 'strings.dart';
+import 'update.dart';
+import 'update_banner.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.pairing});
@@ -39,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     _load();
     _refreshBackground();
+    Updates.instance.check(widget.pairing, force: true);
     _poll = Timer.periodic(const Duration(seconds: 2), (_) => _refreshBackground());
   }
 
@@ -281,6 +284,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : TextButton(onPressed: _changeServer, child: Text(t('Change'))),
           ),
+          if (Platform.isAndroid)
+            ListenableBuilder(
+              listenable: Updates.instance,
+              builder: (context, _) {
+                final updates = Updates.instance;
+                return Column(
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.system_update),
+                      title: Text(t('App version')),
+                      subtitle: Text([
+                        ?updates.installed,
+                        if (updates.available == null) updates.error ?? t('This is the newest version.'),
+                      ].join('\n')),
+                      trailing: TextButton(
+                        onPressed: () => updates.check(widget.pairing, force: true),
+                        child: Text(t('Check')),
+                      ),
+                    ),
+                    const UpdateBanner(),
+                  ],
+                );
+              },
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             child: OutlinedButton.icon(

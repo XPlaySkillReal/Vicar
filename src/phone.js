@@ -32,6 +32,21 @@ export function androidApk() {
   return ANDROID_APKS.find((f) => fs.existsSync(f)) ?? null;
 }
 
+/**
+ * Its version ({ name, code, sha256 }), which scripts/build-android.sh leaves
+ * next to it; null without, or when it belongs to another build. The app offers
+ * itself as an update when the code is higher than its own.
+ */
+export function apkVersion(apk) {
+  try {
+    const v = JSON.parse(fs.readFileSync(apk.replace(/\.apk$/, '.json'), 'utf8'));
+    if (v.size !== fs.statSync(apk).size || !Number.isInteger(v.code) || !/^[0-9a-f]{64}$/.test(v.sha256)) return null;
+    return { name: String(v.name), code: v.code, sha256: v.sha256 };
+  } catch {
+    return null;
+  }
+}
+
 export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls, vault }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
@@ -136,7 +151,7 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
     (ctx) => {
       const apk = androidApk();
       const st = apk ? fs.statSync(apk) : null;
-      return { android: Boolean(apk), size: st?.size ?? null, built: st ? st.mtime.toISOString() : null, addresses: ctx.authed ? addresses(ctx) : [] };
+      return { android: Boolean(apk), size: st?.size ?? null, built: st ? st.mtime.toISOString() : null, version: apk && ctx.authed ? apkVersion(apk) : null, addresses: ctx.authed ? addresses(ctx) : [] };
     },
     { auth: false },
   );

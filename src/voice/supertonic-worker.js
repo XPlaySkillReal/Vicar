@@ -1,13 +1,11 @@
-// German voice process, forked by supertonic.js.
-//
-// IPC protocol (advanced serialization, so Int16Array passes as is):
+// German voice process, forked by supertonic.js (protocol: worker-engine.js).
 //   parent → { type: 'load', id, files, threads }          → { id }
 //   parent → { type: 'synth', id, text, sid, speed, lang } → { id, pcm: Int16Array, sampleRate }
 //   either one can answer { id, error } instead
 
-// Denoising steps per sentence. Eight take half again as long and were not
-// understood any better by speech recognition.
-const STEPS = 5;
+// Denoising steps per sentence. Eight sound more natural than five (measured
+// with a predictor of listeners' ratings), ten no better than eight.
+const STEPS = 8;
 
 let tts = null;
 

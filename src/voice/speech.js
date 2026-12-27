@@ -61,6 +61,17 @@ export function spellOutGerman(text) {
     .replace(/(?<=[\p{L}\d_-])\.([a-z]{1,4})\b/gu, (_m, ext) => ` Punkt ${ext.length <= 3 ? [...ext.toUpperCase()].join(' ') : ext}`);
 }
 
+const NAMES = [
+  [/\b(?:cloud|clode|clod|klod|claude)[ -]code\b/gi, 'Claude Code'],
+  [/\bopen[ -]code\b/gi, 'OpenCode'],
+  [/\b(?:vika|vikar|wikar|wicar)\b/gi, 'Vicar'],
+];
+
+/** Names of Vicar and its agents the way they are written; speech recognition does not know them. */
+export function fixNames(text) {
+  return NAMES.reduce((t, [re, name]) => t.replace(re, name), String(text ?? ''));
+}
+
 /** Remove what a voice should not read: markdown, URLs, ids, long paths. */
 export function speakable(text) {
   return String(text ?? '')

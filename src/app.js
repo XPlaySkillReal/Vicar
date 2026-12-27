@@ -38,6 +38,7 @@ import { SouffleurStore } from './souffleur/store.js';
 import { claudeEngine } from './souffleur/engine.js';
 import { souffleurRoutes } from './souffleur/routes.js';
 import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
+import { ParakeetService } from './voice/parakeet.js';
 import { TtsService } from './voice/tts.js';
 import { VoicePipeline } from './voice/pipeline.js';
 import { Hub } from './hub.js';
@@ -126,7 +127,8 @@ export async function createApp() {
   const reflector = new Reflector({ memory, settings, think: engine });
   settings.onChange(() => reflector.schedule());
   const hub = new Hub({ fleet });
-  const kroko = new KrokoService({ settings });
+  const parakeet = new ParakeetService({ settings });
+  const kroko = new KrokoService({ settings, secondPass: parakeet });
   const tts = new TtsService({ settings });
   settings.onChange(() => tts.ensureGermanVoice());
   tts.ensureGermanVoice();
@@ -170,6 +172,8 @@ export async function createApp() {
   });
   souffleur.store.on('change', (what) => hub.broadcast({ type: 'souffleur.changed', what }));
   kroko.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
+  parakeet.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
+  parakeet.on('progress', (install) => hub.broadcast({ type: 'voice.second-install', install }));
   kroko.on('progress', (install) => hub.broadcast({ type: 'voice.install', install }));
   tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   tts.on('progress', (install) => hub.broadcast({ type: 'voice.tts-install', install }));
@@ -329,7 +333,7 @@ export async function createApp() {
     // Someone is here who may talk or listen: get the speech models ready.
     // Without a browser they are never loaded (they need several hundred MB).
     voice.preload();
-    if (process.env.VICAR_SPEECH_MODELS !== 'off') kroko.warm();
+    if (process.env.VICAR_SPEECH_MODELS !== 'off') warmSpeechInput();
   });
   hub.on('close', (client) => voice.dropClient(client));
   hub.on('audio', (client, data) => voice.feed(client, data));
@@ -380,8 +384,16 @@ export async function createApp() {
 
   // --- helpers ----------------------------------------------------------------
 
+  /** Load the recognizer, and with it the second pass (its model is fetched once). */
+  function warmSpeechInput() {
+    kroko.warm();
+    if (process.env.VICAR_SPEECH_MODELS === 'off') return;
+    if (kroko.status().installed) parakeet.ensureInstalled();
+    parakeet.warm();
+  }
+
   function voiceStatus() {
-    return { stt: kroko.status(), tts: tts.status() };
+    return { stt: { ...kroko.status(), second: parakeet.status() }, tts: tts.status() };
   }
 
   function publicMachine(def) {
@@ -644,7 +656,8 @@ export async function createApp() {
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
-      kroko.warm();
+      if (!parakeet.active) parakeet.unload();
+      warmSpeechInput();
     }
     // Free what is no longer used (another precision, engine or language) and
     // load what now is.
@@ -1058,6 +1071,19 @@ export async function createApp() {
     kroko.remove(key);
     return { ok: true, voice: voiceStatus() };
   });
+  // The larger model for the second pass.
+  r.on('POST', '/api/voice/stt/second', () => {
+    parakeet.installModel().catch(() => {}); // progress and errors go out over the socket
+    return { ok: true, voice: voiceStatus() };
+  });
+  r.on('DELETE', '/api/voice/stt/second', () => {
+    try {
+      parakeet.remove();
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
+    return { ok: true, voice: voiceStatus() };
+  });
   // The German voice: one model with all its voices.
   r.on('POST', '/api/voice/tts/german', () => {
     tts.installGermanVoice().catch(() => {}); // progress and errors go out over the socket
@@ -1200,6 +1226,7 @@ export async function createApp() {
     hub.closeAll();
     orchestrator.stop();
     kroko.stop();
+    parakeet.unload();
     fleet.stopAll();
     vault.lock();
     noteStopped();

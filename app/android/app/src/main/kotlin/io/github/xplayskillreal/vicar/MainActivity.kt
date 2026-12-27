@@ -70,6 +70,8 @@ class MainActivity : FlutterActivity() {
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vicar/native").also {
             it.setMethodCallHandler(::onCall)
         }
+        Updater.onProgress = { percent -> channel?.invokeMethod("updateProgress", percent) }
+        Updater.onFailed = { message -> channel?.invokeMethod("updateFailed", message) }
     }
 
     private fun onCall(call: MethodCall, result: MethodChannel.Result) {
@@ -120,6 +122,20 @@ class MainActivity : FlutterActivity() {
                 "requestBatteryExemption" -> {
                     requestBatteryExemption()
                     result.success(null)
+                }
+                "version" -> {
+                    val info = packageManager.getPackageInfo(packageName, 0)
+                    result.success(mapOf("code" to androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info).toInt(), "name" to info.versionName))
+                }
+                "mayInstall" -> result.success(Updater.allowed(this))
+                // True: it is on its way. False: Android's switch for it was opened.
+                "installUpdate" -> {
+                    val sha256 = call.arguments as? String
+                    val pairing = Store.load(this)
+                    if (sha256 == null || pairing == null) return result.error("args", "not paired", null)
+                    val allowed = Updater.allowed(this)
+                    if (allowed) Updater.start(this, pairing, sha256) else Updater.askPermission(this)
+                    result.success(allowed)
                 }
                 "takeOpen" -> {
                     result.success(pendingOpen)

@@ -94,5 +94,14 @@ const _de = <String, String>{
   'Pair with this Vicar?': 'Mit diesem Vicar koppeln?',
   'A link wants to pair this phone with {address}. Continue only if that is your Vicar.':
       'Ein Link möchte dieses Handy mit {address} koppeln. Fahr nur fort, wenn das dein Vicar ist.',
+  'Version {name} of the app is here.': 'Version {name} der App ist da.',
+  'Downloading the update… {n} %': 'Lade die Aktualisierung… {n} %',
+  'Installing. Vicar closes for a moment; then open it again.': 'Wird installiert. Vicar schließt sich kurz, öffne es danach wieder.',
+  'The update failed: {error}': 'Die Aktualisierung ist fehlgeschlagen: {error}',
+  'Later': 'Später',
+  'Update': 'Aktualisieren',
+  'App version': 'App-Version',
+  'This is the newest version.': 'Das ist die neueste Version.',
+  'Check': 'Prüfen',
   'Could not save: {error}': 'Konnte nicht speichern: {error}',
 };

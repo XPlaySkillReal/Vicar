@@ -5,6 +5,9 @@
 // it with sherpa-onnx (prebuilt for Linux, macOS and Windows) in a child
 // process. Audio never leaves the machine.
 //
+// With a second pass (parakeet.js) a finished segment is written again by a
+// larger model before it goes out as final; until then Kroko's words stand.
+//
 // Alternatively, settings.voice.stt.krokoUrl points at an external Kroko
 // WebSocket server. Its protocol: binary frames of mono 16 kHz float32 PCM;
 // the server answers with JSON { type: "partial" | "final", text }.
@@ -17,6 +20,8 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { logger } from '../log.js';
 import { KROKO_MODELS, KROKO_MODEL_SIZE, installModel, installedModels, isInstalled, modelFiles, modelKey, removeModel } from './kroko-models.js';
+import { worthSecondPass } from './parakeet.js';
+import { fixNames } from './speech.js';
 import { tr } from '../../web/js/i18n.js';
 
 export { KROKO_MODELS, KROKO_VARIANTS } from './kroko-models.js';
@@ -41,10 +46,16 @@ function engineAvailable() {
   }
 }
 
+/** Segments that wait for the second pass, and what is being said right now. */
+function liveText(s) {
+  return [...s.waiting, s.partial].filter(Boolean).join(' ');
+}
+
 export class KrokoService extends EventEmitter {
-  constructor({ settings }) {
+  constructor({ settings, secondPass = null }) {
     super();
     this.settings = settings;
+    this.secondPass = secondPass; // ParakeetService
     this.child = null;
     this.childKey = null; // the model it runs: "de", "de-accurate"
     this.loading = null;
@@ -233,12 +244,34 @@ export class KrokoService extends EventEmitter {
   route(msg) {
     const s = this.streams.get(msg?.id);
     if (!s) return;
-    if (msg.type === 'partial') s.emit('partial', msg.text);
-    else if (msg.type === 'final') {
-      if (msg.last) this.streams.delete(msg.id);
-      s.emit('final', msg.text);
-      if (msg.last) s.emit('end');
-    } else if (msg.type === 'error') s.emit('error', new Error(msg.message));
+    if (msg.type === 'partial') {
+      s.partial = msg.text;
+      s.emit('partial', liveText(s));
+    } else if (msg.type === 'final') this.finalize(s, msg);
+    else if (msg.type === 'error') s.emit('error', new Error(msg.message));
+  }
+
+  /** A segment is over: write it again if that helps, then hand it out, in the order spoken. */
+  finalize(s, { id, text, audio, last }) {
+    s.partial = '';
+    const again = audio?.length && worthSecondPass(text) ? this.secondPass.transcribe(audio).catch((err) => log.warn(`second pass: ${err.message}`)) : null;
+    const hand = (better) => {
+      if (this.streams.get(id) !== s) return; // closed meanwhile
+      if (last) this.streams.delete(id);
+      s.emit('final', fixNames(better || text));
+      if (last) s.emit('end');
+    };
+    if (!again && !s.waiting.length) return hand();
+    s.waiting.push(text);
+    s.emit('partial', liveText(s)); // the words stay in view meanwhile
+    s.queue = s.queue
+      .then(() => again)
+      .then((better) => {
+        s.waiting.shift();
+        hand(better);
+        if (s.waiting.length || s.partial) s.emit('partial', liveText(s));
+      })
+      .catch((err) => log.warn(err.message));
   }
 
   stop() {
@@ -265,11 +298,13 @@ export class KrokoService extends EventEmitter {
     const child = this.child;
     if (!child) throw new Error(this.error ?? 'Speech recognizer is not running');
     const id = this.nextId++;
-    const stream = new EventEmitter();
+    const stream = Object.assign(new EventEmitter(), { partial: '', waiting: [], queue: Promise.resolve() });
     this.streams.set(id, stream);
+    const keepAudio = Boolean(this.secondPass?.active);
+    if (keepAudio) this.secondPass.warm();
     stream.once('close', () => this.armIdle());
     stream.once('end', () => this.armIdle());
-    child.send({ type: 'open', id });
+    child.send({ type: 'open', id, keepAudio, eager: this.settings.get().voice.mode === 'handsfree' });
     stream.write = (float32) => {
       if (this.streams.has(id) && child.connected) child.send({ type: 'audio', id, samples: new Float32Array(float32) });
     };
@@ -277,7 +312,7 @@ export class KrokoService extends EventEmitter {
     stream.finish = () =>
       new Promise((resolve) => {
         if (!this.streams.has(id) || !child.connected) return resolve();
-        const timer = setTimeout(done, 4000);
+        const timer = setTimeout(done, keepAudio ? 30_000 : 4000); // the second pass has its own limit
         function done() {
           clearTimeout(timer);
           stream.off('end', done);

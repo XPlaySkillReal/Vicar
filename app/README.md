@@ -58,13 +58,16 @@ keyAlias=vicar
 keyPassword=…
 ```
 
-Without it they are signed with the debug key. Keep the key safe: an update
+Without it the build stops (`VICAR_DEBUG_SIGNED=1` signs with the debug key, to try something out). Keep the key safe: an update
 installs over the app only if it is signed with the same key.
 
 **iOS** needs a Mac with Xcode: `flutter build ios`, then sign and install
 from Xcode.
 
 **Icons** come from `tool/icons.py` (it draws Vicar's V; no dependencies).
+
+**Updates:** raise `version:` in `pubspec.yaml`, also the number after the `+`, and
+build with the script. Phones with an older app offer the new one when they open Vicar.
 
 ## How it works
 

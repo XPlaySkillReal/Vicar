@@ -19,6 +19,8 @@ import 'proxy.dart';
 import 'settings_screen.dart';
 import 'strings.dart';
 import 'theme.dart';
+import 'update.dart';
+import 'update_banner.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.pairing, required this.onUnpaired, required this.onChanged});
@@ -65,7 +67,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _resumed() async {
     if (_proxy != null && await _proxy!.revive()) await _reload();
     await _openPending();
-    await _checkPaired();
+    await Updates.instance.resumed();
+    if (await _checkPaired()) await Updates.instance.check(widget.pairing);
   }
 
   Future<void> _start() async {
@@ -75,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     final p = widget.pairing;
     if (!await _checkPaired()) return;
+    unawaited(Updates.instance.check(widget.pairing));
     final proxy = VicarProxy(upstream: p.server, token: p.token, pin: p.pin);
     await proxy.start();
     _proxy = proxy;
@@ -216,7 +220,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       },
       child: Scaffold(
         body: SafeArea(
-          child: Stack(
+          child: Column(
+            children: [
+              const UpdateBanner(),
+              Expanded(child: Stack(
             children: [
               if (web != null) WebViewWidget(controller: web),
               if (_loading && _error == null) const Center(child: CircularProgressIndicator()),
@@ -236,6 +243,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+            ],
+          )),
             ],
           ),
         ),

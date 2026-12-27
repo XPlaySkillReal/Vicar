@@ -13,6 +13,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'update.dart';
+
 class Pairing {
   Pairing({required this.server, required this.token, this.pin, this.deviceId});
 
@@ -58,7 +60,14 @@ class NativeBridge {
   void init() {
     if (!Platform.isAndroid) return;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'intent') _intents.add(null);
+      switch (call.method) {
+        case 'intent':
+          _intents.add(null);
+        case 'updateProgress':
+          Updates.instance.onProgress(call.arguments as int);
+        case 'updateFailed':
+          Updates.instance.onFailed(call.arguments as String);
+      }
     });
   }
 
@@ -116,6 +125,18 @@ class NativeBridge {
     if (Platform.isAndroid) return await _channel.invokeMethod<String>('deviceName') ?? 'Android';
     return 'iPhone';
   }
+
+  /// The installed app (Android).
+  Future<({int code, String name})> version() async {
+    final m = await _channel.invokeMapMethod<String, Object?>('version');
+    return (code: m?['code'] as int? ?? 0, name: m?['name'] as String? ?? '');
+  }
+
+  /// Whether Android lets Vicar install its own update.
+  Future<bool> mayInstall() async => await _channel.invokeMethod<bool>('mayInstall') ?? false;
+
+  /// Load and install the app Vicar hands out. False: Android's switch for it was opened instead.
+  Future<bool> installUpdate(String sha256) async => await _channel.invokeMethod<bool>('installUpdate', sha256) ?? false;
 
   /// A Vicar view a tapped notification wants to show ("#/t/…"), once.
   Future<String?> takeOpen() async => Platform.isAndroid ? _channel.invokeMethod<String>('takeOpen') : null;
