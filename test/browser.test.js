@@ -320,6 +320,22 @@ test('the history shows what was done, and the forms for chains, copies and mach
   assert.deepEqual(b.errors, []);
 });
 
+test('Settings → Voice: the second pass can be turned off, then its model can be deleted', opts, async () => {
+  await b.ev(`import('/js/views/settings.js').then((m) => m.openSettings('voice'))`);
+  const toggle = `[...document.querySelectorAll('label.switch')].find((l) => l.textContent.includes('Second pass'))?.querySelector('input')`;
+  // Nothing is downloaded in tests: the page is told so instead.
+  const told = (second) => b.ev(`import('/js/store.js').then(({ state, set }) => set('voice', { ...state.voice, stt: { ...state.voice.stt, available: true, second: { ...state.voice.stt.second, ...${JSON.stringify(second)} } } }))`);
+  await told({ install: { done: 2e8, total: 671607441 } });
+  await until(() => b.ev(`${toggle}?.checked && document.body.innerText.includes('Downloading Parakeet… 200 of 672 MB')`));
+  if (process.env.SHOT_VOICE) await b.shot(process.env.SHOT_VOICE);
+  await b.ev(`${toggle}.click()`);
+  await until(() => b.ev(`import('/js/store.js').then(({ state }) => state.settings.voice.stt.secondPass === false)`));
+  await told({ install: null, installed: true });
+  await until(() => b.ev(`!${toggle}.checked && Boolean(${button('Delete Parakeet')})`));
+  await b.ev(`document.querySelector('.modal-backdrop').click()`);
+  assert.deepEqual(b.errors, []);
+});
+
 test('after a restart you sign in again, and what did not get through is in the message box', opts, async () => {
   await b.ev(`location.hash = '#/'`);
   await b.focus('.composer-dock .composer-input');

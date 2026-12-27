@@ -105,6 +105,7 @@ class SettingsModal {
       on('machineInstall', (_v, msg) => this.onInstall(msg)),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showProgress('model', p)),
+      on('secondInstall', (p) => this.showProgress('second', p)),
       on('ttsInstall', (p) => this.showProgress('tts', p)),
     ];
     document.body.append(this.backdrop);
@@ -623,6 +624,7 @@ class SettingsModal {
           )
         : null,
       v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttModelPanel(st.stt, keyFor(v.stt.language), modelNames) : null,
+      v.stt.engine === 'kroko' && !v.stt.krokoUrl && st.stt.available !== false && st.stt.second?.languages.includes(v.stt.language) ? this.secondPassPanel(st.stt.second, v.stt.secondPass !== false, save) : null,
       st.stt.error && v.stt.engine === 'kroko' && st.stt.available !== false ? h('div.callout.bad', st.stt.error) : null,
       h(
         'details.more',
@@ -719,7 +721,7 @@ class SettingsModal {
       ),
       st.tts.error ? h('div.callout.bad', st.tts.error) : null,
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), tr('Play a sample')),
-      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo.')),
+      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo. Parakeet Ultra by Moondream and NVIDIA: CC BY 4.0.')),
     ];
   }
 
@@ -802,6 +804,34 @@ class SettingsModal {
       );
     }
     return panel;
+  }
+
+  /** The larger model that writes each finished stretch of speech again. */
+  secondPassPanel(second, wanted, save) {
+    const size = { mb: Math.round(second.size / 1e6) };
+    const change = (call) => async (ev) => {
+      ev.currentTarget.disabled = true;
+      try {
+        set('voice', (await call()).voice);
+      } catch (err) {
+        toastError(err);
+        this.renderSoon();
+      }
+    };
+    return h(
+      'div.field',
+      { style: { marginTop: '12px' } },
+      h('label.switch', h('input', { type: 'checkbox', checked: wanted, onchange: (ev) => save({ stt: { secondPass: ev.target.checked } }) }), tr('Second pass: Parakeet writes what you said again, more accurately')),
+      h('span.hint', tr('Kroko shows the words while you speak. After each pause Parakeet, a larger model on the same machine, hears the whole stretch and corrects it. It is downloaded once ({mb} MB) and uses about 1.3 GB of memory while loaded.', size)),
+      second.install
+        ? this.progressBar('second', second.install, (q) => ({ pct: q.total ? percent(q) : 0, text: tr('Downloading Parakeet… {done} of {total} MB', megabytes(q)) }))
+        : wanted && !second.installed
+          ? h('div', h('button.btn', { type: 'button', onclick: change(() => post('/api/voice/stt/second')) }, icon('download'), tr('Download Parakeet')))
+          : !wanted && second.installed
+            ? h('div', h('button.btn.small.ghost', { type: 'button', onclick: change(() => del('/api/voice/stt/second')) }, icon('trash'), tr('Delete Parakeet ({mb} MB)', size)))
+            : null,
+      wanted && second.error ? h('div.callout.warn', second.error) : null,
+    );
   }
 
   /** A download's progress, updated in place. `view(p)`: { pct, busy, text } of its state now. */

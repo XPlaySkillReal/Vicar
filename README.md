@@ -41,7 +41,7 @@ Open `https://<your-server>:3077` and set a password. The page asks for the setu
 
 ![Your browser talks to Vicar, which connects to the Vicar host on each machine. The host runs the agents and keeps their threads.](.github/assets/architecture.svg)
 
-On every server a small program, the **Vicar host**, runs the agents and keeps their threads. It speaks to each one through the interface its maker built for apps (the Claude Agent SDK, `codex app-server`, the Agent Client Protocol, `opencode serve`). Vicar connects to the hosts, here directly and elsewhere over SSH, and shows all threads in one list. The orchestrator is a thread like any other, with tools to direct the rest. [Kroko](https://huggingface.co/Banafo/Kroko-ASR) turns speech into text and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) speaks the replies. More in [docs/architecture.md](docs/architecture.md).
+On every server a small program, the **Vicar host**, runs the agents and keeps their threads. It speaks to each one through the interface its maker built for apps (the Claude Agent SDK, `codex app-server`, the Agent Client Protocol, `opencode serve`). Vicar connects to the hosts, here directly and elsewhere over SSH, and shows all threads in one list. The orchestrator is a thread like any other, with tools to direct the rest. [Kroko](https://huggingface.co/Banafo/Kroko-ASR) turns speech into text while you talk, [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) corrects it, and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) speaks the replies. More in [docs/architecture.md](docs/architecture.md).
 
 <details>
 <summary>A request, step by step</summary>
@@ -130,7 +130,7 @@ cat shop-host-keys | node bin/vicar.js remote add shop <address> --user deploy
 node bin/vicar.js remote test shop /srv/shop
 ```
 
-**Language and looks.** English or German, black and white by default (following your device's light or dark mode), with six more themes. German speech is recognized by Kroko once its model is downloaded and spoken by Supertonic 3, a small voice model with ten voices (145 MB), fetched when you switch to German.
+**Language and looks.** English or German, black and white by default (following your device's light or dark mode), with six more themes. German speech is recognized by Kroko once its model is downloaded and spoken by Supertonic 3, a small voice model with ten voices (400 MB), fetched when you switch to German.
 
 <details>
 <summary>More screenshots: a plan, the usage page, the orchestrator</summary>
@@ -195,7 +195,7 @@ flowchart LR
 
 ## Configuration
 
-Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind the gear in its view. Speech models need about 156 MB (Kroko) and 330 MB (Kokoro) of disk, and 300 MB plus 900 MB of RAM (500 MB for Kokoro in *Compact* mode). They load when you open Vicar and are freed after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind the gear in its view. Speech models need about 156 MB (Kroko), 672 MB (Parakeet) and 330 MB (Kokoro; 400 MB for the German voice) of disk, and 300 MB, 1.3 GB and 900 MB of RAM (500 MB for Kokoro in *Compact* mode and for the German voice). Parakeet, the second pass that makes the text more accurate, is fetched by itself on machines with 3 GB of RAM or more, only loads when enough memory is free, and can be turned off in *Settings → Voice*; it knows all the languages below except Turkish and Hebrew. They load when you open Vicar and are freed after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
 
 <details>
 <summary>Environment variables and voice setup from the command line</summary>
@@ -215,7 +215,7 @@ Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind
 | `VICAR_HOST_DIR` | `~/.local/state/vicar-host` | The threads of this machine (set it for `vicar host`, too) |
 | `VICAR_BRAIN_DIR` | `~/.cache/vicar/brain` | The orchestrator's folder on this machine |
 
-`npm run setup:voice -- --stt-lang de` downloads the German recognizer and the voice in one go.
+`npm run setup:voice -- --stt-lang de` downloads the German recognizer, the second pass (`--no-second` leaves it out) and the voice in one go.
 
 </details>
 
@@ -235,4 +235,4 @@ npm run dev       # restart on changes
 
 ## License
 
-[MIT](LICENSE). Downloaded, not shipped: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0, via [kokoro-js](https://www.npmjs.com/package/kokoro-js)), for German [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) by Supertone (OpenRAIL-M, with use restrictions; [int8 build](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11) for sherpa-onnx) and the [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models (CC BY-SA 4.0 by Banafo, [kroko-onnx](https://github.com/kroko-ai/kroko-onnx)), which Vicar unpacks and runs with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
+[MIT](LICENSE). Downloaded, not shipped: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0, via [kokoro-js](https://www.npmjs.com/package/kokoro-js)), for German [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) by Supertone (OpenRAIL-M, with use restrictions; its voices from the [build](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11) for sherpa-onnx), [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) by Moondream, made from [NVIDIA's Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (both CC BY 4.0; [build](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8) for sherpa-onnx), and the [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) community models (CC BY-SA 4.0 by Banafo, [kroko-onnx](https://github.com/kroko-ai/kroko-onnx)), which Vicar unpacks and runs with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).

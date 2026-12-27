@@ -99,7 +99,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 ## Files and downloads
 
 - **Attached files** are kept for a week, 25 MB each and 1 GB together.
-- **Speech models** come from Hugging Face at a fixed revision. The recognizer and the German voice are checked against their SHA-256; the English voice is loaded by its library, by revision only.
+- **Speech models** come from Hugging Face at a fixed revision. The recognizers and the German voice are checked against their SHA-256; the English voice is loaded by its library, by revision only.
 
 ## Reporting
 

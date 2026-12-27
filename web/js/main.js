@@ -274,6 +274,10 @@ function handleMessage(msg) {
     case 'devices':
       set('devices', msg.devices);
       break;
+    case 'voice.second-install':
+      if (state.voice?.stt?.second) state.voice.stt.second.install = msg.install;
+      set('secondInstall', msg.install);
+      break;
     case 'voice.tts-install':
       if (state.voice?.tts?.german) state.voice.tts.german.install = msg.install;
       set('ttsInstall', msg.install);

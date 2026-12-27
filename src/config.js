@@ -77,6 +77,9 @@ export const DEFAULT_SETTINGS = {
       engine: 'kroko', // kroko | browser
       language: 'en',
       model: 'fast', // fast | accurate (Kroko's 64- or 128-frame model)
+      // A larger model (Parakeet) writes each finished stretch of speech again,
+      // more accurately, where the language and the machine's memory allow it.
+      secondPass: true,
       krokoUrl: '', // empty = managed local sidecar
     },
     tts: {

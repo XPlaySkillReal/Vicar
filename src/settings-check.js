@@ -46,6 +46,7 @@ const FIELDS = {
       engine: oneOf('kroko', 'browser'),
       language: text(/^[a-z]{2}$/),
       model: oneOf(...KROKO_VARIANTS),
+      secondPass: bool,
       krokoUrl: says((v) => v === '' || privateSocket(v), () => tr('Your voice goes there: give a wss:// address, or ws:// on this computer.')),
     },
     tts: {

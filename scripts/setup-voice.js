@@ -4,6 +4,7 @@
 //
 //   npm run setup:voice                       English speech recognition + Kokoro voice
 //   npm run setup:voice -- --stt-lang de      German recognition (en de fr es it nl pt sv tr he)
+//   npm run setup:voice -- --no-second        without Parakeet, the larger model for the second pass
 //   npm run setup:voice -- --no-stt           only the Kokoro voice
 //   npm run setup:voice -- --no-tts           only Kroko
 //
@@ -59,6 +60,15 @@ async function setupKroko() {
   console.log('  License: Kroko community models are CC BY-SA 4.0 (Banafo).');
 }
 
+async function setupParakeet() {
+  const { PARAKEET_LANGUAGES, ParakeetService } = await import('../src/voice/parakeet.js');
+  if (!PARAKEET_LANGUAGES.includes(sttLang)) return;
+  console.log('\nParakeet Ultra, the second pass (CC BY 4.0)');
+  const parakeet = new ParakeetService({ settings: { get: () => ({ voice: { stt: { engine: 'browser' } } }) } }); // only fetches, does not load
+  await parakeet.installModel();
+  console.log('  ✓ model ready');
+}
+
 async function setupKokoro() {
   console.log('\nKokoro voice (Apache 2.0)');
   const { TtsService } = await import('../src/voice/tts.js');
@@ -79,6 +89,7 @@ async function setupKokoro() {
 try {
   ensureDir(paths.voiceDir);
   if (doStt) await setupKroko();
+  if (doStt && !flag('--no-second')) await setupParakeet();
   if (doTts) await setupKokoro();
   console.log('\nDone. Restart Vicar to use the new models.');
   process.exit(0);
