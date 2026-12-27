@@ -66,7 +66,7 @@ export const TOOLS = [
         description: 'What to do then. wake gives you a turn to look and decide; prefer the others, which run without you.',
         properties: {
           do: { type: 'string', enum: ['start_thread', 'send_message', 'say', 'wake', 'run_command', 'interrupt_thread'] },
-          text: str('For say: the reminder. For wake: what to look at then.'),
+          text: str('For say: the reminder. Only its first line is spoken. For wake: what to look at then.'),
           args: { type: 'object', description: 'For the others: the input of that tool.' },
         },
         required: ['do'],

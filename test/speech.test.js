@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { SentenceStream, speakable, spellOutGerman } from '../src/voice/speech.js';
+import { HeadlineStream, SentenceStream, speakable, spokenHeadline, spellOutGerman } from '../src/voice/speech.js';
 import { VoicePipeline } from '../src/voice/pipeline.js';
 
 test('sentences are emitted as soon as they are complete', () => {
@@ -87,4 +87,31 @@ test('turning the microphone off hands the words over to send, an answer to an o
   o.held = { id: 'h', text: 'x', attachments: [] };
   assert.equal(o.isAnswer('neue Sitzung'), true);
   assert.equal(o.isAnswer('und die Tests'), false);
+});
+
+test('only the headline of an answer is spoken, however it is cut into pieces', () => {
+  const answer = '\nThe shop is done. Shall I deploy it?\n\n- 12 tests pass\n- `cart.js` changed.\nMore. ';
+  for (const size of [1, 7, answer.length]) {
+    const s = new HeadlineStream();
+    const out = [];
+    for (let i = 0; i < answer.length; i += size) out.push(...s.push(answer.slice(i, i + size)));
+    out.push(...s.end());
+    assert.equal(out.join(' '), 'The shop is done. Shall I deploy it?', `in pieces of ${size}`);
+    assert.deepEqual([...s.push('Next one.\nDetails'), ...s.end()], ['Next one.'], 'each message has its own');
+  }
+  const long = 'This sentence is part of a wall of text without a line break. ';
+  assert.equal(spokenHeadline(long.repeat(10)), long.repeat(3).trim());
+  assert.equal(spokenHeadline('x'.repeat(300)).length, 300, 'the first sentence is not cut');
+});
+
+test('the voice reads the headline, and a question to you whole even below details', () => {
+  const orchestrator = new EventEmitter();
+  const voice = new VoicePipeline({ settings: { get: () => ({ voice: { tts: {} } }) }, orchestrator, tts: {}, hub: {} });
+  const said = [];
+  voice.speak = (t) => said.push(typeof t === 'function' ? t() : t);
+  orchestrator.emit('speech.start', { id: 1 });
+  for (const delta of ['Two agents ', 'are at work.\n', '\nClaude fixes the shop. ', 'Codex writes tests.']) orchestrator.emit('speech.delta', { id: 1, delta });
+  orchestrator.emit('speech.delta', { id: 1, delta: () => '\n\nWhich shop? The old or the new one?' });
+  orchestrator.emit('speech.end', { id: 1 });
+  assert.deepEqual(said.map((t) => t.trim()), ['Two agents are at work.', 'Which shop? The old or the new one?']);
 });

@@ -1,7 +1,7 @@
-// Connects the orchestrator's streamed reply to the speaker, and each
+// Connects the headline of the orchestrator's streamed reply to the speaker, and each
 // client's microphone to Kroko.
 
-import { SentenceStream, speakable } from './speech.js';
+import { HeadlineStream, speakable } from './speech.js';
 import { logger } from '../log.js';
 import { mayInterrupt } from '../../web/js/quiet.js';
 import { LANGUAGES, getLanguage, inLanguage, tr } from '../../web/js/i18n.js';
@@ -16,20 +16,24 @@ export class VoicePipeline {
     this.tts = tts;
     this.hub = hub;
     this.gen = 0;
-    this.sentences = new Map(); // turn id -> SentenceStream
+    this.sentences = new Map(); // turn id -> HeadlineStream
     this.queue = Promise.resolve();
     this.listening = new Map(); // client -> { stream, finals, partial }
 
     orchestrator.on('speech.start', ({ id, unasked, urgent }) => {
-      if (!unasked || this.maySpeakUp(urgent)) this.sentences.set(id, new SentenceStream());
+      if (!unasked || this.maySpeakUp(urgent)) this.sentences.set(id, new HeadlineStream());
     });
     orchestrator.on('speech.delta', ({ id, delta }) => {
       const s = this.sentences.get(id);
-      if (s) for (const sentence of s.push(typeof delta === 'function' ? this.inSpoken(delta) : delta)) this.speak(sentence);
+      if (!s) return;
+      // Vicar's own text (a question to you) is heard whole, also below details.
+      const own = typeof delta === 'function';
+      for (const sentence of own ? s.end() : s.push(delta)) this.speak(sentence);
+      if (own) this.speak(delta);
     });
     orchestrator.on('speech.flush', ({ id }) => {
       const s = this.sentences.get(id);
-      if (s) for (const sentence of s.flush()) this.speak(sentence);
+      if (s) for (const sentence of s.end()) this.speak(sentence);
     });
     orchestrator.on('speech.end', ({ id, cancelled }) => {
       const s = this.sentences.get(id);

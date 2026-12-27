@@ -1,3 +1,4 @@
+import { headline } from './headline.js';
 import { ownZone } from './clock.js';
 import { h, clear } from './dom.js';
 import { get, post, put, Socket } from './api.js';
@@ -228,7 +229,7 @@ function handleMessage(msg) {
       // Vicar reports on its own (an agent finished, asks, hit a limit):
       // seen wherever you are, not only in the conversation.
       if (msg.data.kind === 'event' && msg.data.state === 'done' && msg.data.text?.trim() && state.view.kind !== 'orchestrator') {
-        toast(msg.data.text.trim(), { kicker: 'Vicar', action: { label: tr('Open'), run: () => navigate('#/') }, timeout: 15000 });
+        toast(headline(msg.data.text), { kicker: 'Vicar', action: { label: tr('Open'), run: () => navigate('#/') }, timeout: 15000 });
       }
       break;
     }

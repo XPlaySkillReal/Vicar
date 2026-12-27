@@ -19,6 +19,7 @@ import { sessionLabel } from './orchestrator/agents.js';
 import { askTitle, choicesOf } from './fleet/asks.js';
 import { httpError, sendFile } from './http/http.js';
 import { lanAddresses } from './tls.js';
+import { headline } from '../web/js/headline.js';
 import { tr } from '../web/js/i18n.js';
 
 /**
@@ -229,7 +230,7 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
   orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
     if (state !== 'done' || !text?.trim()) return;
     if (orchestrator.question?.entry === id) return; // the phone has the question itself
-    notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(text), asked: kind !== 'event' });
+    notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(headline(text)), asked: kind !== 'event' });
   });
 
   return {

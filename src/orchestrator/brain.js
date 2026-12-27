@@ -136,6 +136,7 @@ export class Brain {
     const { machine, threadId } = await this.ensure();
     if (signal?.aborted) return; // stopped before it got anything
     const mine = new Map(); // text item -> what was passed on of it
+    const ended = new Set(); // text items that are complete
     const onItems = ({ thread, items, delta }) => {
       if (thread !== threadId) return;
       for (const i of items ?? []) {
@@ -144,7 +145,10 @@ export class Brain {
         const text = i.text ?? '';
         if (text.startsWith(said) && text.length > said.length) emit({ type: 'text', delta: text.slice(said.length) });
         mine.set(i.id, text);
-        if (!i.streaming) emit({ type: 'break' });
+        if (!i.streaming && !ended.has(i.id)) {
+          ended.add(i.id);
+          emit({ type: 'break' });
+        }
       }
       if (delta?.field === 'text' && mine.has(delta.id)) {
         mine.set(delta.id, mine.get(delta.id) + delta.text);

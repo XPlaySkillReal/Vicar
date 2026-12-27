@@ -186,7 +186,7 @@ test('the orchestrator runs a plan: only what needs it costs a turn', async () =
   const said = [];
   o.on('speech.say', (s) => said.push(s.text));
   const plan = (run) => ({ run, command: run.do, what: 'x' });
-  await o.runPlan(plan(say('Stand up')));
+  await o.runPlan(plan(say('Stand up\n\nYou have been sitting for two hours.')));
   assert.deepEqual([said, o.queue.length], [['Stand up'], 0]);
   o.runner.run = async () => ({ ok: true, text: 'Sent.' });
   assert.equal((await o.runPlan(plan(send('go')))).ok, true);

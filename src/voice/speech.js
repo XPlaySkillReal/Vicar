@@ -40,6 +40,68 @@ export class SentenceStream {
   }
 }
 
+const MAX_HEADLINE = 200; // characters; a longer first line is read up to the last sentence that fits
+
+/**
+ * Of a streamed answer only its headline, in sentences: the first line. The
+ * details below it are for reading. The first sentence is always complete.
+ */
+export class HeadlineStream {
+  constructor() {
+    this.sentences = new SentenceStream();
+    this.reset();
+  }
+
+  reset() {
+    this.sentences.flush();
+    this.started = false;
+    this.done = false; // the rest of this message is not spoken
+    this.length = 0;
+  }
+
+  push(delta) {
+    if (this.done) return [];
+    const text = this.started ? delta : delta.trimStart();
+    if (!text) return [];
+    this.started = true;
+    const end = text.indexOf('\n');
+    if (end < 0) return this.fitting(this.sentences.push(text));
+    const out = this.fitting([...this.sentences.push(text.slice(0, end)), ...this.sentences.flush()]);
+    this.done = true;
+    return out;
+  }
+
+  /** What is left of the headline so far. */
+  flush() {
+    const rest = this.sentences.flush();
+    return this.done ? [] : this.fitting(rest);
+  }
+
+  /** The message is complete; the next one has a headline of its own. */
+  end() {
+    const rest = this.flush();
+    this.reset();
+    return rest;
+  }
+
+  fitting(sentences) {
+    const out = [];
+    for (const s of sentences) {
+      if (this.length && this.length + s.length > MAX_HEADLINE) this.done = true;
+      if (this.done) break;
+      this.length += s.length;
+      out.push(s);
+    }
+    return out;
+  }
+}
+
+/** What is spoken of a complete text. */
+export function spokenHeadline(text) {
+  const s = new HeadlineStream();
+  return [...s.push(String(text ?? '')), ...s.end()].join(' ');
+}
+
 const GERMAN_SHORT = [
   [/\bz\.\s?B\./g, 'zum Beispiel'],
   [/\bd\.\s?h\./g, 'das heißt'],

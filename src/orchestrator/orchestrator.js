@@ -13,6 +13,7 @@ import { LOCAL_ID } from '../fleet/fleet.js';
 import { readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
+import { spokenHeadline } from '../voice/speech.js';
 import { spokenLanguage } from '../voice/tts.js';
 import { tr, trError } from '../../web/js/i18n.js';
 import { MAX_FILES } from '../attachments.js';
@@ -385,15 +386,20 @@ export class Orchestrator extends EventEmitter {
     this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event', urgent: Boolean(item.urgent) });
     const started = Date.now();
 
+    let between = false; // one message is complete, the next one not begun
     const emit = (ev) => {
       if (ev.type === 'text') {
-        const gap = entry.text && !/\s$/.test(entry.text) && !/^\s/.test(ev.delta) ? ' ' : '';
+        // Below details, the next message is a paragraph of its own.
+        const apart = (between || ev.spoken) && entry.text && !/\s$/.test(entry.text) && !/^\s/.test(ev.delta);
+        const gap = !apart ? '' : entry.text.includes('\n') ? '\n\n' : ' ';
+        between = false;
         const delta = gap + ev.delta;
         entry.text += delta;
         this.emit('transcript.delta', { id: entry.id, delta });
         // `spoken`: a text of Vicar's own, said in the language it speaks.
         this.emit('speech.delta', { id: entry.id, delta: ev.spoken ? () => gap + ev.spoken() : delta });
       } else if (ev.type === 'break') {
+        between = true;
         this.emit('speech.flush', { id: entry.id });
       } else if (ev.type === 'tool_start') {
         const tool = { id: ev.id, name: ev.name, input: ev.input, state: 'running' };
@@ -461,7 +467,7 @@ export class Orchestrator extends EventEmitter {
     const { do: tool, text, args } = plan.run;
     if (tool === 'say') {
       this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
-      this.emit('speech.say', { text, unasked: true });
+      this.emit('speech.say', { text: spokenHeadline(text), unasked: true });
       this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
