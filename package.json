@@ -52,10 +52,11 @@
   },
   "optionalDependencies": {
     "kokoro-js": "^1.2.1",
-    "onnxruntime-node": "1.21.0",
+    "onnxruntime-node": "1.31.1",
     "sherpa-onnx-node": "^2.0.4"
   },
   "overrides": {
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "onnxruntime-node": "$onnxruntime-node"
   }
 }

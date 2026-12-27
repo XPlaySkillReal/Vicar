@@ -155,7 +155,7 @@ test('a paired phone opens the vault after a restart with its own key; nothing o
   assert.equal(publicDevice(entry).vault, undefined, 'the seal is never handed out');
   const raw = fs.readFileSync(devicesFile, 'utf8');
   assert.ok(!raw.includes(vaultKey.toString('base64')) && !raw.includes(vaultKey.toString('hex')));
-  assert.ok(!raw.includes(token.split('_')[2]), 'the token secret is not stored');
+  assert.ok(!raw.includes(token.split('_').slice(2).join('_')), 'the token secret is not stored');
 
   // A restart: everything read from disk again, the vault locked.
   vault.lock();
