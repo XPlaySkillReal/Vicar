@@ -3,6 +3,10 @@
 // command line to this HTTP server on 127.0.0.1 with a bearer token. On a
 // server the port arrives through an SSH remote forward. Nothing listens on a
 // network interface, and every request needs a token Vicar issued.
+//
+// Each turn has a token of its own (brain.js), so a command counts for the turn
+// it was started in: one that an event turn left running does not get the
+// rights of the message you send next.
 
 import http from 'node:http';
 import { randomToken } from '../crypto.js';
@@ -14,11 +18,11 @@ const MAX_BODY = 1e6;
 export class ToolBridge {
   /**
    * @param {object} opts
-   * @param {(argv: string[], stdin: string|undefined) => Promise<{ok: boolean, text: string}>} opts.cli
+   * @param {(argv: string[], stdin: string|undefined, turn: object|null) => Promise<{ok: boolean, text: string}>} opts.cli
    */
   constructor({ cli }) {
     this.cli = cli;
-    this.tokens = new Set();
+    this.tokens = new Map(); // token -> the turn it belongs to, or null
     this.http = null; // { server, port }, started on first use
     this.starting = null;
   }
@@ -43,9 +47,9 @@ export class ToolBridge {
     this.http = null;
   }
 
-  issueToken() {
+  issueToken(turn = null) {
     const t = randomToken();
-    this.tokens.add(t);
+    this.tokens.set(t, turn);
     return t;
   }
 
@@ -69,8 +73,10 @@ export class ToolBridge {
       res.end(text);
     };
     const auth = req.headers.authorization ?? '';
-    if (!auth.startsWith('Bearer ') || !this.tokens.has(auth.slice(7).trim())) return reply(401, 'vicar: not authorized (restart the orchestrator from Vicar).');
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (!this.tokens.has(token)) return reply(401, 'vicar: not authorized (restart the orchestrator from Vicar).');
     if (req.method !== 'POST' || req.url !== '/cli') return reply(404, 'not found');
+    const turn = this.tokens.get(token); // as it was when the command started
     let body = '';
     req.setEncoding('utf8');
     for await (const chunk of req) {
@@ -93,7 +99,7 @@ export class ToolBridge {
       stdin = form.has('stdin') ? form.get('stdin') : undefined;
     }
     try {
-      const r = await this.cli(argv, stdin);
+      const r = await this.cli(argv, stdin, turn);
       reply(r.ok ? 200 : 422, r.text);
     } catch (err) {
       log.warn('vicar command failed', err.message);

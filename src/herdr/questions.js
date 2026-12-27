@@ -5,7 +5,7 @@
 
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { agentStatus } from './pane.js';
+import { agentStatus, readScreen } from './pane.js';
 import { isDialog, parseQuestion, sameQuestion, takesOwnWords } from './question.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -41,13 +41,6 @@ export class Questions extends EventEmitter {
     return { machine, paneId: session.paneId };
   }
 
-  async readScreen(machine, paneId) {
-    const [text, ansi] = await Promise.all(
-      ['text', 'ansi'].map((format) => machine.call('pane.read', { pane_id: paneId, source: 'visible', format }).then((r) => r.read?.text ?? '')),
-    );
-    return { text, ansi };
-  }
-
   /**
    * Read what a blocked agent asks and keep it as an open question.
    * @param {object} where { machine, paneId, sessionId, label, machineLabel, agent, orchestrator? }
@@ -56,7 +49,7 @@ export class Questions extends EventEmitter {
     const { machine, paneId, sessionId } = where;
     let screen;
     try {
-      screen = await this.readScreen(machine, paneId);
+      screen = await readScreen(machine, paneId);
     } catch (err) {
       log.debug(`reading ${sessionId} failed: ${err.message}`);
       screen = { text: '', ansi: '' };
@@ -137,7 +130,7 @@ export class Questions extends EventEmitter {
   async doAnswer(sessionId, index, { id, text, pick }) {
     const { machine, paneId } = this.locate(sessionId);
     const read = async () => {
-      const s = await this.readScreen(machine, paneId);
+      const s = await readScreen(machine, paneId);
       return parseQuestion(s.text, s.ansi);
     };
     const q = await read();
@@ -175,7 +168,7 @@ export class Questions extends EventEmitter {
     if (held || !['blocked', 'working'].includes(status)) {
       // herdr can say "done" for a moment while the next question is already
       // there: whether it still asks is on the screen.
-      const s = await this.readScreen(machine, paneId).catch(() => null);
+      const s = await readScreen(machine, paneId).catch(() => null);
       if (s && isDialog(parseQuestion(s.text, s.ansi))) status = 'blocked';
       else if (held) machine.clearDialog(paneId);
     }
@@ -227,7 +220,7 @@ export class Questions extends EventEmitter {
     const start = own.slice(0, 20);
     for (let attempt = 0; attempt < 6; attempt++) {
       await sleep(150 + attempt * 100);
-      const s = await this.readScreen(machine, paneId);
+      const s = await readScreen(machine, paneId);
       const o = parseQuestion(s.text, s.ansi)?.options?.[index];
       const shown = o
         ? (o.typed ?? o.label).startsWith(start) || Boolean(o.description?.startsWith(start))
@@ -242,7 +235,7 @@ export class Questions extends EventEmitter {
     await machine.call('agent.send_keys', { target: paneId, keys: ['ctrl+u'] });
     for (let attempt = 0; attempt < 5; attempt++) {
       await sleep(120 + attempt * 80);
-      const s = await this.readScreen(machine, paneId);
+      const s = await readScreen(machine, paneId);
       const o = parseQuestion(s.text, s.ansi)?.options?.[index];
       if (o?.free && !o.typed) return;
     }

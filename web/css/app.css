@@ -3608,6 +3608,12 @@ details.more summary:hover {
 .held-row {
   flex-wrap: wrap;
 }
+.ask-row {
+  margin: 12px 0 8px;
+}
+.ask-hint {
+  font-size: 13px;
+}
 .usage-strip {
   display: flex;
   flex-wrap: wrap;
@@ -4614,4 +4620,137 @@ textarea.input.sf-input {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+/* ---------- comments on changes ---------- */
+
+.chg-lines .chg-line:not(.at) {
+  cursor: pointer;
+}
+
+.chg-lines .chg-line:not(.at):hover {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.chg-acts {
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.chg-note {
+  position: sticky;
+  left: 0;
+  width: min(100%, 640px);
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  font-family: var(--font-ui, sans-serif);
+  font-size: 13px;
+  white-space: normal;
+}
+
+.chg-note textarea {
+  width: 100%;
+  margin-bottom: 6px;
+}
+
+.chg-said {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chg-send {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  font-size: 13px;
+}
+
+/* ---------- history ---------- */
+
+.hist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.hist-bar .input {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+.hist-bar .hist-pick {
+  flex: 0 1 200px;
+}
+
+.hist {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.hist .row {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.hist strong.grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hist-text {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hist-long > summary {
+  margin-top: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.hist-args {
+  display: block;
+  max-height: 160px;
+  margin-top: 4px;
+  overflow: auto;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.hist-meta {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.hist-foot {
+  margin-top: 14px;
+}
+
+.ov-overlaps .row {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.dialog .hint {
+  font-size: 13px;
+  color: var(--text-faint);
+}
+
+.session-overlap {
+  margin: 0 0 10px;
 }

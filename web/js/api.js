@@ -10,7 +10,21 @@ export class ApiError extends Error {
   }
 }
 
+/** Asks for the password (dialog.js); resolves true once the server took it. */
+let askPassword = null;
+export const onPasswordNeeded = (fn) => (askPassword = fn);
+
 export async function api(method, path, body) {
+  try {
+    return await request(method, path, body);
+  } catch (err) {
+    // The server wants to know that it is you before this one. Then once more.
+    if (err.status !== 403 || err.code !== 'password' || !(await askPassword?.())) throw err;
+    return request(method, path, body);
+  }
+}
+
+async function request(method, path, body) {
   const res = await fetch(path, {
     method,
     headers: body !== undefined ? { 'content-type': 'application/json' } : {},

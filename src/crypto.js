@@ -84,6 +84,22 @@ export function openSealedKey(wrappingKey, box) {
   return Buffer.concat([decipher.update(Buffer.from(box.data, 'base64')), decipher.final()]);
 }
 
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
+
+/** A code someone types over: "K7QM-2XRA". */
+export function oneTimeCode() {
+  const raw = [...crypto.randomBytes(8)].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+/** A code as it is compared: without the dash, spaces and small letters. */
+export const bareCode = (code) => String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export function sameCode(a, b) {
+  const [x, y] = [a, b].map((c) => crypto.createHash('sha256').update(bareCode(c)).digest());
+  return Boolean(bareCode(b)) && crypto.timingSafeEqual(x, y);
+}
+
 export function randomToken(bytes = 32) {
   return crypto.randomBytes(bytes).toString('base64url');
 }

@@ -5,10 +5,11 @@
 
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { paths, readJson, writeFileAtomic } from './config.js';
+import { holdsList, paths, readKept, writeFileAtomic } from './config.js';
+import { bareCode, oneTimeCode } from './crypto.js';
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
 const CODE_TTL_MS = 10 * 60 * 1000;
+const UNUSED_MS = 90 * 24 * 3600 * 1000; // a phone not heard of for so long has to pair again
 const TOKEN_RE = /^vd1_([a-f0-9]{12})_([A-Za-z0-9_-]{43})$/;
 
 /** What a phone is told about, unless its owner switches it off in the app. */
@@ -36,7 +37,7 @@ export class Devices extends EventEmitter {
   constructor(file = paths.devices) {
     super();
     this.file = file;
-    this.items = readJson(file, { devices: [] }).devices ?? [];
+    this.items = readKept(file, { devices: [] }, holdsList('devices')).devices;
     this.codes = new Map(); // normalized code -> expires
     this.lastSave = 0;
     this.sealed = new Set(); // phones whose seal is known to fit the open vault
@@ -90,19 +91,16 @@ export class Devices extends EventEmitter {
   /** A one-time code for pairing a phone; valid for ten minutes. */
   newPairingCode() {
     this.prune();
-    const bytes = crypto.randomBytes(8);
-    const raw = [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+    const code = oneTimeCode();
     const expires = Date.now() + CODE_TTL_MS;
-    this.codes.set(raw, expires);
-    return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expires };
+    this.codes.set(bareCode(code), expires);
+    return { code, expires };
   }
 
   /** Use up a pairing code; true when it was valid. */
   consumeCode(code) {
     this.prune();
-    const raw = String(code ?? '')
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '');
+    const raw = bareCode(code);
     if (!this.codes.has(raw)) return false;
     this.codes.delete(raw);
     return true;
@@ -140,6 +138,10 @@ export class Devices extends EventEmitter {
     if (!device) return null;
     const want = Buffer.from(device.tokenHash, 'hex');
     if (!crypto.timingSafeEqual(sha256(m[2]), want)) return null;
+    if (Date.now() - device.lastSeen > UNUSED_MS) {
+      this.remove(device.id);
+      return null;
+    }
     device.lastSeen = Date.now();
     // Last-seen times are only a hint; don't write the file on every request.
     if (Date.now() - this.lastSave > 10 * 60 * 1000) this.save();

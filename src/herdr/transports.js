@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import ssh2 from 'ssh2';
 import { sha256Fingerprint } from '../crypto.js';
 import { paths, ensureDir } from '../config.js';
@@ -23,10 +24,13 @@ const { Client } = ssh2;
 const MAX_OUTPUT = 96 * 1024 * 1024; // of one command: a transcript window at most
 const closedWhileConnecting = () => new Error('The connection was closed');
 
+/** Start of a sh loop over the places herdr may be installed in, as $h. */
+export const EACH_HERDR = 'for h in "$(command -v herdr 2>/dev/null)" "$HOME/.local/bin/herdr" /usr/local/bin/herdr /opt/homebrew/bin/herdr; do';
+
 // Prints `herdr session list --json` if herdr is found, otherwise {"home": ...}
 // so the default socket path can still be derived.
 const DISCOVER_SCRIPT = [
-  'for h in "$(command -v herdr 2>/dev/null)" "$HOME/.local/bin/herdr" /usr/local/bin/herdr /opt/homebrew/bin/herdr; do',
+  EACH_HERDR,
   '  if [ -n "$h" ] && [ -x "$h" ]; then "$h" session list --json 2>/dev/null && exit 0; fi;',
   'done;',
   'printf \'{"home":"%s"}\\n\' "$HOME"',
@@ -74,9 +78,10 @@ export async function discoverLocalSessions() {
   return fs.existsSync(fallback) ? [{ name: 'default', default: true, running: true, socket_path: fallback }] : [];
 }
 
-function runCapture(cmd, args, timeoutMs) {
+/** Run a program with `input` on its standard input; resolves what it printed. */
+export function runCapture(cmd, args, timeoutMs, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
@@ -93,6 +98,8 @@ function runCapture(cmd, args, timeoutMs) {
       if (code === 0) resolve(out);
       else reject(new Error(err.trim().split('\n').slice(-3).join(' ') || `${cmd} exited with ${code}`));
     });
+    child.stdin?.on('error', () => {}); // it ended while we wrote
+    child.stdin?.end(input);
   });
 }
 
@@ -271,7 +278,8 @@ export class SshTransport extends EventEmitter {
     });
   }
 
-  exec(command, timeoutMs = 15000) {
+  /** Run a command there, with `input` on its standard input. */
+  exec(command, timeoutMs = 15000, input) {
     return new Promise((resolve, reject) => {
       if (!this.client) return reject(new Error('SSH not connected'));
       this.client.exec(command, (err, stream) => {
@@ -298,6 +306,7 @@ export class SshTransport extends EventEmitter {
           if (code === 0 || code === undefined || code === null) resolve(out);
           else reject(Object.assign(new Error(errOut.trim() || `Remote command exited with ${code}`), { exitCode: code }));
         });
+        if (input !== undefined) stream.end(input);
       });
     });
   }
@@ -413,7 +422,7 @@ export class OpenSshTransport extends EventEmitter {
         child.kill();
         throw new Error('Timed out waiting for the SSH tunnel');
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await sleep(150);
     }
   }
 

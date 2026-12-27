@@ -7,6 +7,8 @@ import { toast } from './toast.js';
 import { OrchestratorView } from './views/orchestrator.js';
 import { SessionView } from './views/session.js';
 import { OverviewView } from './views/overview.js';
+import { HistoryView } from './views/history.js';
+import { askChain } from './views/chain.js';
 import { groupSessions, matches, nextNeeding, sessionFields } from './find.js';
 import { notifyBrowser } from './browser-notify.js';
 import { openSwitcher } from './switcher.js';
@@ -77,13 +79,14 @@ function showSetup() {
     title: tr('Set your Vicar password.'),
     text: tr('It signs you in and encrypts everything secret Vicar stores: SSH keys and passwords. It cannot be recovered, so keep it somewhere safe.'),
     fields: [
+      h('div.field', h('label', { for: 'code' }, tr('Setup code')), h('input.input#code', { name: 'code', autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: false, placeholder: 'XXXX-XXXX', required: true }), h('span.hint', tr('Vicar shows it in its log when it starts. On the server, "vicar setup-code" prints it.'))),
       h('div.field', h('label', { for: 'pw' }, tr('Password')), h('input.input#pw', { name: 'password', type: 'password', autocomplete: 'new-password', minLength: 10, required: true }), h('span.hint', tr('At least 10 characters. A short sentence works well.'))),
       h('div.field', h('label', { for: 'pw2' }, tr('Repeat password')), h('input.input#pw2', { name: 'repeat', type: 'password', autocomplete: 'new-password', required: true })),
     ],
     submit: tr('Create password'),
-    onSubmit: async ({ password, repeat }) => {
+    onSubmit: async ({ code, password, repeat }) => {
       if (password !== repeat) throw new Error(tr('The passwords do not match.'));
-      await post('/api/setup', { password });
+      await post('/api/setup', { password, code });
       await enterApp();
     },
   });
@@ -122,12 +125,14 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'plans', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'plans', 'overlaps', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'vestry');
 }
 
+const loadBoot = async () => applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
+
 async function enterApp() {
-  applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
+  await loadBoot();
 
   socket = new Socket({
     onMessage: handleMessage,
@@ -164,6 +169,13 @@ async function enterApp() {
       action: { label: tr('Unlock'), run: () => (shell.app.classList.add('drawer'), shell.locked.querySelector('input')?.focus()) },
     });
   }
+  if (state.boot.damaged?.length) {
+    toast(tr('These files were damaged, so Vicar started without them. They are still in its data folder: {files}', { files: state.boot.damaged.map((d) => d.kept).join(', ') }), {
+      level: 'warn',
+      timeout: 0,
+      action: { label: tr('Got it'), run: () => post('/api/damaged/seen').catch(() => {}) },
+    });
+  }
   const kept = state.later.filter((i) => i.held);
   if (kept.length) {
     toast(tr('Vicar restarted. Messages still waiting for your OK: {n}', { n: kept.length }), {
@@ -181,7 +193,7 @@ async function enterApp() {
 
 async function refresh() {
   try {
-    applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
+    await loadBoot();
   } catch (err) {
     if (err.status === 401) location.reload();
   }
@@ -249,6 +261,9 @@ function handleMessage(msg) {
       break;
     case 'plans':
       set('plans', msg.plans);
+      break;
+    case 'overlaps':
+      set('overlaps', msg.overlaps);
       break;
     case 'schedules':
       set('schedules', msg.schedules);
@@ -358,6 +373,7 @@ function buildShell() {
   const overItem = h('button.nav-item', { onclick: () => navigate('#/overview') });
   const orchItem = h('button.nav-item', { onclick: () => navigate('#/') });
   const memItem = h('button.nav-item', { onclick: () => navigate('#/memory') }, icon('brain'), h('span.title.grow', tr('Memory')));
+  const histItem = h('button.nav-item', { onclick: () => navigate('#/history') }, icon('clock'), h('span.title.grow', tr('History')));
   const soufItem = h('div.souf-item');
   const sessionCount = h('span.row', { style: { gap: '6px' } });
   const conn = h('span.dot', { title: tr('Connection') });
@@ -365,7 +381,7 @@ function buildShell() {
   const sidebar = h(
     'aside.sidebar',
     h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
-    h('nav.nav', overItem, orchItem, soufItem, memItem),
+    h('nav.nav', overItem, orchItem, soufItem, memItem, histItem),
     locked,
     h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
     h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+F)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
@@ -392,7 +408,7 @@ function buildShell() {
   );
   const app = h('div.app', sidebar, main);
   clear(root, app);
-  shell = { app, main, sessions, filter, overItem, orchItem, soufItem, memItem, sessionCount, conn, locked };
+  shell = { app, main, sessions, filter, overItem, orchItem, soufItem, memItem, histItem, sessionCount, conn, locked };
 
   // Close the drawer on mobile after picking something.
   sidebar.addEventListener('click', (ev) => {
@@ -469,7 +485,7 @@ function tellBrowser({ session, from, to, task }) {
 
 /** How many wait for your answer, in the tab's title. */
 function renderTitle() {
-  const n = allSessions().filter((s) => s.status === 'blocked').length + (state.orchestrator?.confirms?.length ?? 0);
+  const n = allSessions().filter((s) => s.status === 'blocked').length + (state.orchestrator?.confirms?.length ?? 0) + (state.orchestrator?.question ? 1 : 0);
   document.title = n ? `(${n}) Vicar` : 'Vicar';
 }
 
@@ -485,6 +501,7 @@ function renderOverItem() {
   );
   shell.overItem.classList.toggle('active', state.view.kind === 'overview');
   shell.memItem.classList.toggle('active', state.view.kind === 'memory');
+  shell.histItem.classList.toggle('active', state.view.kind === 'history');
   // On a phone the menu button says so.
   root.classList.toggle('has-blocked', blocked.length > 0);
 }
@@ -493,7 +510,7 @@ function renderOverItem() {
 function renderOrchItem() {
   const o = state.orchestrator;
   const own = o.brainSession ? findSession(o.brainSession) : null;
-  const waits = own?.status === 'blocked' || o.confirms?.length || o.held;
+  const waits = own?.status === 'blocked' || o.confirms?.length || o.held || o.question;
   const note = waits ? tr('needs you') : o.busy ? tr('Thinking…') : null;
   clear(shell.orchItem, icon('conductor'), h('span.title.grow', 'Orchestrator'), note ? h('span.sub' + (waits ? '.warn' : ''), note) : null);
   shell.orchItem.title = (own?.status === 'blocked' ? tr('Needs you in its terminal') : brainLabel()) ?? tr('Talk or type to delegate');
@@ -599,6 +616,7 @@ function route() {
   if (hash.startsWith('#/s/')) view = { kind: 'session', id: decodeURIComponent(hash.slice(4)) };
   else if (/^#\/souffleur(\/|$)/.test(hash)) view = { kind: 'souffleur', path: decodeURIComponent(hash.slice(12)) };
   else if (hash === '#/memory') view = { kind: 'memory' };
+  else if (/^#\/history(\/|$)/.test(hash)) view = { kind: 'history', path: hash.slice(10) };
   else if (hash === '#/overview') view = { kind: 'overview' };
   else view = { kind: 'orchestrator' };
   currentView?.destroy?.();
@@ -607,6 +625,7 @@ function route() {
   if (view.kind === 'session') currentView = new SessionView(view.id, ctx);
   else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, view.path);
   else if (view.kind === 'memory') currentView = new MemoryView(ctx);
+  else if (view.kind === 'history') currentView = new HistoryView(ctx, view.path);
   else if (view.kind === 'overview') currentView = new OverviewView(ctx);
   else currentView = new OrchestratorView(ctx);
   clear(shell.main, currentView.el);
@@ -626,6 +645,8 @@ function quickSwitch() {
     actions: [
       { title: tr('Next session that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
       { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
+      { title: tr('When an agent is done…'), icon: 'branch', run: () => askChain() },
+      { title: tr('History'), icon: 'clock', run: () => navigate('#/history') },
       { title: tr('Scheduled tasks'), icon: 'clock', run: () => openSettings('schedules') },
       { title: tr('Overview'), icon: 'overview', run: () => navigate('#/overview') },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },

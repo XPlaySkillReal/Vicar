@@ -18,9 +18,10 @@
 
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { agentStatus } from './pane.js';
+import { agentStatus, readScreen } from './pane.js';
 import { harnessLabel } from '../orchestrator/harnesses.js';
 import { tr } from '../../web/js/i18n.js';
+import { stripAnsi } from '../../web/js/ansi.js';
 import { withoutCompanion } from '../../web/js/chat-parse.js';
 
 // How each agent shows its limits. `modal`: the view covers the screen until
@@ -494,11 +495,6 @@ export class Usage extends EventEmitter {
     return this.checking.has(sessionId) || this.now() - (this.checkedAt.get(sessionId) ?? -Infinity) < TOUCH_MS;
   }
 
-  forgetSession(sessionId) {
-    const had = this.contexts.delete(sessionId) | this.warnings.delete(sessionId) | this.stops.delete(sessionId);
-    if (had) this.changed();
-  }
-
   changed() {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.emit('change'), 150);
@@ -532,16 +528,6 @@ export class Usage extends EventEmitter {
     for (const [id, c] of full) lines.push(`- ${id}: context ${Math.round(c.used)}% full`);
     return lines.length ? `Usage limits:\n${lines.join('\n')}` : '';
   }
-}
-
-async function readScreen(machine, paneId, formats = ['text', 'ansi']) {
-  const out = {};
-  await Promise.all(formats.map(async (format) => (out[format] = (await machine.call('pane.read', { pane_id: paneId, source: 'visible', format })).read?.text ?? '')));
-  return out;
-}
-
-function stripAnsi(text) {
-  return String(text ?? '').replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, '');
 }
 
 /** "Dec 23, 09:11": stable between turns, unlike "in 2 h". */

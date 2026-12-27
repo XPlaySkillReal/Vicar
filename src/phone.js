@@ -15,9 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
-import { httpError } from './auth.js';
 import { sessionLabel } from './herdr/topic.js';
-import { sendFile } from './http/http.js';
+import { httpError, sendFile } from './http/http.js';
+import { lanAddresses } from './tls.js';
 import { tr } from '../web/js/i18n.js';
 
 /**
@@ -141,14 +141,7 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
   );
   // A QR code for the download, to scan with the phone.
   r.on('GET', '/api/app/qr', (ctx) => {
-    let u;
-    try {
-      u = new URL(String(ctx.query.get('address') ?? ''));
-    } catch {
-      throw httpError(400, tr('That is not an address like https://192.168.0.10:3077.'));
-    }
-    if (!['http:', 'https:'].includes(u.protocol)) throw httpError(400, tr('That is not an address like https://192.168.0.10:3077.'));
-    const link = `${u.origin}/api/app/android.apk`;
+    const link = `${parseAddress(ctx.query.get('address')).origin}/api/app/android.apk`;
     return { link, svg: renderSVG(link, { ecc: 'M', border: 2 }) };
   });
 
@@ -205,9 +198,22 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
   });
   orchestrator.on('confirm.done', ({ id }) => notifier.clear(`c:${id}`));
 
+  // The orchestrator has to know something before it gives out a task.
+  orchestrator.on('question.ask', ({ id, text, options }) => {
+    notifier.send({
+      kind: 'attention',
+      key: `o:${id}`,
+      title: tr('Vicar asks you something'),
+      body: [text, options.length > 3 ? options.join(' · ') : ''].filter(Boolean).join('\n'),
+      actions: options.length <= 3 ? options.map((o, option) => ({ label: o.slice(0, 40), answer: { session: 'orchestrator', option, id } })) : [],
+    });
+  });
+  orchestrator.on('question.done', ({ id }) => notifier.clear(`o:${id}`));
+
   // The orchestrator answered (a request, or an event it was told about).
   orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
     if (state !== 'done' || kind === 'maintenance' || !text?.trim()) return;
+    if (orchestrator.question?.entry === id) return; // the phone has the question itself
     notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(text), asked: kind !== 'event' });
   });
 
@@ -273,24 +279,29 @@ function addresses(ctx) {
   };
   const browserHost = host.replace(/:\d+$/, '');
   if (browserHost && !/^(localhost|127\.|\[::1\])/.test(browserHost)) add(browserHost);
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const ni of list ?? []) if (ni.family === 'IPv4' && !ni.internal) add(ni.address);
-  }
+  for (const ip of lanAddresses()) add(ip);
   add(os.hostname());
   return out;
 }
 
-/** What the QR code holds: a link that opens the app's pairing, or explains it in a browser. */
-export function pairLink(address, code, fp) {
+const notAnAddress = () => httpError(400, tr('That is not an address like https://192.168.0.10:3077.'));
+
+/** An http(s) address as a URL. */
+function parseAddress(text) {
   let u;
   try {
-    u = new URL(String(address ?? ''));
+    u = new URL(String(text ?? ''));
   } catch {
-    throw httpError(400, tr('That is not an address like https://192.168.0.10:3077.'));
+    throw notAnAddress();
   }
-  if (!['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash) {
-    throw httpError(400, tr('That is not an address like https://192.168.0.10:3077.'));
-  }
+  if (!['http:', 'https:'].includes(u.protocol)) throw notAnAddress();
+  return u;
+}
+
+/** What the QR code holds: a link that opens the app's pairing, or explains it in a browser. */
+export function pairLink(address, code, fp) {
+  const u = parseAddress(address);
+  if (u.pathname !== '/' || u.search || u.hash) throw notAnAddress();
   if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(String(code ?? ''))) throw httpError(400, 'Invalid code.');
   const params = new URLSearchParams({ c: code });
   if (fp && u.protocol === 'https:') params.set('fp', fp);

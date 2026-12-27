@@ -205,3 +205,57 @@ test('a snapshot after the first only has what changed', () => {
   assert.equal(out, ['Changed since the last snapshot:', 'Agent sessions (id | agent):', s(2, 'working'), 'Closed: local/w5:p1', 'No longer waiting: local/w4:p1'].join('\n'));
   assert.equal(contextChanges('Machines: a', 'Machines: b'), 'Machines: b');
 });
+
+test('a chain: each step waits for the agent of the one before', async () => {
+  const { plans, w, cli, go } = make();
+  const id = (res) => /p_[\w-]+/.exec(res.text)?.[0];
+  const a = id(await cli(['plan', '--done', 'shop', '--', 'start', 'claude', '/srv/a', '--machine', 'here', '--prompt', 'build it']));
+  const b = id(await cli(['plan', '--after', a, '--', 'send', 'shop', 'test it']));
+  const c = await cli(['plan', '--after', b, '--', 'start', 'codex', '/srv/a', '--machine', 'here', '--prompt', 'review it']);
+  assert.match(c.text, /after “test it”/);
+  for (const [argv, why] of [
+    [['--after', 'p_none', '--', 'say', 'x'], /No plan p_none/],
+    [['--after', a, '--done', 'shop', '--', 'say', 'x'], /neither/],
+  ]) assert.match((await cli(['plan', ...argv])).text, why);
+  w.result = { ok: true, text: '', session: 'local/w2:p1' };
+  await go(5);
+  assert.deepEqual(w.ran.length, 0); // the first agent is still at it
+  w.sessions[0].status = 'done';
+  await go(1);
+  assert.deepEqual(w.ran.map((p) => p.what), ['build it']);
+  w.sessions.push({ id: 'local/w2:p1', paneId: 'w2:p1', agent: 'claude', name: 'a', machine: 'here', machineId: 'local', status: 'working' });
+  await go(5);
+  assert.equal(w.ran.length, 1);
+  w.sessions[1].status = 'idle';
+  w.result = { ok: true, text: '' }; // a send names no new session: its target counts
+  await go(1);
+  assert.deepEqual(w.ran.map((p) => p.what), ['build it', 'test it']);
+  await go(1);
+  assert.deepEqual(w.ran.map((p) => p.what), ['build it', 'test it', 'review it']);
+  assert.deepEqual([w.trouble, plans.list()], [[], []]);
+});
+
+test('a chain ends with a step that fails, is taken off, or was cut off by a restart', async () => {
+  const { plans, w, cli, go } = make();
+  const chain = async () => {
+    await cli(['plan', '--in', '1m', '--', 'start', 'claude', '/srv/a', '--machine', 'here', '--prompt', 'one']);
+    await cli(['plan', '--after', plans.list().at(-1).id, '--', 'start', 'claude', '/srv/a', '--machine', 'here', '--prompt', 'two']);
+    await cli(['plan', '--after', plans.list().at(-1).id, '--', 'start', 'claude', '/srv/a', '--machine', 'here', '--prompt', 'three']);
+    return plans.list().map((p) => p.id);
+  };
+  await chain();
+  w.result = { ok: false, text: 'no such folder' };
+  await go(2);
+  assert.deepEqual([w.ran.length, plans.list().length], [1, 0]);
+  assert.deepEqual(w.trouble, ['The step before it did not run. What was planned after it does not run either.', 'no such folder']);
+  const [, second] = await chain();
+  plans.remove(second);
+  assert.deepEqual(plans.list().map((p) => p.what), ['one']);
+  plans.remove(plans.list()[0].id);
+  const [first] = await chain();
+  w.trouble.length = 0;
+  plans.items = plans.items.filter((p) => p.id !== first); // it ran, and Vicar went down
+  plans.begin();
+  plans.stop();
+  assert.deepEqual([plans.list(), w.trouble.length], [[], 1]);
+});

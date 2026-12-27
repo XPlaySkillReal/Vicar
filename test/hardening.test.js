@@ -7,6 +7,8 @@ import net from 'node:net';
 import WebSocket from 'ws';
 import { cleanUp, herdrWorld, startVicar, until, PASSWORD } from './app-helpers.js';
 
+const { clientKey, clientOf, hostAllowed } = await import('../src/http/http.js');
+const { sessionCookie } = await import('../src/auth.js');
 const world = herdrWorld();
 let v;
 
@@ -91,9 +93,49 @@ test('signing out everywhere ends the other sign-ins, this one goes on', async (
   assert.equal((await v.api('GET', '/api/bootstrap')).status, 200);
 });
 
+test('a phone nobody used for three months has to pair again', async () => {
+  const headers = await phone();
+  const ok = async () => (await fetch(`${v.url}/api/bootstrap`, { headers })).status;
+  assert.equal(await ok(), 200);
+  const real = Date.now;
+  Date.now = () => real() + 91 * 24 * 3600 * 1000;
+  try {
+    assert.equal(await ok(), 401);
+  } finally {
+    Date.now = real;
+  }
+  assert.equal(await ok(), 401, 'for good');
+});
+
 test('guessing the password in parallel is stopped like guessing in a row', async () => {
   const guess = (i) => fetch(`${v.url}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: `wrong guess ${i}` }) }).then((r) => r.status);
   const got = await Promise.all(Array.from({ length: 20 }, (_, i) => guess(i)));
   assert.ok(got.filter((s) => s === 429).length >= 10, got.join(' '));
   await alive();
+});
+
+test('who a request comes from: a proxy is believed only when it is named', () => {
+  const req = (remoteAddress, headers = {}, encrypted = false) => ({ socket: { remoteAddress, encrypted }, headers });
+  const said = { 'x-forwarded-for': '6.6.6.6, 203.0.113.9, 10.0.0.2', 'x-forwarded-proto': 'https' };
+  assert.deepEqual(clientOf(req('::ffff:10.0.0.1', said), []), { ip: '10.0.0.1', secure: false });
+  assert.deepEqual(clientOf(req('::ffff:10.0.0.1', said), ['10.0.0.1', '10.0.0.2']), { ip: '203.0.113.9', secure: true });
+  assert.deepEqual(clientOf(req('10.0.0.1', { 'x-forwarded-for': 'rubbish' }), ['10.0.0.1']), { ip: '10.0.0.1', secure: false });
+  assert.equal(clientKey('2001:DB8::1'), clientKey('2001:db8:0:0:ffff::2'));
+  assert.notEqual(clientKey('2001:db8:0:1::1'), clientKey('2001:db8::1'));
+  assert.equal(clientKey('::ffff:192.0.2.1'), '192.0.2.1');
+  assert.equal(sessionCookie(true), '__Host-vicar_session');
+});
+
+test('with a list of names, a web site cannot point its own name at Vicar', async () => {
+  const host = (h, names = ['vicar.example.com']) => hostAllowed({ headers: { host: h } }, names);
+  for (const ok of ['vicar.example.com', 'VICAR.example.com:3077', '192.168.0.10:3077', '[::1]:3077', 'localhost']) assert.ok(host(ok), ok);
+  for (const no of ['evil.example', 'vicar.example.com.evil.example', '', undefined]) assert.ok(!host(no), String(no));
+  assert.ok(host('evil.example', []), 'no list, any name');
+  process.env.VICAR_ALLOWED_HOSTS = 'vicar.example.com';
+  try {
+    assert.match(await raw('GET /api/status HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n'), /^HTTP\/1.1 421/);
+    await alive();
+  } finally {
+    delete process.env.VICAR_ALLOWED_HOSTS;
+  }
 });

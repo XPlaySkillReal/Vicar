@@ -12,6 +12,7 @@ export const WEB_DIR = path.join(ROOT_DIR, 'web');
 export const paths = {
   settings: path.join(DATA_DIR, 'settings.json'),
   auth: path.join(DATA_DIR, 'auth.json'),
+  setupCode: path.join(DATA_DIR, 'setup-code'),
   vault: path.join(DATA_DIR, 'vault.json'),
   tasks: path.join(DATA_DIR, 'tasks.json'),
   transcript: path.join(DATA_DIR, 'transcript.json'),
@@ -23,6 +24,10 @@ export const paths = {
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
+  worktrees: path.join(DATA_DIR, 'worktrees.json'),
+  historyDir: path.join(DATA_DIR, 'history'),
+  remoteDir: path.join(DATA_DIR, 'remote'),
+  remotePanes: path.join(DATA_DIR, 'remote-panes.json'),
   souffleurDir: path.join(DATA_DIR, 'souffleur'),
   tlsDir: path.join(DATA_DIR, 'tls'),
   runDir: path.join(DATA_DIR, 'run'),
@@ -120,7 +125,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 function isObject(v) {
-  return v && typeof v === 'object' && !Array.isArray(v);
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
 export function deepMerge(base, patch) {
@@ -153,6 +158,39 @@ export function readJson(file, fallback) {
   }
 }
 
+/** Files that could not be read at this start: [{ file, kept }], for the page to say so. */
+export const damaged = [];
+
+/**
+ * Like readJson, for what Vicar can do without: a file that is no JSON (a full
+ * disk, a power cut), or not what `ok` expects, is put aside under another
+ * name, and Vicar starts with `fallback`. The vault and the password are never
+ * read this way: starting afresh there would look like a first start.
+ */
+export function readKept(file, fallback, ok = () => true) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return fallback;
+    throw new Error(`Cannot read ${file}: ${err.message}`); // not damaged: nothing to put aside
+  }
+  try {
+    const value = JSON.parse(text);
+    if (ok(value)) return value;
+  } catch {
+    /* put aside below */
+  }
+  const kept = `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.renameSync(file, kept);
+  damaged.push({ file: path.relative(DATA_DIR, file), kept: path.relative(DATA_DIR, kept) });
+  console.error(`${file} is damaged. Vicar starts without it and kept it as ${path.basename(kept)}.`);
+  return fallback;
+}
+
+/** `ok` for readKept: an object whose `key` is a list. */
+export const holdsList = (key) => (v) => isObject(v) && Array.isArray(v[key]);
+
 /** Settings from older versions. */
 function migrate(saved) {
   // `summarize` became `report`, and the orchestrator reports every agent
@@ -180,7 +218,7 @@ function migrate(saved) {
 export class Settings {
   constructor(file = paths.settings) {
     this.file = file;
-    this.value = deepMerge(DEFAULT_SETTINGS, migrate(readJson(file, {})));
+    this.value = deepMerge(DEFAULT_SETTINGS, migrate(readKept(file, {}, isObject)));
     this.listeners = new Set();
   }
 

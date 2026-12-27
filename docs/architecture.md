@@ -20,6 +20,12 @@
    NotifyService ◄── /api/notify/stream (server-sent events, notifications only)
 ```
 
+## Agents that run here and work elsewhere
+
+`herdr/remotes.js` adds machines that have no herdr: a `RemoteMachine` looks like a `Machine`, but its sessions are panes of the local herdr, told apart by herdr's terminal ids (`data/remote-panes.json`). `Machine.all` is everything herdr has, `Machine.snapshot` the machine's own part.
+
+A new pane first runs `src/remote/enter.sh`, which builds a file system view with the project's path in it and puts `shell.sh` in the place of bash: `bash -c …`, which is how agents run commands, goes to the other machine over one shared SSH connection. Files go through `files.js`, an MCP server with read, write and edit; the agent's own file tools are switched off.
+
 ## herdr
 
 herdr exposes a JSON API on a unix socket: newline-delimited JSON, one request per connection, plus long-lived `events.subscribe` streams. Vicar keeps one `Machine` per herdr instance:
@@ -66,23 +72,29 @@ When the agent stops at a permission question during a turn, the turn stays open
 
 **The `vicar` command.** Locally it is a small shell wrapper around `bin/vicar-cli.js`, which POSTs `{argv, stdin}` as JSON to `http://127.0.0.1:<port>/cli`. On a server it is a POSIX `sh` script that posts the same as form fields with `curl`, reading the bearer token from a header file (`curl -H @file`), through an SSH remote forward from that server's `127.0.0.1:<random>` back to Vicar's bridge. `vicar submit -` is reserved for maintenance messages (memory reflection), whose answer is JSON rather than speech.
 
+**Questions back.** `vicar ask "<question>" --why "…" [--option "…"]` takes the place of `say` when a task for an agent is really unclear and a wrong guess would cost you. The instructions (`prompt.js`) say when; `Orchestrator.ask` keeps it rare: one question open at a time and one per turn, none in the turn that answers one (then the agent decides and says what it assumed), and no work goes out in that turn afterwards. The question shows as a card with its answers, is spoken, and goes to the phones with up to three buttons. Your next message, whatever it is, goes to the agent together with the question; *Stop* drops it. When `send` held the task back as unclear or for a cold cache, it may ask even in the turn of an answer.
+
 The orchestrator's own pane is hidden from "your sessions" (`Fleet.setHidden`): it is not listed to the agent, gets no status announcements and is reachable in the UI through the orchestrator view.
 
 ## Souffleur
 
 `src/souffleur/` improves prompts: those you write in the workshop and, if `souffleur.orchestrator` is on, the tasks the orchestrator sends to Claude sessions. Both use the same path:
 
-1. `rules.js` picks the rules that can apply from `rules.json` (every section of Anthropic's guide [Prompting Claude Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6), plus XML tags from the [general best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#structure-prompts-with-xml-tags), with when it applies), and adds the matching notes and approved learned rules.
+1. `rules.js` picks the rules that can apply from `rules.json` (every section of Anthropic's guide [Prompting Claude Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6), plus a few from the [general best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) and the [Claude Code docs](https://code.claude.com/docs/en/best-practices); `basis` says which, `when` and `skip` when it applies), and adds the matching notes and approved learned rules.
 2. `engine.js` runs `claude -p` once, without tools, MCP servers, settings files or a saved session, with a JSON schema for the answer. The text goes in over stdin, never on a command line. It runs where the orchestrator runs (`hosts.js`, locally or over Vicar's SSH connection), because Claude Code is signed in there. It cannot use the orchestrator itself: `vicar send` runs inside the orchestrator's own turn and would wait for itself.
 3. `rules.js` checks the result and puts the parts together: notes in `<context>`, the prompt in `<task>`, the guide's own paragraphs for the rules that apply, word for word, in `<instructions>`. With neither notes nor paragraphs the prompt stays without tags, and a system prompt gets no `<task>`.
 
-**Tasks.** `send_prompt` and `start_agent` (`tools.js`) ask `covers(agent)`; with the switch off or another agent the original code path runs. `classify` lets commands and short nudges through without a model call. An improved task is only used if every path, URL, number, quote and code snippet of the original is still there and no path was made up. Otherwise, and on a timeout (`souffleur.timeoutSeconds`, 25), an error or a usage limit, the original goes out; the switch, a notice and the log show why. After three failures in a row it pauses for five minutes. Sends to one session keep their order. The task list keeps the orchestrator's own words.
+**Claude Code or your own application.** The guide writes its paragraphs for system prompts of applications that call the API and says that Claude Code does not need them. So research, progress, slow commands, check-ins and bulleted lists are out for tasks, and in the workshop they only apply to a system prompt (`targets`). With the purpose on *Automatic* the model decides what the prompt is for, and `ruleReport` drops rules for other kinds whatever the model said. The check-in paragraph stays out as well when the agent has approvals or hard limits to respect or shares files with others: Anthropic measured that it weakens exactly that.
+
+**Revisions.** `takeOut` removes the guide's paragraphs from a saved prompt before the model sees it, and `assemble` puts back those that still apply. That way older prompts lose what no longer fits. If the instruction turns out to be a question, the answer comes back as `reply` and no version is made; an answer that has lost nearly the whole prompt is refused.
+
+**Tasks.** `send_prompt` and `start_agent` (`tools.js`) ask `covers(agent)`; with the switch off or another agent the original code path runs. `classify` lets commands and short nudges through without a model call. For a task that is good as it is the model returns `keep` instead of the text, and the original wording goes out (mode `kept`, or `enhanced` if notes went with it). An improved task is only used if every path, URL, number, quote and code snippet of the original is still there and no path was made up. Otherwise, and on a timeout (`souffleur.timeoutSeconds`, 25), an error or a usage limit, the original goes out; the switch, a notice and the log show why. After three failures in a row it pauses for five minutes. Sends to one session keep their order. The task list keeps the orchestrator's own words.
 
 Not touched: what you type into a session, *Send when done*, answers to questions, and the orchestrator's own instructions.
 
 **Questions.** In the workshop the answer can carry up to three `questions` with suggested answers. The prompt is usable without them; `POST /enhance` with `answers` makes the next revision, and questions asked before are passed along (`asked`) so they do not come back. For a task the model may return one `question` instead: `prepare` gives mode `question`, nothing is sent, and the result tells the orchestrator to ask you and send the task again. After that, the next task for the same folder goes out without another question (for 15 minutes at most), so this cannot loop.
 
-**Learning.** Edits, corrections, follow-up instructions and rating comments are kept as feedback. After two new ones and a minute of quiet (or on request) one call looks for a preference that shows at least twice and proposes a rule. It is used only after you approve it; every change is in a ledger and can be undone.
+**Learning.** Edits, corrections, follow-up instructions and rating comments are kept as feedback. After two new ones and a minute of quiet (or on request) one call looks for a preference about how prompts are written (not about what a project should contain) that shows at least twice, and proposes a rule. It is used only after you approve it; every change is in a ledger and can be undone.
 
 ## Model and effort of new sessions
 
@@ -116,6 +128,15 @@ The orchestrator's own pane is not one of your sessions, but its questions work 
 ## Tasks
 
 When the orchestrator sends a prompt, a task is recorded (`data/tasks.json`). Status events move it through sent → working → done or blocked.
+
+The list keeps the recent ones, shortened. `orchestrator/history.js` keeps every task with its whole text and answer, and the conversation, in one file per month (`data/history/`) for the History view and `vicar tasks --find`. Text that looks like credentials is left out.
+
+## Changes, copies, overlaps
+
+- `herdr/changes.js` reads a folder's changes and hands out a hash of what it read (`seen`). Commit and discard send it back, and nothing happens if the folder looks different by then. Discarding goes through `git stash push`. The orchestrator can read changes (`vicar changes <session>`), but has no command to commit or discard.
+- `herdr/worktrees.js` gives a session its own git worktree (`<project>-worktrees/<name>`, branch `vicar/<name>`) and takes it away when the session is closed. It never forces: git refuses to remove one with uncommitted changes.
+- `herdr/overlap.js` finds agents working in the same checkout. A worktree is a checkout of its own.
+- Comments on lines live in the browser tab (`web/js/review.js`) until they are sent as one prompt.
 
 ## Reports
 
@@ -188,14 +209,14 @@ A finished task's card shows a short version of the answer: one to three points 
 
 ## Plans
 
-`vicar plan <conditions> -- <command>` runs one of the orchestrator's commands later (`orchestrator/plans.js`). Every 15 seconds Vicar looks whether all conditions of a plan hold: `--at`, `--in` and `--every` (in the time zone of the browser you last used), `--online` and `--offline` for a machine (offline = gone for a minute), `--reach` for any other address (a TCP connection or a web request from the Vicar server), and `--done` for an agent. Waiting makes no model calls.
+`vicar plan <conditions> -- <command>` runs one of the orchestrator's commands later (`orchestrator/plans.js`). Every 15 seconds Vicar looks whether all conditions of a plan hold: `--at`, `--in` and `--every` (in the time zone of the browser you last used), `--online` and `--offline` for a machine (offline = gone for a minute), `--reach` for any other address (a TCP connection or a web request from the Vicar server), `--done` for an agent, and `--after` for another plan: once it ran, the plan waits for the agent it started or sent to. If a step fails or is cancelled, the steps after it go too. Waiting makes no model calls.
 
 - The command is checked when it is planned. What needs your OK (`run`, `close`, `interrupt`, `start` with `--args`) is asked then, not when it runs. So is repeating work the orchestrator plans on its own account.
 - `start`, `send`, `later` and `say` run without the orchestrator; only `wake`, the output of `run` and whatever went wrong give it a turn.
 - A plan leaves `data/plans.json` before it runs, so a restart never repeats it. One with only a time that is over an hour late does not run. Conditions are waited for 14 days unless `--until` says otherwise.
 - Repeating plans run at most every 15 minutes, not while their last run still works and not close to the usage limit. Three failures in a row end them.
 
-Claude Code as the orchestrator starts with its shell and `Read` only, without MCP servers or its own memory, and a hook ends the turn after `vicar say`, which saves a model call per turn (`leanClaude` in `harnesses.js`). It compacts its conversation at 100,000 tokens.
+Claude Code as the orchestrator starts with its shell and `Read` only, without MCP servers or its own memory, and a hook ends the turn after `vicar say` or `vicar ask`, which saves a model call per turn (`leanClaude` in `harnesses.js`). It compacts its conversation at 100,000 tokens.
 
 The snapshot of machines and sessions is sent whole at first and every 30 turns; in between only its changed lines (`contextChanges` in `tools.js`).
 
@@ -226,16 +247,20 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 
 ## What the orchestrator may do
 
-`orchestrator/policy.js` decides per tool and kind of turn whether a command runs, asks you first or is refused: in a turn you started, in one an event started, for a plan you agreed to, and in a maintenance message (only `submit`). Confirmations are asked one at a time, with the command they are about, also when spoken. Every call goes to `data/audit.jsonl` (time, kind of turn, tool, arguments without secrets, outcome, whether you were asked); the last 5 MB and one older file are kept. No agent is shown it.
+`orchestrator/policy.js` decides per tool and kind of turn whether a command runs, asks you first or is refused: in a turn you started, in one an event started, for a plan you agreed to, and in a maintenance message (only `submit`). Confirmations are asked one at a time, with the command they are about, also when spoken. Every call goes to `data/audit.jsonl` (time, kind of turn, tool, arguments without secrets, outcome, whether you were asked); the last 5 MB and one older file are kept. You see it under *History → What Vicar ran*; no agent is shown it.
 
 ## Files in `data/`
 
 | Path | Contents |
 |---|---|
+| `setup-code` | the code for the first password; gone once it is set |
 | `auth.json` | scrypt parameters, salt and the verifier hash |
 | `vault.json` | AES-256-GCM box with machines and keys |
 | `settings.json` | non-secret settings |
 | `tasks.json` | recent delegated tasks |
+| `history/` | all tasks with their answers and the conversation, one file per month |
+| `worktrees.json` | the copies of projects Vicar made for sessions |
+| `remote/`, `remote-panes.json` | machines whose agents run here: keys, host keys, and which panes are theirs |
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `later.json` | prompts waiting for an agent (*Send when done*) |
 | `memory/` | items, projects, journal, ledger |
@@ -246,6 +271,8 @@ Settings → Orchestrator → Model passes the agent's own model option (`--mode
 | `run/` | SSH tunnel sockets |
 | `voice/` | Unpacked Kroko models (`kroko/models/<key>`: `de`, `de-accurate`, …), Kokoro cache, the German voice (`supertonic/`) |
 | `attachments/` | files attached to prompts, one folder per file (`data`, `meta.json`), kept for a week |
+| `vicar.pid` | the running Vicar, so that a restore does not work under its hands |
+| `*.damaged-*` | a file Vicar could not read at its start and went on without |
 | `audit.jsonl` | what the orchestrator did, one line per command |
 | `notify.json` | notifications a phone may still have to get after a restart |
 | `devices.json` | paired phones: name, notification switches, SHA-256 of each token, the vault key sealed with the phone's own key |

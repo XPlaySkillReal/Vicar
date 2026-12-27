@@ -3,12 +3,14 @@
 
 import { h } from './dom.js';
 import { toastError } from './toast.js';
+import { onPasswordNeeded, post } from './api.js';
 import { tr } from './i18n.js';
 
-export function dialog(title, body, { submit = tr('Save'), onSubmit, danger = false }) {
+export function dialog(title, body, { submit = tr('Save'), onSubmit, onClose, danger = false }) {
   const close = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey, true);
+    onClose?.();
   };
   const onKey = (ev) => {
     if (ev.key !== 'Escape') return;
@@ -43,3 +45,20 @@ export function dialog(title, body, { submit = tr('Save'), onSubmit, danger = fa
   (form.querySelector('textarea, input') ?? go).focus();
   return close;
 }
+
+/** For changes the server wants the password for again (api.js). */
+onPasswordNeeded(
+  () =>
+    new Promise((resolve) => {
+      let ok = false;
+      const password = h('input.input#pw-again', { type: 'password', autocomplete: 'current-password', required: true });
+      dialog(tr('Is that you?'), h('div', h('p', tr('This change touches what protects you, so Vicar asks for your password again.')), h('div.field', h('label', { for: 'pw-again' }, tr('Password')), password)), {
+        submit: tr('Go on'),
+        onSubmit: async () => {
+          await post('/api/verify', { password: password.value });
+          ok = true;
+        },
+        onClose: () => resolve(ok),
+      });
+    }),
+);

@@ -39,7 +39,7 @@ test('a given name goes first unless it only repeats the agent or folder', async
     id: 'local',
     status: 'online',
     promptsFor: () => [],
-    call: async (method, p) => (reads.push(p.pane_id), { read: { text: '› Add a coupon field to the checkout\n\n• Done.\n\n› Now the tests please\n' } }),
+    call: async (method, p) => (method === 'pane.read' && reads.push(p.pane_id), { read: { text: '› Add a coupon field to the checkout\n\n• Done.\n\n› Now the tests please\n' } }),
     snapshot: {
       agents: [
         agent('p1', { terminal_title_stripped: 'Fix login redirect' }),

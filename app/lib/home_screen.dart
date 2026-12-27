@@ -12,6 +12,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
+import 'link.dart';
 import 'net.dart';
 import 'platform.dart';
 import 'proxy.dart';
@@ -154,8 +155,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     if (uri.host == '127.0.0.1' && uri.port == _proxy?.port) return NavigationDecision.navigate;
     if (uri.scheme == 'about' || uri.scheme == 'blob' || uri.scheme == 'data') return NavigationDecision.navigate;
-    // Links out of Vicar open in the browser.
-    launchUrl(uri, mode: LaunchMode.externalApplication);
+    // Links out of Vicar open in the browser. Agents write them, so no scheme
+    // that makes another app do something.
+    if (opensOutside(uri)) launchUrl(uri, mode: LaunchMode.externalApplication);
     return NavigationDecision.prevent;
   }
 

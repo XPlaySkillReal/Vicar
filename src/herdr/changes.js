@@ -1,5 +1,6 @@
 // What changed in a session's folder, from git: the files, the diff against
-// the last commit (new files included) and the last commits. Read only, with
+// the last commit (new files included) and the last commits. Reading is one
+// thing, committing and discarding (at the end) another. It is read with
 // one `sh` command on the agent's machine: here directly, elsewhere over
 // Vicar's own SSH connection. Looking must not run anything the project
 // brought: programs its git config could name (external diffs, text converters,
@@ -8,8 +9,9 @@
 // hidden in a folder of another one does not count.
 
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { tr } from '../../web/js/i18n.js';
-import { shQuote, shWrap } from '../shell.js';
+import { shFolder, shQuote, shWrap } from '../shell.js';
 
 const MAX_DIFF = 400_000; // bytes
 const MAX_NEW_FILES = 60;
@@ -27,10 +29,11 @@ const FILTERS_OFF = [
 const SAFE_GIT = GIT.replace('git ', 'git "$@" ');
 const MARK = '\x1e'; // between the parts of the answer
 
+const inRepo = (dir) => [`cd ${shFolder(dir)} 2>/dev/null || exit 3`, 'command -v git >/dev/null 2>&1 || exit 4', `r=$(${GIT} rev-parse --show-toplevel 2>/dev/null) && cd "$r" && [ -e .git ] || exit 5`];
+const lookOnly = (dir) => ['export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C', ...inRepo(dir), ...FILTERS_OFF];
+
 export function changesScript(dir, commit = null) {
-  // "~" is for the shell on that machine to resolve.
-  const folder = /^~(?=\/|$)/.test(dir) ? `"$HOME"${shQuote(dir.slice(1))}` : shQuote(dir);
-  const start = ['export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C', `cd ${folder} 2>/dev/null || exit 3`, 'command -v git >/dev/null 2>&1 || exit 4', `r=$(${GIT} rev-parse --show-toplevel 2>/dev/null) && cd "$r" && [ -e .git ] || exit 5`, ...FILTERS_OFF];
+  const start = lookOnly(dir);
   const mark = "printf '\\036'";
   if (commit) return [...start, `${SAFE_GIT} show ${DIFF} --format= ${commit} -- | head -c ${MAX_DIFF + 1}`, 'exit 0'].join('\n');
   return [
@@ -48,35 +51,42 @@ export function changesScript(dir, commit = null) {
   ].join('\n');
 }
 
-function run(machine, script) {
-  if (machine.def?.kind === 'ssh' && machine.transport?.exec) return machine.transport.exec(shWrap(script), 20000);
+/** Run a sh script on a session's machine. Throws where Vicar has no way to. */
+async function run(machine, script, timeout = 20000) {
+  if (machine.def?.kind === 'ssh' && machine.transport?.exec) return machine.transport.exec(shWrap(script), timeout);
+  if (machine.def?.kind === 'remote') return machine.exec(script, { timeoutMs: timeout });
   if (machine.def?.kind !== 'local') throw new Error(tr("Changes can be shown for this computer and machines connected with Vicar's built-in SSH."));
   return new Promise((resolve, reject) => {
-    execFile('sh', ['-c', script], { timeout: 20000, maxBuffer: 8 << 20 }, (err, out) => (err ? reject(err) : resolve(out)));
+    execFile('sh', ['-c', script], { timeout, maxBuffer: 8 << 20 }, (err, out) => (err ? reject(err) : resolve(out)));
   });
 }
 
 function friendly(err, dir) {
   const code = err.exitCode ?? err.code;
-  if (code === 3) return new Error(tr('The folder {dir} is not there.', { dir }));
-  if (code === 4) return new Error(tr('git is not installed on that machine.'));
-  if (code === 5) return new Error(tr('{dir} is not in a git repository.', { dir }));
-  if (code === 6) return new Error(tr('The git filters of this project have names Vicar cannot switch off, so it does not look at its changes.'));
+  const say = (text) => Object.assign(new Error(text), { exitCode: code });
+  if (code === 3) return say(tr('The folder {dir} is not there.', { dir }));
+  if (code === 4) return say(tr('git is not installed on that machine.'));
+  if (code === 5) return say(tr('{dir} is not in a git repository.', { dir }));
+  if (code === 6) return say(tr('The git filters of this project have names Vicar cannot switch off, so it does not look at its changes.'));
   return err;
 }
 
 const cut = (diff) => (Buffer.byteLength(diff) > MAX_DIFF ? { diff: diff.slice(0, diff.lastIndexOf('\n') + 1), truncated: true } : { diff, truncated: false });
 
+const ask = (machine, dir, script, timeout) => run(machine, script, timeout).catch((err) => Promise.reject(friendly(err, dir)));
+
 export async function readChanges(machine, dir) {
   if (!dir) throw new Error(tr('Vicar does not know the folder of this session.'));
-  const out = await Promise.resolve().then(() => run(machine, changesScript(dir))).catch((err) => Promise.reject(friendly(err, dir)));
+  const out = await ask(machine, dir, changesScript(dir));
   const [root = '', status = '', log = '', ...rest] = out.split(MARK);
-  return { root, ...parseStatus(status), commits: parseLog(log), ...cut(rest.join(MARK)) };
+  const diff = rest.join(MARK);
+  const seen = crypto.createHash('sha256').update([root, status, diff].join('\0')).digest('hex').slice(0, 24);
+  return { root, ...parseStatus(status), commits: parseLog(log), ...cut(diff), seen };
 }
 
 export async function readCommit(machine, dir, commit) {
   if (!/^[0-9a-f]{4,64}$/.test(commit)) throw new Error('Not a commit.');
-  return cut(await Promise.resolve().then(() => run(machine, changesScript(dir, commit))).catch((err) => Promise.reject(friendly(err, dir))));
+  return cut(await ask(machine, dir, changesScript(dir, commit)));
 }
 
 /** `git status --porcelain=v1 -b -z` */
@@ -109,3 +119,53 @@ function parseLog(text) {
     .map((l) => l.split('\x1f'))
     .map(([hash, at, ...subject]) => ({ hash, at: Number(at) * 1000, subject: subject.join(' ') }));
 }
+
+// --- what you do with them ------------------------------------------------------
+// Both are your own click after a look at the diff. They run the project's git
+// as you would, hooks and filters included: a commit without them could be a
+// broken one. `seen` is the state you were shown; is it another one by now,
+// nothing happens.
+
+/** What you were shown, if it is still what is there. */
+async function stillThere(machine, dir, seen) {
+  const now = await readChanges(machine, dir);
+  if (now.seen !== seen) throw new Error(tr('Something changed there meanwhile. Look at it again first.'));
+  return now;
+}
+
+/** Run `command` in the repository and give what it said; throws that when it failed. */
+async function act(machine, dir, command, timeout = 120_000) {
+  const out = await ask(machine, dir, ['export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_LITERAL_PATHSPECS=1', ...inRepo(dir), `out=$( { ${command}; } 2>&1 </dev/null ); code=$?`, `printf '%s\\036%s' "$out" "$code"`].join('\n'), timeout);
+  const at = out.lastIndexOf(MARK);
+  const said = out.slice(0, at).trim();
+  if (out.slice(at + 1).trim() !== '0') throw new Error(said.slice(-600) || tr('git did not say what went wrong.'));
+  return said;
+}
+
+/** Everything that changed, as one commit. */
+export async function commitChanges(machine, dir, { message, seen }) {
+  const text = String(message ?? '').trim();
+  if (!text) throw new Error(tr('Say in a few words what the commit does.'));
+  const now = await stillThere(machine, dir, seen);
+  if (!now.files.length) throw new Error(tr('Nothing changed since the last commit.'));
+  if (now.files.some((f) => f.state === 'conflict')) throw new Error(tr('There are conflicts to solve first.'));
+  await act(machine, dir, `git add -A && git commit -q -m ${shQuote(text)}`);
+  return { ok: true };
+}
+
+/** One file back to the last commit. What was in it goes to the git stash, so it can be had back. */
+export async function discardFile(machine, dir, { path, seen }) {
+  const now = await stillThere(machine, dir, seen);
+  const name = String(path ?? '');
+  const file = now.files.find((f) => f.path === name || (f.path.endsWith('/') && name.startsWith(f.path) && !name.split('/').includes('..')));
+  if (!file) throw new Error(tr('That file has no changes.'));
+  if (file.state === 'conflict') throw new Error(tr('There are conflicts to solve first.'));
+  const paths = [name, file.from].filter(Boolean).map(shQuote).join(' ');
+  // A renamed one is taken out of the index first: git cannot stash a name it no longer has there.
+  await act(machine, dir, `${file.from ? `git reset -q -- ${paths} && ` : ''}git stash push -q -u -m ${shQuote(`Vicar: discarded ${name}`)} -- ${paths}`);
+  return { ok: true };
+}
+
+// --- for worktrees.js and overlap.js -------------------------------------------------
+
+export { act as inGit, ask as askGit, inRepo, lookOnly, GIT, SAFE_GIT, MARK };

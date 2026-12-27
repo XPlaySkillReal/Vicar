@@ -17,7 +17,7 @@ export function knownFolders(machineId, sessions, projects) {
 }
 
 /** The fields to start a session with, filled from `v`; `read()` gives what they say. */
-function sessionFields(v = {}) {
+export function sessionFields(v = {}) {
   const machines = state.fleet.tree.filter((m) => m.status === 'online');
   const cfg = state.settings.sessions ?? {};
   let projects = [];
@@ -92,13 +92,23 @@ function sessionFields(v = {}) {
 
 const connected = () => state.fleet.tree.some((m) => m.status === 'online') || toastError(new Error(tr('No machine is connected.')));
 
+/** The choice to give it a copy of the project (worktrees.js on the server). */
+export function worktreeField() {
+  const box = h('input', { type: 'checkbox' });
+  return {
+    body: h('div.field', h('label.switch', box, tr('Work in its own copy of the project')), h('span.hint', tr('A git worktree with a branch of its own, next to the project. Agents working at the same time do not get in each other’s way. Changes that are not committed are not in it, nor are ignored files like node_modules or .env.'))),
+    read: () => box.checked,
+  };
+}
+
 export function askNewSession({ navigate, machine, cwd } = {}) {
   if (connected() !== true) return;
   const form = sessionFields({ machine, cwd });
-  dialog(tr('New session'), form.body, {
+  const copy = worktreeField();
+  dialog(tr('New session'), [form.body, copy.body], {
     submit: tr('Start'),
     onSubmit: async () => {
-      const { session } = await post('/api/sessions', form.read());
+      const { session } = await post('/api/sessions', { ...form.read(), worktree: copy.read() });
       navigate(`#/s/${encodeURIComponent(session)}`);
     },
   });

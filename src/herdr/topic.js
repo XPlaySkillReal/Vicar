@@ -5,7 +5,7 @@
 
 import { parseChat } from '../../web/js/chat-parse.js';
 import { harnessLabel } from '../orchestrator/harnesses.js';
-import { readPane } from './pane.js';
+import { isFullScreen, readPane } from './pane.js';
 
 const MAX_WORDS = 4;
 const MAX_CHARS = 44;
@@ -114,7 +114,7 @@ export class Topics {
   async look(machine, a, f) {
     const about = { agent: a.agent, cwd: a.foreground_cwd ?? a.cwd };
     const sent = machine.promptsFor?.(a.pane_id) ?? [];
-    const screen = await readPane(machine, a.pane_id, { source: 'recent_unwrapped', lines: READ_LINES });
+    const screen = await readPane(machine, a.pane_id, { source: (await isFullScreen(machine, a.pane_id)) ? 'visible' : 'recent_unwrapped', lines: READ_LINES });
     const { blocks } = parseChat({ history: screen, agent: a.agent, prompts: sent });
     const prompts = [...blocks.filter((b) => b.kind === 'user' && !b.shell).map((b) => b.text), ...sent];
     for (const p of prompts) {

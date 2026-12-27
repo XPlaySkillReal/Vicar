@@ -8,7 +8,7 @@
 
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { paths, readJson, writeFileAtomic } from '../config.js';
+import { paths, holdsList, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { hasSecret, similarity, tokens, unsafeRule } from '../memory/gate.js';
 import { appendJsonl, readJsonl } from './jsonl.js';
@@ -36,9 +36,9 @@ export class SouffleurStore extends EventEmitter {
     this.files = Object.fromEntries(
       Object.entries({ prompts: 'prompts.json', notes: 'notes.json', learnings: 'learnings.json', ledger: 'ledger.jsonl', feedback: 'feedback.jsonl', dispatches: 'dispatches.jsonl' }).map(([k, f]) => [k, path.join(dir, f)]),
     );
-    this.prompts = readJson(this.files.prompts, { items: [] }).items;
-    this.notes = readJson(this.files.notes, { items: [] }).items;
-    this.learnings = readJson(this.files.learnings, { items: [] }).items;
+    this.prompts = readKept(this.files.prompts, { items: [] }, holdsList('items')).items;
+    this.notes = readKept(this.files.notes, { items: [] }, holdsList('items')).items;
+    this.learnings = readKept(this.files.learnings, { items: [] }, holdsList('items')).items;
   }
 
   save(what) {

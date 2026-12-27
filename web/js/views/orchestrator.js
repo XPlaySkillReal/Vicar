@@ -9,7 +9,7 @@ import { cacheChip, tokensText } from './cache.js';
 import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
 import { openTasks, taskList } from './task-list.js';
-import { planList } from './plan-list.js';
+import { chainButton, planList } from './plan-list.js';
 import { stepsLine } from '../steps.js';
 import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
@@ -356,6 +356,23 @@ export class OrchestratorView {
     );
   }
 
+  /** It cannot give out a task before it knows this. Typing or talking answers, too. */
+  askCard(q) {
+    const answer = (option) => this.ctx.socket.send({ type: 'answer', id: q.id, option });
+    return h(
+      'div.confirm-card',
+      { role: 'group', 'aria-label': tr('Vicar asks you something') },
+      h('div.t', q.text),
+      h('div.faint', q.why),
+      h(
+        'div.row.held-row.ask-row',
+        q.options.map((o, i) => h('button.btn', { type: 'button', onclick: () => answer(i) }, o)),
+        h('button.btn.ghost', { type: 'button', onclick: () => answer(null) }, tr('Decide yourself')),
+      ),
+      h('div.faint.ask-hint', tr('Or answer in your own words.')),
+    );
+  }
+
   // ---- transcript ----
   renderTranscript() {
     this.entryEls.clear();
@@ -435,7 +452,7 @@ export class OrchestratorView {
 
   onTranscript(d) {
     this.renderNow();
-    if (!d || d.op === 'reset') return this.renderTranscript();
+    if (!d) return this.renderTranscript();
     const near = this.isNearEnd();
     if (d.op === 'add') {
       if (this.list.querySelector('.welcome')) clear(this.list);
@@ -477,9 +494,10 @@ export class OrchestratorView {
   drawConfirms(own) {
     const cs = state.orchestrator.confirms ?? [];
     const openOwn = () => state.orchestrator.brainSession && this.ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
-    const held = state.orchestrator.held;
+    const { held, question } = state.orchestrator;
     clear(
       this.confirmBox,
+      question ? this.askCard(question) : null,
       held ? this.heldCard(held) : null,
       own.map((q) => h('div.confirm-card', this.ownCards.card(q, { showLabel: false, open: openOwn }))),
       cs.map((c) =>
@@ -497,7 +515,7 @@ export class OrchestratorView {
         ),
       ),
     );
-    if (cs.length || own.length || held) this.scrollToEnd();
+    if (cs.length || own.length || held || question) this.scrollToEnd();
   }
 
   // ---- right column: attention + tasks ----
@@ -539,7 +557,7 @@ export class OrchestratorView {
           )
         : null,
       taskList({ open, redraw: () => this.renderSide() }),
-      state.plans.length ? h('div', h('div.panel-title', tr('Planned')), planList()) : null,
+      h('div', h('div.panel-title', tr('Planned')), planList(), chainButton()),
       h('div.panel-title.row.side-limits', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('Details'))),
       usageOverview({ compact: true }),
     );

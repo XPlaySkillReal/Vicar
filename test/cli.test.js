@@ -84,6 +84,22 @@ test('say takes a short version for the overview', async () => {
   assert.equal(t.brief, '- **Done**\n- 2 tests red');
 });
 
+test('ask needs one short question and a reason', async () => {
+  const asked = [];
+  const ctx = { ask: (q) => (asked.push(q), { ok: true, text: 'Asked.' }) };
+  const ask = (...args) => runCli(['ask', ...args], undefined, ctx);
+  assert.equal((await ask('Which shop?', '--option', 'The old one', '--option=The  new one', '--why', 'It gets deleted.')).ok, true);
+  assert.deepEqual(asked, [{ text: 'Which shop?', options: ['The old one', 'The new one'], why: 'It gets deleted.' }]);
+  assert.match((await ask('Which shop?')).text, /^Not asked: .*--why/);
+  assert.match((await ask('--why', 'x')).text, /no question/);
+  assert.match((await ask('x'.repeat(301), '--why', 'x')).text, /too long/);
+  assert.match((await ask('A?', '--why', 'x', '--option', 'only one')).text, /two to four/);
+  assert.match((await ask('A?', '--why', 'x', ...['a', 'b', 'c', 'd', 'e'].flatMap((o) => ['--option', o]))).text, /two to four/);
+  assert.equal(asked.length, 1);
+  // Not while you are away: a plan cannot ask.
+  assert.throws(() => parseCli(['plan', '--in', '2h', '--', 'ask', 'x?', '--why', 'y']), /A plan can run/);
+});
+
 test('an answer in short: its start and three points, bold ones first', () => {
   const long = brief(`# Report\n\nThe shop is fixed. ${'More words here. '.repeat(20)}\n\n- one\n- two\n- **three**\n- four\n\n\`\`\`\n- code\n\`\`\`\n\nEnd.`);
   assert.match(long, /^The shop is fixed\./);
@@ -100,7 +116,7 @@ test('harness start options', () => {
   assert.deepEqual(claude.slice(6), ['--model', 'haiku']);
   // Saying something ends the turn, without another model call.
   const [{ hooks }] = JSON.parse(claude[5]).hooks.PostToolUse;
-  assert.deepEqual(hooks.map((h) => h.if), ['Bash(/b/vicar say:*)', 'Bash(/b/vicar submit:*)']);
+  assert.deepEqual(hooks.map((h) => h.if), ['Bash(/b/vicar say:*)', 'Bash(/b/vicar ask:*)', 'Bash(/b/vicar submit:*)']);
   assert.ok(harnessArgs('codex', '/b/vicar').includes('workspace-write'));
   assert.deepEqual(harnessArgs('opencode', '/b/vicar'), []);
   assert.deepEqual(harnessArgs('copilot', '/b/vicar'), ['--allow-tool', 'shell(/b/vicar:*)']);
@@ -123,9 +139,11 @@ test('harness start options', () => {
 
 test('the installed vicar command reaches Vicar with its token, and only with it', async () => {
   const seen = [];
+  const turns = [];
   const bridge = new ToolBridge({
-    cli: async (argv, stdin) => {
+    cli: async (argv, stdin, turn) => {
       seen.push({ argv, stdin });
+      turns.push(turn);
       if (argv[0] === 'fail') return { ok: false, text: 'nope' };
       return { ok: true, text: `ok: ${argv.join(' ')}` };
     },
@@ -167,6 +185,16 @@ test('the installed vicar command reaches Vicar with its token, and only with it
     assert.deepEqual(seen.at(-1), { argv: ['say', '-'], stdin: 'from a heredoc\nsecond line' });
 
     assert.equal((await run(['fail'])).code, 1);
+
+    // The next turn gets a token of its own; a command still counts for the one it was started in.
+    const turn = { item: { kind: 'user' } };
+    await host.writeToken({ bridge, token: bridge.issueToken(turn) });
+    await run(['machines']);
+    assert.equal(turns.at(-1), turn);
+    await host.writeToken({ bridge, token });
+    await run(['machines']);
+    assert.equal(turns.at(-1), null);
+    seen.splice(3);
 
     // A revoked token is refused.
     bridge.revokeToken(token);

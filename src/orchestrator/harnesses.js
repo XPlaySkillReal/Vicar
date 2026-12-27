@@ -24,6 +24,7 @@ const json = (v) => JSON.stringify(v, null, 2) + '\n';
 //                  effort.env (a variable), effort.command(level): a slash
 //                  command Vicar types once the agent is ready
 //   effort: null   the level is part of the model's name (model.hint says so)
+//   free           as the orchestrator it runs every command without asking
 //   sub            the subcommand that takes these options
 //   start          everything at once, for agents that need a settings text or file
 const L = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -50,7 +51,7 @@ const inlineConfig = (variable, mode) => ({ model, effort }) =>
 /**
  * Claude Code as the orchestrator needs only its shell (and Read, for attached
  * files). Every other tool, skill and MCP server is text it would read again
- * with each model call. `say` and `submit` end a turn: without the hook the
+ * with each model call. `say`, `ask` and `submit` end a turn: without the hook the
  * model is called once more, with the whole conversation, to add nothing.
  */
 const leanClaude = (cli) => ({
@@ -60,7 +61,7 @@ const leanClaude = (cli) => ({
     PostToolUse: [
       {
         matcher: 'Bash',
-        hooks: ['say', 'submit'].map((c) => ({ type: 'command', if: `Bash(${cli} ${c}:*)`, command: `echo '{"continue":false,"stopReason":"Done."}'` })),
+        hooks: ['say', 'ask', 'submit'].map((c) => ({ type: 'command', if: `Bash(${cli} ${c}:*)`, command: `echo '{"continue":false,"stopReason":"Done."}'` })),
       },
     ],
   },
@@ -80,9 +81,12 @@ export const HARNESSES = {
     glyph: 'Cx',
     label: 'Codex',
     bin: 'codex',
-    // Sandboxed to its own folder, without approval prompts, but allowed to
-    // reach Vicar on 127.0.0.1.
-    args: () => ['--sandbox', 'workspace-write', '--ask-for-approval', 'never', '-c', 'sandbox_workspace_write.network_access=true'],
+    // Its sandbox lets it write only to its own folder (and temporary files).
+    // It has no way to allow just `vicar`, so there are no approval prompts,
+    // and none to allow just 127.0.0.1, so it has the whole network: it can
+    // read this computer's files and send them. No web pages at least.
+    args: () => ['--sandbox', 'workspace-write', '--ask-for-approval', 'never', '-c', 'sandbox_workspace_write.network_access=true', '-c', 'web_search=disabled'],
+    free: true,
     login: 'codex login',
     model: { flag: '--model' },
     effort: { levels: ['minimal', ...L, 'ultra'], args: (level) => ['-c', `model_reasoning_effort=${level}`] },
@@ -108,7 +112,7 @@ export const HARNESSES = {
     model: { flag: '--model', list: { args: ['models'], parse: tabbed } },
     effort: { levels: ['none', ...L], flag: '--effort' },
   },
-  pi: { glyph: 'Pi', label: 'pi', bin: 'pi', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', ...L], flag: '--thinking' } }, // no permission prompts
+  pi: { free: true, glyph: 'Pi', label: 'pi', bin: 'pi', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', ...L], flag: '--thinking' } }, // no permission prompts
   copilot: {
     short: 'Copilot', glyph: 'Co',
     label: 'GitHub Copilot CLI',
@@ -193,7 +197,7 @@ export const HARNESSES = {
   kiro: { short: 'Kiro', glyph: 'Kr', label: 'Kiro CLI', bin: 'kiro-cli', sub: 'chat', model: { flag: '--model' }, effort: { levels: L, flag: '--effort' } },
   grok: { short: 'Grok', glyph: 'Gk', label: 'Grok Build', bin: 'grok', model: { flag: '--model' }, effort: { levels: L, flag: '--effort' } },
   cline: { short: 'Cline', glyph: 'Cn', label: 'Cline CLI', bin: 'cline', model: { flag: '--model' }, effort: { levels: ['none', 'low', 'medium', 'high', 'xhigh'], flag: '--thinking' } },
-  omp: { glyph: 'Op', label: 'oh-my-pi', bin: 'omp', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'auto'], flag: '--thinking' } }, // no permission prompts
+  omp: { free: true, glyph: 'Op', label: 'oh-my-pi', bin: 'omp', model: { flag: '--model' }, effort: { levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'auto'], flag: '--thinking' } }, // no permission prompts
   mastracode: { glyph: 'Ma', label: 'Mastra Code', bin: 'mastracode', model: { env: 'MASTRACODE_MODEL_ID', hint: 'provider/model' }, effort: { levels: ['off', ...L], command: (level) => `/think ${level}` } },
   maki: { glyph: 'Mk', label: 'Maki', bin: 'maki', model: { flag: '--model', hint: 'provider/model' }, effort: { levels: ['off', 'adaptive', 'minimal', ...L], command: (level) => `/thinking ${level}` } },
   muse: { glyph: 'Mu', label: 'Muse Code', bin: 'muse', model: { flag: '--model' }, effort: { levels: ['none', 'minimal', ...L, 'ultra'], flag: '--reasoning-effort' } },
@@ -207,7 +211,7 @@ export const AGENT_KINDS = Object.keys(HARNESSES);
 
 /** What the web UI needs to name the agents. */
 export function harnessPresets() {
-  return Object.fromEntries(Object.entries(HARNESSES).map(([kind, h]) => [kind, { label: h.label, short: h.short ?? h.label, glyph: h.glyph }]));
+  return Object.fromEntries(Object.entries(HARNESSES).map(([kind, h]) => [kind, { label: h.label, short: h.short ?? h.label, glyph: h.glyph, free: Boolean(h.free) }]));
 }
 
 export function harnessLabel(kind) {

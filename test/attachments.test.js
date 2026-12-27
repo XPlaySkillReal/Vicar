@@ -10,6 +10,7 @@ import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { tempDir } from './helpers.js';
+import { SshTransport } from '../src/herdr/transports.js';
 
 const dir = tempDir();
 process.env.VICAR_DATA_DIR = path.join(dir, 'data');
@@ -116,7 +117,7 @@ test('delivery over SSH: one sh script per file, the content on stdin', async ()
   const home = path.join(dir, 'remote-home');
   fs.mkdirSync(path.join(home, 'app'), { recursive: true });
   const calls = [];
-  const machine = { kind: 'ssh', label: 'box', transport: { client: fakeSshClient(home, calls) } };
+  const machine = { kind: 'ssh', label: 'box', transport: { client: fakeSshClient(home, calls), exec: SshTransport.prototype.exec } };
 
   // "~/app" is the agent's folder as herdr may report it.
   const [placed] = await store.deliver([log.id], { machine, dir: '~/app' });
@@ -213,4 +214,23 @@ test('vicar send --attach copies the files to the agent and names them in its pr
   const missing = await runner.run('send_prompt', { session: 'api', text: 'x', attach: 'aaaaaaaaaaaa' });
   assert.equal(missing.ok, false);
   assert.match(missing.text, /no longer there/);
+});
+
+test('all files together have a limit, those still coming in included', async () => {
+  const store = new Attachments({ dir: path.join(dir, 'full'), maxBytes: 10, maxKept: 25 });
+  const first = await store.receive(stream('12345678'), { name: 'a' });
+  const slow = new Readable({ read() {} });
+  const coming = store.receive(slow, { name: 'b' });
+  await assert.rejects(store.receive(stream('x'), { name: 'c' }), (err) => err.status === 507);
+  slow.push('12');
+  slow.push(null);
+  await coming;
+  await store.receive(stream('x'), { name: 'c' });
+  store.remove(first.id);
+  const many = Array.from({ length: 11 }, () => new Readable({ read() {} }));
+  const big = new Attachments({ dir: path.join(dir, 'many') });
+  const all = many.map((s) => big.receive(s, { name: 'x' }));
+  await assert.rejects(all.at(-1), (err) => err.status === 429);
+  for (const s of many) s.push('x'), s.push(null);
+  await Promise.all(all.slice(0, 10));
 });

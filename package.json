@@ -54,5 +54,8 @@
     "kokoro-js": "^1.2.1",
     "onnxruntime-node": "1.21.0",
     "sherpa-onnx-node": "^2.0.4"
+  },
+  "overrides": {
+    "sharp": "^0.35.6"
   }
 }

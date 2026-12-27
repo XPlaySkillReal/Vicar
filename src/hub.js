@@ -4,8 +4,10 @@
 
 import { WebSocketServer } from 'ws';
 import { tr } from '../web/js/i18n.js';
+import { stripAnsi } from '../web/js/ansi.js';
 import { speechBubble, trimBubble } from '../web/js/chat-parse.js';
 import { LiveTerminal } from './herdr/terminal.js';
+import { isFullScreen } from './herdr/pane.js';
 import { Transcript, transcriptRef } from './herdr/transcript.js';
 import { logger } from './log.js';
 
@@ -114,8 +116,12 @@ export class Hub {
     this.handlers[name] = fn;
   }
 
-  broadcast(msg, { audio = false } = {}) {
-    const data = JSON.stringify(msg);
+  broadcast(msg, opts) {
+    this.broadcastText(JSON.stringify(msg), opts);
+  }
+
+  /** A message that is JSON already. */
+  broadcastText(data, { audio = false } = {}) {
     for (const c of this.clients) {
       if (audio && !c.audio) continue;
       if (c.ws.readyState === c.ws.OPEN) c.ws.send(data);
@@ -176,12 +182,11 @@ export class Hub {
   watch(client, sessionId) {
     this.unwatch(client);
     if (!sessionId || typeof sessionId !== 'string') return;
-    const key = sessionId;
-    client.watch = key;
-    let w = this.watchers.get(key);
+    client.watch = sessionId;
+    let w = this.watchers.get(sessionId);
     if (!w) {
-      w = { key, clients: new Set(), timer: null, running: false, last: null, sessionId, depth: BASE_DEPTH, force: false };
-      this.watchers.set(key, w);
+      w = { clients: new Set(), timer: null, running: false, last: null, sessionId, depth: BASE_DEPTH, force: false };
+      this.watchers.set(sessionId, w);
       w.tick = async () => {
         w.running = true;
         let next;
@@ -201,7 +206,7 @@ export class Hub {
           const msg = screenMessage(w, !last || next.history !== last.history);
           for (const c of w.clients) c.send(msg);
         }
-        if (this.watchers.get(key) === w) w.timer = setTimeout(w.tick, w.force ? 0 : 700);
+        if (this.watchers.get(sessionId) === w) w.timer = setTimeout(w.tick, w.force ? 0 : 700);
       };
       w.timer = setTimeout(w.tick, 0);
     } else if (w.last) {
@@ -239,7 +244,7 @@ export class Hub {
     if (!w.clients.size) {
       clearTimeout(w.timer);
       this.watchers.delete(key);
-      if (![...this.watchers.values()].some((o) => o.sessionId === w.sessionId)) this.transcripts.delete(w.sessionId);
+      this.transcripts.delete(key);
     }
   }
 
@@ -252,12 +257,16 @@ export class Hub {
     const { machine, paneId } = this.fleet.locate(sessionId);
     if (!machine) throw new Error(tr('Machine is not connected'));
     const read = (params) => machine.call('pane.read', { pane_id: paneId, ...params }, { timeoutMs: 8000 }).then((r) => r.read?.text ?? '');
-    const tx = this.transcriptFor(sessionId, machine, paneId);
+    const agent = machine.snapshot?.agents?.find((a) => a.pane_id === paneId);
+    const tx = this.transcriptFor(sessionId, machine, agent);
     const prompts = machine.promptsFor?.(paneId) ?? [];
-    return { ...(await this.readText(read, tx, last, depth)), prompts };
+    // A conversation we know but whose file is not there yet: nothing was said, so nothing scrolled off.
+    const fresh = !tx?.loaded && Boolean(transcriptRef(machine, agent));
+    const fullScreen = async () => Boolean(agent) && isFullScreen(machine, paneId);
+    return { ...(await this.readText(read, tx, last, depth, { fresh, fullScreen })), prompts };
   }
 
-  async readText(read, tx, last, depth) {
+  async readText(read, tx, last, depth, { fresh, fullScreen }) {
     const text = await read({ source: 'visible', format: 'ansi', strip_ansi: false });
     // Under a speech bubble the transcript may still get the rest of a message.
     if (last && !last.error && last.text === text && last.below === undefined) return last;
@@ -272,18 +281,19 @@ export class Hub {
     }
     // Lots of scrollback is read only when asked for, and then not on every change.
     if (last?.history !== undefined && depth > BASE_DEPTH && Date.now() - (last.readAt ?? 0) < 3000) return { ...last, text };
-    const recent = await read({ source: 'recent', lines: depth + lineCount(plain), format: 'text' }).catch(() => '');
+    const slow = await fullScreen();
+    if (slow && !fresh && last?.history !== undefined && depth <= (last.depth ?? 0) && Date.now() - (last.readAt ?? 0) < SLOW_READ_MS) return { ...last, text };
+    const recent = slow && fresh ? '' : await read({ source: 'recent', lines: depth + lineCount(plain), format: 'text' }).catch(() => '');
     const history = scrollbackAbove(recent, plain);
     const more = lineCount(recent) >= depth + lineCount(plain);
     // Agents that redraw everything clear the scrollback for a moment first;
     // keep the old one through that instead of letting the view collapse and jump.
-    if (!history && last?.history && (last.emptyReads ?? 0) < 3) return { text, history: last.history, more: last.more, emptyReads: (last.emptyReads ?? 0) + 1, readAt: last.readAt };
-    return { text, history, more, readAt: Date.now() };
+    if (!history && last?.history && (last.emptyReads ?? 0) < 3) return { text, history: last.history, more: last.more, emptyReads: (last.emptyReads ?? 0) + 1, readAt: slow ? Date.now() : last.readAt, depth };
+    return { text, history, more, readAt: Date.now(), depth };
   }
 
   /** Claude Code sessions: their transcript, while it can be read. */
-  transcriptFor(sessionId, machine, paneId) {
-    const agent = machine.snapshot?.agents?.find((a) => a.pane_id === paneId);
+  transcriptFor(sessionId, machine, agent) {
     const ref = transcriptRef(machine, agent);
     let tx = this.transcripts.get(sessionId);
     if (!ref) {
@@ -313,6 +323,8 @@ export class Hub {
 // Lines of scrollback shown at first, and at most after asking for more.
 const BASE_DEPTH = 500;
 const MAX_DEPTH = 32000;
+// How often the scrollback of a full-screen agent is read (see isFullScreen) when there is no transcript.
+const SLOW_READ_MS = 30 * 1000;
 
 function lineCount(text) {
   return text ? String(text).replace(/\n+$/, '').split('\n').length : 0;
@@ -325,10 +337,6 @@ function screenMessage(w, withHistory) {
   if (below !== undefined) msg.below = below;
   if (withHistory && history !== undefined) msg.history = history;
   return msg;
-}
-
-function stripAnsi(text) {
-  return String(text).replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, '');
 }
 
 /**

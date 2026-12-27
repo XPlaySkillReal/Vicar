@@ -19,9 +19,15 @@ function color256(n) {
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+const ESCAPE = /\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/;
+const ESCAPES = new RegExp(ESCAPE, 'g');
+
+/** Text without its colors and other escape sequences. */
+export const stripAnsi = (text) => String(text ?? '').replace(ESCAPES, '');
+
 /** The first `col` characters of a line, colors kept (escape sequences take no room). */
 export function cutAnsi(line, col) {
-  const esc = /\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/y;
+  const esc = new RegExp(ESCAPE, 'y');
   let out = '';
   let seen = 0;
   let i = 0;

@@ -7,6 +7,7 @@ import { get, post, put, del } from '../api.js';
 import { state, on, tildify } from '../store.js';
 import { saveSettings } from '../main.js';
 import { toast, toastError } from '../toast.js';
+import { copy } from '../clipboard.js';
 import { dialog } from '../dialog.js';
 import { diffText } from '../diff.js';
 import { tr } from '../i18n.js';
@@ -23,7 +24,7 @@ const TARGET = { auto: 'Automatic', coding: 'Coding', planning: 'Planning', writ
 const STATUS = { draft: 'Draft', ready: 'Ready', archived: 'Archived' };
 const SCOPE = { all: 'everywhere', manual: 'workshop only', task: 'orchestrator tasks only' };
 const KIND = { enhance: 'improved', edit: 'edited by you', restore: 'restored', branch: 'branched', dispatch: 'from a sent task' };
-const MODE = { enhanced: 'Improved', quick: 'Short nudge, sent as is', command: 'Command, sent as is', long: 'Long, sent as is', fallback: 'Sent as written', question: 'Asked you first' };
+const MODE = { enhanced: 'Improved', kept: 'Fine as it was', quick: 'Short nudge, sent as is', command: 'Command, sent as is', long: 'Long, sent as is', fallback: 'Sent as written', question: 'Asked you first' };
 
 // Survives switching views: a prompt takes a while to come back.
 const draft = { text: '', target: 'auto', off: new Set(), extra: new Set(), busy: false };
@@ -55,21 +56,6 @@ export async function toggleSouffleur() {
 const act = (title, name, onclick) => h('button.icon-btn', { type: 'button', title, 'aria-label': title, onclick }, icon(name));
 const options = (map, value) => Object.entries(map).map(([k, label]) => h('option', { value: k, selected: k === value }, tr(label)));
 const select = (label, map, value, onchange) => h('select.input.auto', { 'aria-label': label, onchange: (ev) => onchange(ev.target.value) }, options(map, value));
-
-async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // No clipboard without https: the old way.
-    const t = h('textarea', { style: { position: 'fixed', opacity: 0 } }, text);
-    document.body.append(t);
-    t.select();
-    const ok = document.execCommand('copy');
-    t.remove();
-    if (!ok) return toast(tr('Copying is blocked here. Select the text instead.'), { level: 'warn' });
-  }
-  toast(tr('Copied.'), { timeout: 1500 });
-}
 
 function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
@@ -225,10 +211,7 @@ export class SouffleurView {
     );
     const picker = h('div.sf-notes');
     const button = h('button.btn.primary', { type: 'button', disabled: draft.busy || !draft.text.trim(), onclick: () => this.create() }, icon('quill'), draft.busy ? tr('Working on it…') : tr('Improve'));
-    const load = async () => {
-      const res = await this.pickNotes(picker, draft.text, true).catch(() => null);
-      return res;
-    };
+    const load = () => this.pickNotes(picker, draft.text, true).catch(() => null);
     const suggest = debounce(load, 400);
     this.show(
       input,
@@ -361,8 +344,16 @@ export class SouffleurView {
       ask.disabled = true;
       go.lastChild.textContent = tr('Working on it…');
       try {
-        await post(`${API}/enhance`, { promptId: p.id, rev: cur.rev, instruction, answers });
+        const { reply } = await post(`${API}/enhance`, { promptId: p.id, rev: cur.rev, instruction, answers });
         this.ask = '';
+        this.reply = reply;
+        if (reply) {
+          // It was a question: no new version, the answer shows below the field.
+          this.busy = false;
+          if (this.dead) toast(reply, { kicker: p.title });
+          else await this.load();
+          return;
+        }
         this.rev = undefined;
         this.mode = 'diff';
         this.busy = false;
@@ -441,6 +432,7 @@ export class SouffleurView {
         'div.sf-change',
         h('h3', tr('What should change?')),
         cur.assumptions?.length ? [h('div.label', tr('Assumed')), h('ul', cur.assumptions.map((a) => h('li', a)))] : null,
+        this.reply ? h('p.sf-ask', { role: 'status' }, this.reply) : null,
         ask,
         h('div.sf-bar', h('span.grow'), go),
       ),
@@ -693,7 +685,7 @@ export class SouffleurView {
       d.reason ? h('p', d.mode === 'question' ? tr('Held back until this is clear: {question}', { question: d.reason }) : tr('Why: {reason}', { reason: d.reason })) : null,
       d.raw === null ? null : d.mode === 'enhanced' ? [sideBySide(d.raw, d.sentText, tr('Orchestrator’s text'), tr('Sent')), h('details.more', h('summary', tr('Changes')), diffEl(d.raw, d.sentText))] : h('div.sf-text', d.raw),
       d.correction ? [h('div.label', tr('Your correction')), h('div.sf-text', d.correction)] : null,
-      rulesEl(d.mode === 'enhanced' ? d.rules : null, d),
+      rulesEl(['enhanced', 'kept'].includes(d.mode) ? d.rules : null, d),
       d.raw === null || d.mode === 'question'
         ? null
         : h(

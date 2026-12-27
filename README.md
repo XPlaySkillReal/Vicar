@@ -33,7 +33,7 @@ npm install
 npm start
 ```
 
-Open `https://<your-server>:3077` and set a password. Your browser warns once about the self-signed certificate (the microphone needs HTTPS). Then download a speech model under *Settings → Voice*. To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
+Open `https://<your-server>:3077` and set a password. The page asks for the setup code that Vicar prints when it starts (or `npx vicar setup-code`). Your browser warns once about the self-signed certificate (the microphone needs HTTPS). Then download a speech model under *Settings → Voice*. To run Vicar as a service, see [deploy/vicar.service](deploy/vicar.service).
 
 **As a Linux app:** build it once with `scripts/build-desktop.sh`, then install it on your PC with one command over SSH; see [desktop/README.md](desktop/README.md).
 
@@ -93,7 +93,13 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Plan by talking.** Tell Vicar "run the tests tonight at ten", "when the build server is back, check the deploy" or "remind me in two hours". It plans one of its own commands for a time, again and again, when a machine or any address is reachable (or gone), or when an agent is done. Vicar waits without model calls; the plans are listed next to the conversation and in *Settings → Scheduled tasks*, where you can cancel them.
 
-**Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. A session with an answer you have not read is marked *New* until you open it, on all your devices.
+**Chain tasks yourself.** *When an agent is done…*, below the planned tasks, starts a new agent or sends a prompt to a session once another agent has finished. A step can follow another planned step.
+
+**A copy of the project per agent.** Tick *Work in its own copy of the project* under *New session* (or say so to Vicar) and the agent gets a git worktree with a branch of its own, in `<project>-worktrees/` next to the project. Deleting the session removes the copy; one with changes that are not committed stays, and so do commits, on their branch. Vicar warns you when two agents work in the same checkout.
+
+**History** finds earlier tasks with their answers, your conversations with Vicar, and every command it ran for you.
+
+**Go direct.** Click a session to see its terminal live, send it a message or press keys. *Changes* shows what git says about its folder: changed files with their diffs, and the last commits. Click a line to comment on it, and send all comments to the agent as one message; or commit, or discard a file's changes (they stay in the git stash). A session with an answer you have not read is marked *New* until you open it, on all your devices.
 
 **Type into a session directly.** The *herdr* tab of a session is its terminal itself: every key you press goes straight into it.
 
@@ -101,9 +107,9 @@ Before risky actions (interrupting, closing, running a command) Vicar asks. Only
 
 **Choose the default** agent, model and effort level for new sessions under *Settings → New sessions*. It applies whenever you name none ("start Claude in the shop project"); "with Opus on high" wins for that session. This works for every supported agent; for Cursor, Devin and Letta the level is part of the model's name.
 
-**Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. If something important is unclear, it asks you, with answers to pick from. Refine the prompt by hand or by asking; every version stays in the library.
+**Improve prompts** with the *Souffleur*, the prompter of the theatre. Its workshop turns a rough idea into a prompt and shows which rules it applied, which it left out and why. If something important is unclear, it asks you, with answers to pick from. Refine the prompt by hand or by saying what should change; a question about it gets an answer and leaves it as it is. Every version stays in the library.
 
-- **The switch** next to *Souffleur* in the sidebar (and in the ⋯ menu of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges and commands always go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so. A task that cannot be done sensibly without an answer from you is held back, and the orchestrator asks you first.
+- **The switch** next to *Souffleur* in the sidebar (and in the ⋯ menu of the orchestrator view) sends the orchestrator's tasks for Claude sessions through the same rules first. It is off by default, and off changes nothing. Short nudges, commands and tasks that are clear already go out as they are. If improving fails or takes over 25 seconds, the task goes out as written and Vicar says so. A task that cannot be done sensibly without an answer from you is held back, and the orchestrator asks you first.
 - **Notes** about your projects and setup come along when a prompt is about them. Import and export as Markdown.
 - **Learned** rules are suggested from your edits, ratings and instructions, and used only once you approve them.
 - **Sent tasks** shows what the orchestrator wrote and what was sent, to compare, rate or correct.
@@ -117,6 +123,14 @@ It runs `claude -p` with your own Claude Code sign-in on the orchestrator's mach
 | **SSH** | Vicar's own client; you confirm the host key once | a Vicar key (easiest), private key, password or SSH agent |
 | **System ssh** | your `ssh` command and `~/.ssh/config` | none stored |
 | **This server** | another herdr session on the same machine | none |
+
+**Machines without an agent of their own.** herdr with its agents on each machine is the normal way. For a machine where you do not want to install or sign in anything, `vicar remote` on the Vicar server sets up another one: Claude Code or Codex runs on the Vicar server with the sign-in there, and its commands and file changes go to that machine over SSH. It then shows up like every other machine. *Settings → Machines → Add machine without herdr* does the same in the browser. The server needs Linux with user namespaces, and the machine bash and GNU coreutils:
+
+```sh
+node bin/vicar.js remote key shop      # allow this key there
+cat shop-host-keys | node bin/vicar.js remote add shop <address> --user deploy
+node bin/vicar.js remote test shop /srv/shop
+```
 
 **Language.** English or German (*Settings → Appearance*). German speech is recognized by Kroko once its model is downloaded (a fast and an accurate model, *Settings → Voice*) and spoken by Supertonic 3, a small voice model with ten voices (145 MB), fetched when you switch to German. Six themes are included.
 
@@ -238,6 +252,8 @@ Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind
 | `VICAR_PORT` / `VICAR_HOST` | `3077` / `0.0.0.0` | Listen address |
 | `VICAR_TLS` | on | `off` for plain HTTP behind a TLS reverse proxy |
 | `VICAR_TLS_CERT` / `VICAR_TLS_KEY` | self-signed | Your own certificate files |
+| `VICAR_TRUSTED_PROXIES` | none | Addresses of reverse proxies whose `X-Forwarded-For` counts |
+| `VICAR_ALLOWED_HOSTS` | any | Host names Vicar answers to (IP addresses always work) |
 | `VICAR_DATA_DIR` | `./data` | Vault, settings, memory, models |
 | `VICAR_SPEECH_MODELS` | on | `off` for test instances: no model is downloaded or loaded in advance, the browser speaks |
 | `VICAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -247,6 +263,8 @@ Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind
 `npm run setup:voice -- --stt-lang de` downloads the German recognizer and the voice in one go.
 
 </details>
+
+**Backup.** `npx vicar backup vicar.backup` puts the vault, memory, notes, plans, history and settings into one file, encrypted with a password you choose for it. `npx vicar restore vicar.backup` brings them back while Vicar is stopped. Speech models and attached files are not in it.
 
 **Forgot the password?** `npx vicar reset-password` deletes the password and the vault. Saved machines and keys are lost; memory and settings stay.
 

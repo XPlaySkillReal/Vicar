@@ -9,6 +9,7 @@
     <string name="ongoing_connected">Hört auf deine Agenten</string>
     <string name="ongoing_connecting">Verbinde mit Vicar…</string>
     <string name="ongoing_waiting">Warte auf Vicar…</string>
+    <string name="unlock_first">entsperre zuerst das Handy</string>
     <string name="answer_failed">Die Antwort kam nicht an: %1$s. Öffne Vicar, um zu antworten.</string>
     <string name="unpaired_title">Dieses Handy ist nicht mehr gekoppelt</string>
     <string name="unpaired_text">Öffne Vicar, um es neu zu koppeln.</string>

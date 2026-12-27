@@ -466,7 +466,7 @@ test('ticking: only the boxes that change are toggled, checked on screen, then s
 test('a dialog herdr calls "done" is shown as blocked until it is gone', async () => {
   const { Machine } = await import('../src/herdr/machine.js');
   const m = new Machine({ id: 'local', label: 'dev', kind: 'local' });
-  m.snapshot = { workspaces: [], tabs: [], panes: [{ pane_id: 'w1:p1', agent_status: 'working' }], agents: [{ pane_id: 'w1:p1', agent: 'agy', agent_status: 'working' }] };
+  m.all = { workspaces: [], tabs: [], panes: [{ pane_id: 'w1:p1', agent_status: 'working' }], agents: [{ pane_id: 'w1:p1', agent: 'agy', agent_status: 'working' }] };
   let screen = { text: read('agy-edit'), ansi: read('agy-edit', 'ansi') };
   m.transport = {};
   m.call = async (method, params) => {

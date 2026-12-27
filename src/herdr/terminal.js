@@ -5,13 +5,21 @@
 // object per line.
 
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tr } from '../../web/js/i18n.js';
 import { shQuote } from '../shell.js';
+import { EACH_HERDR } from './transports.js';
 
 // Only one client can control a terminal. Our own previous one may still be
 // on its way out (page reloaded): ask again before saying it is taken.
 const BUSY_TRIES = 4;
 const BUSY_WAIT_MS = 400;
+// herdr turns us away while anyone reads the terminal's screen, as Vicar does
+// all the time ("has a read in progress; retry"): over in a moment,
+// or in up to 5 seconds when it is the scrollback of a full-screen agent.
+const READING = /read in progress/;
+const READING_TRIES = 50;
+const READING_WAIT_MS = 200;
 // Arrow keys go through herdr, which knows what the program expects (less and
 // vim switch them to another form). Typed text before them goes first.
 const ARROWS = { A: 'up', B: 'down', C: 'right', D: 'left' };
@@ -34,7 +42,7 @@ export function controlScript({ socketPath, paneId, cols, rows, takeover }) {
     // Vicar itself may run inside a herdr pane.
     'unset HERDR_ENV HERDR_SESSION HERDR_CLIENT_SOCKET_PATH;',
     `export HERDR_SOCKET_PATH=${shQuote(socketPath)};`,
-    'for h in "$(command -v herdr 2>/dev/null)" "$HOME/.local/bin/herdr" /usr/local/bin/herdr /opt/homebrew/bin/herdr; do',
+    EACH_HERDR,
     `  if [ -n "$h" ] && [ -x "$h" ]; then exec "$h" terminal session control ${shQuote(paneId)} --cols ${cols} --rows ${rows}${takeover ? ' --takeover' : ''}; fi;`,
     'done;',
     'echo "herdr not found" >&2; exit 127',
@@ -66,11 +74,17 @@ export class LiveTerminal {
 
   async start() {
     this.before = await sizeBefore(this.machine, this.paneId).catch(() => null);
-    for (let n = 1; !this.closed; n++) {
+    let reading = 0;
+    let busy = 0; // counted apart: reading is not a try for a terminal that is taken
+    while (!this.closed) {
       const end = await this.run().catch((err) => ({ reason: err.message }));
       if (this.closed) return;
-      if (end.busy && !end.drawn && n < BUSY_TRIES) {
-        await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
+      if (!end.drawn && READING.test(end.reason) && ++reading < READING_TRIES) {
+        await sleep(READING_WAIT_MS);
+        continue;
+      }
+      if (end.busy && !end.drawn && ++busy < BUSY_TRIES) {
+        await sleep(BUSY_WAIT_MS);
         continue;
       }
       this.closed = true;
@@ -138,7 +152,7 @@ export class LiveTerminal {
         if (!keys) return this.write({ type: 'terminal.input', text: data });
         if (!this.proc) return;
         const wait = this.wroteAt + SETTLE_MS - Date.now();
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+        if (wait > 0) await sleep(wait);
         await this.machine.call('pane.send_keys', { pane_id: this.paneId, keys }, { timeoutMs: 5000 });
       })
       .catch(() => {}); // a lost arrow key shows on the screen

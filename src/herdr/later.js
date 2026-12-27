@@ -10,7 +10,7 @@
 
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { readJson, writeFileAtomic } from '../config.js';
+import { readKept, writeFileAtomic } from '../config.js';
 import { tr } from '../../web/js/i18n.js';
 import { logger } from '../log.js';
 
@@ -57,7 +57,7 @@ export class Later extends EventEmitter {
   load() {
     if (!this.file) return [];
     try {
-      const saved = readJson(this.file, []);
+      const saved = readKept(this.file, [], Array.isArray);
       return (Array.isArray(saved) ? saved : [])
         .filter((i) => i && [i.id, i.sessionId, i.text].every((v) => typeof v === 'string'))
         .map(({ id, sessionId, text, at, task }) => ({ id, sessionId, text, at, ...(task ? { task } : {}), held: true }));

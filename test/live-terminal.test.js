@@ -32,12 +32,14 @@ test('the browser is connected to the terminal: frames out, input in, size put b
   const bin = path.join(dir, 'bin');
   const got = path.join(dir, 'got.txt');
   const busy = path.join(dir, 'busy');
+  const reading = path.join(dir, 'reading');
   fs.mkdirSync(bin);
   fs.writeFileSync(
     path.join(bin, 'herdr'),
     `#!/bin/sh
 [ "$1" = terminal ] || exit 1
 echo "$@" >> '${got}'
+if [ -e '${reading}' ]; then rm '${reading}'; echo '{"type":"terminal.closed","reason":"terminal attach failed: terminal t has a read in progress; retry"}'; exit 0; fi
 if [ -e '${busy}' ]; then case "$*" in *--takeover*) ;; *) echo '{"type":"terminal.closed","reason":"terminal attach failed: terminal t already has an attached client; retry with --takeover"}'; exit 0;; esac; fi
 echo '{"type":"terminal.frame","bytes":"aGVsbG8="}'
 while read -r line; do printf '%s\\n' "$line" >> '${got}'; case "$line" in *release*) exit 0;; esac; done
@@ -81,6 +83,13 @@ while read -r line; do printf '%s\\n' "$line" >> '${got}'; case "$line" in *rele
   send({ type: 'term.close', n: 1 });
   await until(() => log().includes('terminal.release'));
   assert.ok(log().includes('{"type":"terminal.resize","cols":60,"rows":40}\n{"type":"terminal.release"}'));
+
+  // Its screen is just being read: asked again, without a word.
+  fs.writeFileSync(reading, '');
+  send({ type: 'term.open', n: 5, session: id, cols: 90, rows: 20 });
+  await next('term.data', 5);
+  assert.ok(!msgs.some((m) => m.type === 'term.closed' && m.n === 5));
+  send({ type: 'term.close', n: 5 });
 
   // Someone else has it: said so, and taken over only when asked to.
   fs.writeFileSync(busy, '');

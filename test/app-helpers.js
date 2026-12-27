@@ -1,6 +1,7 @@
 // The whole server against a fake herdr, over real HTTP. Sets VICAR_* itself,
 // so import it before any Vicar module (every test file is its own process).
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fakeHerdr, tempDir } from './helpers.js';
 
@@ -74,6 +75,15 @@ export function herdrWorld({ cwd = dir } = {}) {
   return world;
 }
 
+/** What the page asks for before the first password. */
+export const setupCode = () => {
+  try {
+    return fs.readFileSync(path.join(process.env.VICAR_DATA_DIR, 'setup-code'), 'utf8').trim();
+  } catch {
+    return null;
+  }
+};
+
 export async function until(fn, ms = 5000) {
   const end = Date.now() + ms;
   for (;;) {
@@ -107,7 +117,7 @@ export async function startVicar(world = herdrWorld(), { brain = false } = {}) {
   };
   const signIn = async () => {
     const { setup } = (await api('GET', '/api/status')).body;
-    await api('POST', setup ? '/api/login' : '/api/setup', { password: PASSWORD });
+    await api('POST', setup ? '/api/login' : '/api/setup', { password: PASSWORD, code: setupCode() });
     await until(async () => (await api('GET', '/api/bootstrap')).body.fleet.summary.online === 1);
   };
   const stop = async () => {

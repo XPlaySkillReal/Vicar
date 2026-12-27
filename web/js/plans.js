@@ -12,6 +12,7 @@ export function planWhen(p, { time, day }) {
     p.offline && tr('when {name} is not reachable', { name: p.offline.label }),
     p.reach && tr('when {name} is reachable', { name: p.reach }),
     p.done && tr('when {name} is done', { name: p.done.label }),
+    p.after && tr('after “{name}”', { name: p.after.label }),
   ]
     .filter(Boolean)
     .join(' · ');

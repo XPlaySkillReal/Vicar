@@ -3,7 +3,7 @@
 // short; what works or rests is a plain list below.
 
 import { h, clear, icon, duration } from '../dom.js';
-import { state, on, allSessions, agentName, glyph, sessionTitle, findSession, folderName } from '../store.js';
+import { state, on, allSessions, agentName, glyph, sessionTitle, findSession, folderName, tildify } from '../store.js';
 import { groupSessions } from '../find.js';
 import { questionCard } from './question-card.js';
 import { markdown } from '../chat-view.js';
@@ -32,7 +32,7 @@ export class OverviewView {
     this.body = h('div.page-inner.ov');
     this.cards = new Map(); // session id -> { key, el }: a card you are typing into stays
     this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.page', this.body));
-    this.unsubs = [on(['fleet', 'questions', 'tasks'], () => this.render())];
+    this.unsubs = [on(['fleet', 'questions', 'tasks', 'overlaps'], () => this.render())];
     const clock = setInterval(() => this.render(), 30000);
     this.unsubs.push(() => clearInterval(clock));
     this.render();
@@ -59,6 +59,7 @@ export class OverviewView {
     const waiting = groups.blocked.map((s) => this.waiting(s));
     const parts = [
       down.length ? h('div.ov-down', down.map((m) => h('div.row', h(`span.dot.${m.status}`), h('strong', m.label), h('span.faint', m.error ?? tr(m.status))))) : null,
+      state.overlaps.length ? h('div.ov-overlaps', state.overlaps.map((o) => this.overlap(o))) : null,
       total && !waiting.length && !groups.unread.length ? h('p.ov-calm', icon('check'), tr('Nothing is waiting for you.')) : null,
       waiting.length || groups.unread.length
         ? h(
@@ -84,6 +85,18 @@ export class OverviewView {
     const focused = this.body.contains(document.activeElement) ? document.activeElement : null;
     clear(this.body, parts);
     if (focused?.isConnected) focused.focus({ preventScroll: true });
+  }
+
+  /** Agents that may change the same files under each other's hands. */
+  overlap(o) {
+    const all = allSessions();
+    const who = o.sessions.map((id) => all.find((s) => s.id === id)).filter(Boolean);
+    return h(
+      'div.callout.warn',
+      h('div', tr('At work in the same folder, so they may change the same files: {dir}', { dir: tildify(o.root) })),
+      h('div.row', who.map((s) => h('button.btn.small', { type: 'button', onclick: () => this.open(s.id) }, sessionTitle(s)))),
+      h('div.faint', tr('Next time, let one of them work in its own copy of the project (New session).')),
+    );
   }
 
   section(status, title, items, list) {

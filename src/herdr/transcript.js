@@ -20,7 +20,8 @@ const RESULT_LINES = 3; // of a tool's output, as Claude shows it folded
 export function transcriptRef(machine, agent) {
   const s = agent?.agent_session;
   if (agent?.agent !== 'claude' || s?.kind !== 'id' || !SESSION_ID.test(s.value ?? '')) return null;
-  if (machine.def?.kind === 'local') return { id: s.value, read: localTail };
+  // A remote's agents run here too, and so do their transcripts.
+  if (machine.def?.kind === 'local' || machine.def?.kind === 'remote') return { id: s.value, read: localTail };
   if (machine.def?.kind === 'ssh') return { id: s.value, read: (args) => sshTail(machine, args) };
   return null; // system ssh: no channel to run a command on
 }

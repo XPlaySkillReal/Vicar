@@ -265,3 +265,36 @@ test('a message from another Claude session shows as such, never as a prompt of 
   const screen = parseChat({ screen: '● Asking the others.\n\n› Message from @shop-bu…: The build is finished, restart whenever\n  you like. (ctrl+o to expand)\n\n● Good, I start now.', agent: 'claude' }).blocks;
   assert.deepEqual(screen.map((b) => [b.kind, b.text]), [['text', 'Asking the others.'], ['peer', 'The build is finished, restart whenever you like.'], ['text', 'Good, I start now.']]);
 });
+
+test('a full-screen agent is not made to scroll through its screen again and again', async () => {
+  let screen = 0;
+  const reads = [];
+  const agents = [{ pane_id: 'new', agent: 'claude', agent_session: { kind: 'id', value: '99999999-9999-4999-8999-999999999999' } }, { pane_id: 'plain', agent: 'claude' }];
+  const machine = {
+    def: { kind: 'local' },
+    snapshot: { agents },
+    async call(method, params) {
+      if (method === 'pane.get') return { pane: { agent: 'claude', scroll: { max_offset_from_bottom: 0 } } };
+      reads.push(params);
+      return { read: { text: params.source === 'visible' ? `screen ${++screen}` : `old\nscreen ${screen}` } };
+    },
+  };
+  const hub = new Hub({ fleet: { locate: (id) => ({ machine, paneId: id.split('/')[1] }) } });
+  const scrolled = (id) => reads.filter((r) => r.pane_id === id && r.source === 'recent').length;
+
+  // Nothing was said yet: there is nothing to scroll to.
+  let last = await hub.readScreen('m/new');
+  last = await hub.readScreen('m/new', last);
+  assert.equal(last.text, 'screen 2');
+  assert.equal(scrolled('new'), 0);
+
+  // An unknown conversation: read once, kept while the screen moves on, read further back when asked.
+  last = await hub.readScreen('m/plain');
+  assert.equal(last.history, 'old');
+  for (let i = 0; i < 3; i++) last = await hub.readScreen('m/plain', last);
+  assert.equal(last.text, 'screen 6');
+  assert.equal(last.history, 'old');
+  assert.equal(scrolled('plain'), 1);
+  await hub.readScreen('m/plain', { ...last, readAt: Date.now() - 5000 }, 2000);
+  assert.equal(scrolled('plain'), 2);
+});

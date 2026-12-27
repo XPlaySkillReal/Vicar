@@ -11,7 +11,7 @@
 // timestamps or its stated lifetime. Nothing is sent to find out.
 
 import { EventEmitter } from 'node:events';
-import { paths, readJson, writeFileAtomic } from '../config.js';
+import { paths, readKept, writeFileAtomic } from '../config.js';
 import { transcriptRef } from './transcript.js';
 import { logger } from '../log.js';
 
@@ -95,7 +95,7 @@ export class CacheWatch extends EventEmitter {
     this.settleMs = settleMs;
     this.now = now;
     this.sessions = new Map(); // session id -> see sync()
-    const kept = readJson(file, {});
+    const kept = readKept(file, {}, (v) => v && typeof v === 'object');
     this.samples = kept.samples ?? {}; // machine id -> [{ ms, hit, at }], oldest first
     this.seen = kept.seen ?? {}; // conversation id -> { used, answer }
     fleet.on('change', () => this.sync());

@@ -208,14 +208,19 @@ export class Reflector {
     return null;
   }
 
+  /** Learned only from what commands did in turns an agent's report started: the user has said nothing about it. */
+  unasked(c, records) {
+    return c.basis === 'outcome' && !records.some((r) => c.turns?.includes(r.id) && r.kind === 'user' && r.tools?.length);
+  }
+
   apply(changes, records) {
     const { memory } = this;
-    const propose = this.mode === 'propose';
     const down = memory.turnedDown();
     const applied = [];
     const rejected = []; // by the gate, for its wording
     for (const c of changes.slice(0, MAX_OPS)) {
       const no = (why) => log.info(`turned away (${c?.op}): ${why}`);
+      const propose = this.mode === 'propose' || this.unasked(c, records);
       const founded = this.unfounded(c, records);
       if (founded) {
         no(founded);

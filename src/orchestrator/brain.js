@@ -49,7 +49,8 @@ export class HerdrBrain {
     this.state = null; // { machineId, paneId, kind, dir, cli, model }
     this.restartKey = null;
     this.langKey = null;
-    this.token = null;
+    this.token = null; // of the turn that runs, or ran last
+    this.oldToken = null; // of the one before: its last command may still be under way
     this.primed = false;
     this.turns = 0;
     this.current = null; // { emit, said }
@@ -122,8 +123,7 @@ export class HerdrBrain {
     }
 
     // (Re)write the folder: instructions and a fresh token for `vicar`.
-    if (this.token) this.bridge.revokeToken(this.token);
-    this.token = this.bridge.issueToken();
+    this.newToken(this.live);
     const { cli } = await host.install({
       bridge: this.bridge,
       token: this.token,
@@ -160,6 +160,13 @@ export class HerdrBrain {
     this.restartKey = restartKey;
     this.langKey = langKey;
     return this.state;
+  }
+
+  /** A token for the `vicar` command that counts for `turn` only. */
+  newToken(turn = null) {
+    if (this.oldToken) this.bridge.revokeToken(this.oldToken);
+    this.oldToken = this.token;
+    this.token = this.bridge.issueToken(turn);
   }
 
   /** The agent named "vicar" in our folder on that machine, if it runs. */
@@ -250,7 +257,7 @@ export class HerdrBrain {
    * One message to the agent. Resolves when herdr sees it settle.
    * `quiet` turns (background jobs) never fall back to reading the screen.
    */
-  async turn({ content, emit, signal, quiet = false }) {
+  async turn({ content, emit, signal, quiet = false, turn = null }) {
     const st = await this.ensure();
     const machine = this.fleet.get(st.machineId);
     let status = this.status();
@@ -262,6 +269,10 @@ export class HerdrBrain {
     const before = quiet ? '' : await this.read(machine, st.paneId);
     const text = this.primed ? content : `${primer(st.dir, { adopted: this.adopted })}\n\n${content}`;
     if (signal?.aborted) return; // stopped before it got anything
+    // Only now, when the turn before is over: its commands must not get this one's token.
+    this.live = turn;
+    this.newToken(turn);
+    await this.hostFor(machine).writeToken({ bridge: this.bridge, token: this.token });
     this.current = { emit, said: false };
     const onAbort = () => machine.call('agent.send_keys', { target: st.paneId, keys: ['esc'] }).catch(() => {});
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -330,6 +341,7 @@ export class HerdrBrain {
     } finally {
       signal?.removeEventListener('abort', onAbort);
       this.current = null;
+      this.live = null;
     }
   }
 
@@ -367,8 +379,8 @@ export class HerdrBrain {
 
   /** Vicar is shutting down: the agent keeps running in herdr for next time. */
   dispose() {
-    if (this.token) this.bridge.revokeToken(this.token);
-    this.token = null;
+    for (const t of [this.token, this.oldToken]) if (t) this.bridge.revokeToken(t);
+    this.token = this.oldToken = null;
   }
 }
 

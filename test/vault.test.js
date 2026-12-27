@@ -76,8 +76,13 @@ test('auth: setup, login, wrong password, rate limit, password change keeps the 
   const vault = new Vault(path.join(dir, 'vault.json'));
   const auth = new Auth(vault, undefined, { kdf: FAST });
   assert.equal(auth.isSetUp(), false);
-  await assert.rejects(auth.setup('short'), /at least 10/);
-  const token = await auth.setup('correct horse battery');
+  const code = auth.setupCode();
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(new Auth(vault, undefined, { kdf: FAST }).setupCode(), code, 'the same after a restart, until it is used');
+  for (const wrong of [undefined, '', 'AAAA-AAAA']) await assert.rejects(auth.setup('correct horse battery', wrong, '8.8.8.8'), /not the setup code/);
+  await assert.rejects(auth.setup('short', code), /at least 10/);
+  const token = await auth.setup('correct horse battery', code.toLowerCase().replace('-', ' '));
+  assert.equal(auth.setupCode(), null);
   assert.ok(auth.validate(token));
   vault.setKey('spare', { privateKey: 'sk-ant-keepme' });
 
@@ -101,6 +106,27 @@ test('auth: setup, login, wrong password, rate limit, password change keeps the 
   vault.lock();
   for (let i = 0; i < 5; i++) await assert.rejects(auth.login('bad bad bad bad', '9.9.9.9'));
   await assert.rejects(auth.login('a brand new passphrase', '9.9.9.9'), /too many|wait|try again/i);
+});
+
+test('password checks: a few at a time from everywhere, and an IPv6 network counts as one', async () => {
+  const at = tempDir();
+  const auth = new Auth(new Vault(path.join(at, 'vault.json')), path.join(at, 'auth.json'), { kdf: FAST });
+  await auth.setup('correct horse battery', auth.setupCode());
+  let most = 0;
+  const real = auth.derive;
+  auth.derive = function (...a) {
+    const p = real.apply(this, a);
+    most = Math.max(most, this.busy);
+    return p;
+  };
+  const got = await Promise.allSettled(Array.from({ length: 60 }, (_, i) => auth.login('correct horse battery', `10.0.0.${i}`)));
+  assert.equal(most, 2);
+  assert.equal(got.filter((r) => r.status === 'fulfilled').length, 22, 'two at once and twenty in line');
+  assert.ok(got.filter((r) => r.status === 'rejected').every((r) => r.reason.status === 429));
+  assert.equal(auth.busy, 0);
+  for (let i = 0; i < 5; i++) await assert.rejects(auth.login('bad bad bad bad', `2001:db8:1:2::${i}`), /Wrong/);
+  await assert.rejects(auth.login('correct horse battery', '2001:db8:1:2:ffff::1'), /Too many/);
+  await auth.login('correct horse battery', '2001:db8:1:3::1');
 });
 
 test('host key fingerprints use the OpenSSH SHA256 format', () => {

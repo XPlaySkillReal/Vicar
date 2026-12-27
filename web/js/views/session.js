@@ -1,6 +1,6 @@
 import { h, clear, clockTime, icon } from '../dom.js';
 import { post, del } from '../api.js';
-import { ansiToHtml, cutAnsi } from '../ansi.js';
+import { ansiToHtml, cutAnsi, stripAnsi } from '../ansi.js';
 import { parseChat } from '../chat-parse.js';
 import { blockEl } from '../chat-view.js';
 import { state, on, findSession, glyph, sessionTitle, agentName, STATUS_LABEL, shownStatus, tildify } from '../store.js';
@@ -17,8 +17,6 @@ import { bindTalk } from '../talk.js';
 import { tr } from '../i18n.js';
 
 const VIEW_PREF = 'vicar.sessionView';
-
-const stripAnsi = (s) => String(s ?? '').replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, '');
 
 /**
  * Swap a list of children for a new one with as few changes as possible, so
@@ -226,11 +224,13 @@ export class SessionView {
     );
     this.askBox = h('div.session-ask');
     this.usageStrip = usageStrip(() => this.session);
-    this.el = h('section.session-view', topbar, this.usageStrip, this.termWrap, this.askBox, compose);
+    this.overlapBox = h('div.callout.warn.session-overlap', { hidden: true });
+    this.el = h('section.session-view', topbar, this.usageStrip, this.overlapBox, this.termWrap, this.askBox, compose);
     this.tray.bindDrop(this.termWrap); // dropping a file on the conversation works too
 
     this.unsubs.push(
       on('fleet', () => this.renderHead()),
+      on('overlaps', () => this.renderOverlap()),
       on('questions', () => this.renderAsk()),
       on(['later', 'usage'], () => this.renderLater()),
       on('voiceui', () => this.renderVoice()),
@@ -243,6 +243,7 @@ export class SessionView {
     );
     this.box.value = draftText(id);
     this.renderHead();
+    this.renderOverlap();
     this.renderMode();
     this.renderAsk();
     this.renderLater();
@@ -436,6 +437,14 @@ export class SessionView {
     this.chatSig = null;
     this.more = false;
     this.grown = false;
+  }
+
+  /** Another agent at work in the same checkout (overlap.js on the server). */
+  renderOverlap() {
+    const o = state.overlaps.find((x) => x.sessions.includes(this.id));
+    this.overlapBox.hidden = !o;
+    const others = o ? o.sessions.filter((id) => id !== this.id).map((id) => findSession(id)).filter(Boolean) : [];
+    clear(this.overlapBox, tr('Also at work in this folder, so they may change the same files: {names}', { names: others.map((s) => sessionTitle(s)).join(', ') }));
   }
 
   renderHead() {
@@ -659,28 +668,35 @@ export class SessionView {
     this.autoTop = this.term.scrollTop;
   }
 
-  async send() {
+  send() {
+    if (!this.box.value.trim() && !this.tray.hasFiles()) return;
+    return this.submit('prompt', this.sendBtn, () => {
+      this.agentPages = 0;
+      this.latestBtn.hidden = true;
+      this.stuck = true;
+    });
+  }
+
+  /** What is in the message box, and its files, to the server; one at a time. */
+  async submit(route, button, onSent) {
     const text = this.box.value;
-    // Enter again while the last one is on its way would send it twice.
-    if (this.sending || (!text.trim() && !this.tray.hasFiles())) return;
+    if (this.sending) return; // Enter again while the last one is on its way would send it twice
     this.sending = true;
-    this.sendBtn.disabled = true;
+    button.disabled = true;
     try {
       await this.tray.settled();
       const attachments = this.tray.ids();
       if (!text.trim() && !attachments.length) return;
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/prompt`, { text, attachments });
+      await post(`/api/sessions/${encodeURIComponent(this.id)}/${route}`, { text, attachments });
       this.tray.clear();
-      this.agentPages = 0;
-      this.latestBtn.hidden = true;
-      this.stuck = true;
+      onSent?.();
       this.sent(text);
     } catch (err) {
       if (err.code === 'agent_blocked') toast(tr('The agent is waiting for an answer. Pick one of its options above, or use the key buttons (for example 1, y or Enter).'), { level: 'warn' });
       else toastError(err);
     } finally {
       this.sending = false;
-      this.sendBtn.disabled = false;
+      button.disabled = false;
       this.box.focus();
     }
   }
@@ -712,26 +728,10 @@ export class SessionView {
     );
   }
 
-  async sendLater() {
-    const text = this.box.value;
+  sendLater() {
     if (this.sending) return;
-    if (!text.trim() && !this.tray.hasFiles()) return this.box.focus();
-    this.sending = true;
-    this.laterBtn.disabled = true;
-    try {
-      await this.tray.settled();
-      const attachments = this.tray.ids();
-      if (!text.trim() && !attachments.length) return;
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/later`, { text, attachments });
-      this.tray.clear();
-      this.sent(text);
-    } catch (err) {
-      toastError(err);
-    } finally {
-      this.sending = false;
-      this.laterBtn.disabled = false;
-      this.box.focus();
-    }
+    if (!this.box.value.trim() && !this.tray.hasFiles()) return this.box.focus();
+    return this.submit('later', this.laterBtn);
   }
 
   async continueLater() {

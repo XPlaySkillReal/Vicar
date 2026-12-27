@@ -15,7 +15,7 @@
 //   replies    the orchestrator answered
 
 import { DEFAULT_NOTIFY, publicDevice } from './devices.js';
-import { readJson, writeFileAtomic } from './config.js';
+import { readKept, writeFileAtomic } from './config.js';
 import { logger } from './log.js';
 import { tr } from '../web/js/i18n.js';
 
@@ -48,7 +48,7 @@ export class Notifier {
   load() {
     if (!this.file) return;
     try {
-      const saved = readJson(this.file, {});
+      const saved = readKept(this.file, {}, (v) => v && typeof v === 'object');
       const list = (v) => (Array.isArray(v) ? v.filter((e) => e && typeof e === 'object' && e.kind !== 'attention') : []);
       this.buffer = list(saved.buffer).filter((e) => e.type === 'notify' && e.ts > Date.now() - KEEP_MS);
       for (const what of list(saved.waiting)) this.hold(what);

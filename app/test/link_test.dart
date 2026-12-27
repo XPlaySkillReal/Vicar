@@ -56,4 +56,13 @@ void main() {
     expect(addressText(Uri.parse('http://vicar.lan:8080')), 'http://vicar.lan:8080');
     expect(normalizeAddress(addressText(Uri.parse('https://10.0.0.2:3077'))), Uri.parse('https://10.0.0.2:3077'));
   });
+
+  test('only web and mail links leave the app', () {
+    for (final ok in ['https://example.com/a', 'http://example.com', 'HTTPS://example.com', 'mailto:me@example.com']) {
+      expect(opensOutside(Uri.parse(ok)), isTrue, reason: ok);
+    }
+    for (final no in ['intent://x#Intent;scheme=vicar;end', 'tel:123', 'sms:123', 'file:///etc/hosts', 'vicar://pair?u=x', 'content://x/y', 'javascript:alert(1)', '/a']) {
+      expect(opensOutside(Uri.parse(no)), isFalse, reason: no);
+    }
+  });
 }

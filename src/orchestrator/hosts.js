@@ -18,6 +18,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ROOT_DIR, ensureDir, writeFileAtomic } from '../config.js';
 import { shQuote, shWrap } from '../shell.js';
+import { REMOTE_KINDS } from '../herdr/remotes.js';
+import { harnessBin } from './harnesses.js';
 import { logger } from '../log.js';
 
 const log = logger('hosts');
@@ -139,9 +141,7 @@ export class LocalHost {
   async install({ bridge, token, instructions, files = () => ({}) }) {
     const dir = await this.workDir();
     ensureDir(dir);
-    const port = await bridge.httpPort();
-    const conf = path.join(dir, '.vicar-cli.json');
-    writeFileAtomic(conf, JSON.stringify({ url: `http://127.0.0.1:${port}/cli`, token }));
+    const conf = await this.writeToken({ bridge, token });
     let cli;
     if (IS_WINDOWS) {
       cli = path.join(dir, 'vicar.cmd');
@@ -158,8 +158,30 @@ export class LocalHost {
     return { dir, cli };
   }
 
+  /** What the `vicar` command signs in with from now on. */
+  async writeToken({ bridge, token }) {
+    const conf = path.join(await this.workDir(), '.vicar-cli.json');
+    writeFileAtomic(conf, JSON.stringify({ url: `http://127.0.0.1:${await bridge.httpPort()}/cli`, token }));
+    return conf;
+  }
+
   release() {}
 }
+
+/** This computer, for agents that run here and work elsewhere (herdr/remotes.js): only some can. */
+export class SharedHost extends LocalHost {
+  constructor() {
+    super();
+    this.id = 'shared';
+  }
+
+  async findCommands(names) {
+    const able = new Set(REMOTE_KINDS.map(harnessBin));
+    return super.findCommands(names.filter((n) => able.has(n)));
+  }
+}
+
+const AUTH_FILE = '.vicar-auth';
 
 // --- remote (over the machine's SSH connection) --------------------------------
 
@@ -287,7 +309,7 @@ export class RemoteHost {
   }
 
   async writeFile(file, content, mode = '600') {
-    const r = await this.runScript(`umask 077 && mkdir -p "$(dirname ${shQuote(file)})" && cat > ${shQuote(file)} && chmod ${mode} ${shQuote(file)}`, { input: content });
+    const r = await this.runScript(`umask 077 && mkdir -p "$(dirname ${shQuote(file)})" && cat > ${shQuote(`${file}.new`)} && chmod ${mode} ${shQuote(`${file}.new`)} && mv -f ${shQuote(`${file}.new`)} ${shQuote(file)}`, { input: content });
     if (r.code !== 0) throw new Error(`Cannot write to ${this.label}: ${r.stderr.trim() || r.code}`);
   }
 
@@ -300,14 +322,18 @@ export class RemoteHost {
   async install({ token, instructions, files = () => ({}) }) {
     const dir = await this.workDir();
     const port = await this.ensureForward();
-    const auth = `${dir}/.vicar-auth`;
+    const auth = `${dir}/${AUTH_FILE}`;
     const cli = `${dir}/vicar`;
-    await this.writeFile(auth, `Authorization: Bearer ${token}\n`);
-    await this.writeFile(cli, remoteCliScript(`http://127.0.0.1:${port}/cli`, auth), '700');
-    for (const [name, content] of Object.entries({ ...instructionFiles(instructions(cli)), ...files(cli) })) {
-      await this.writeFile(`${dir}/${name}`, content);
-    }
+    await Promise.all([
+      this.writeToken({ token }),
+      this.writeFile(cli, remoteCliScript(`http://127.0.0.1:${port}/cli`, auth), '700'),
+      ...Object.entries({ ...instructionFiles(instructions(cli)), ...files(cli) }).map(([name, content]) => this.writeFile(`${dir}/${name}`, content)),
+    ]);
     return { dir, cli };
+  }
+
+  async writeToken({ token }) {
+    await this.writeFile(`${await this.workDir()}/${AUTH_FILE}`, `Authorization: Bearer ${token}\n`);
   }
 
   /** Whether the way back to Vicar went down with an earlier connection. */

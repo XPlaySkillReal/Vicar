@@ -296,6 +296,23 @@ test('the orchestrator runs as an agent in herdr and acts through vicar', async 
     const entry = orchestrator.transcript.find((e) => e.id === result.id);
     assert.deepEqual(entry.tools.map((t) => [t.name, t.state]), [['list_sessions', 'ok']]);
 
+    // A command of that turn that comes late: it speaks for itself, with no turn's rights.
+    const old = orchestrator.brain.oldToken;
+    assert.notEqual(old, orchestrator.brain.token);
+    const kinds = [];
+    const { run } = orchestrator.runner;
+    orchestrator.runner.run = (name, args, hooks) => (kinds.push(hooks.turnKind), run.call(orchestrator.runner, name, args, hooks));
+    const conf = JSON.parse(fs.readFileSync(path.join(process.env.VICAR_BRAIN_DIR, '.vicar-cli.json'), 'utf8'));
+    const late = (token) => fetch(conf.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ argv: ['sessions'] }) });
+    done = nextDone();
+    orchestrator.say('what runs now?');
+    while (orchestrator.brain.oldToken === old) await new Promise((r) => setTimeout(r, 5));
+    await late(orchestrator.brain.oldToken);
+    await done;
+    assert.deepEqual(kinds.sort(), ['user', undefined]);
+    assert.equal((await late(old)).status, 401);
+    orchestrator.runner.run = run;
+
     // No `vicar say`: the answer is read from the screen.
     done = nextDone();
     orchestrator.say('stay quiet and look at api');

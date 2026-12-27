@@ -4,10 +4,13 @@
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { Machine } from './machine.js';
+import { RemoteMachine, RemotePanes, RemovedMachine, listRemotes } from './remotes.js';
 import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
 
 const log = logger('fleet');
 export const LOCAL_ID = 'local';
+const REMOTES_MS = 3000; // `vicar remote add` is another process: look what it did
 
 export class Fleet extends EventEmitter {
   constructor({ vault }) {
@@ -31,6 +34,9 @@ export class Fleet extends EventEmitter {
 
   start() {
     this.ensureLocal();
+    this.syncRemotes();
+    this.remotesTimer = setInterval(() => this.syncRemotes(), REMOTES_MS);
+    this.remotesTimer.unref?.();
     if (this.vault.unlocked) this.syncFromVault();
   }
 
@@ -38,7 +44,32 @@ export class Fleet extends EventEmitter {
     if (this.machines.has(LOCAL_ID)) return;
     // VICAR_HERDR_SESSION picks a named herdr session, VICAR_HERDR_SOCKET a socket path.
     const { VICAR_HERDR_SESSION: session, VICAR_HERDR_SOCKET: socketPath } = process.env;
-    this.add(new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local', session: session || undefined, socketPath: socketPath || undefined }));
+    const local = new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local', session: session || undefined, socketPath: socketPath || undefined });
+    local.panes = new RemotePanes();
+    this.add(local);
+  }
+
+  /** Machines whose agents run here (remotes.js), as they are set up right now. */
+  syncRemotes() {
+    const local = this.machines.get(LOCAL_ID);
+    const defs = new Map(listRemotes().map((d) => [d.id, d]));
+    // Removed, but agents of it still run here: never out of sight.
+    for (const p of local?.all.panes ?? []) {
+      const id = local.panes.of(p);
+      if (id && !defs.has(id)) defs.set(id, { id, label: tr('{name} (removed)', { name: id }), kind: 'remote', removed: true });
+    }
+    for (const [id, m] of this.machines) {
+      if (m.kind !== 'remote' || JSON.stringify(defs.get(id)) === JSON.stringify(m.def)) continue;
+      this.drop(id);
+      this.scheduleChange();
+    }
+    for (const [id, def] of defs) if (!this.machines.has(id)) this.add(def.removed ? new RemovedMachine(def, { local }) : new RemoteMachine(def, { local }));
+  }
+
+  /** The machine a pane works on: `machine` itself, or one its agents reach from here. */
+  ownerOf(machine, pane) {
+    const id = machine.panes?.of(pane);
+    return (id && this.machines.get(id)) || machine;
   }
 
   add(machine) {
@@ -47,7 +78,7 @@ export class Fleet extends EventEmitter {
     machine.on('status', () => this.scheduleChange());
     machine.on('agent-status', (ev) => {
       if (this.hidden(machine.id, ev.agent.pane_id)) return;
-      const session = this.describeAgent(machine, ev.agent);
+      const session = this.describeAgent(this.ownerOf(machine, ev.agent), ev.agent);
       this.since.set(session.id, Date.now());
       this.emit('agent-status', { session, from: ev.from, to: ev.to });
     });
@@ -64,28 +95,21 @@ export class Fleet extends EventEmitter {
       wanted.add(def.id);
       const existing = this.machines.get(def.id);
       if (existing && JSON.stringify(existing.def) === JSON.stringify(def)) continue;
-      if (existing) {
-        existing.stop();
-        this.machines.delete(def.id);
-      }
+      if (existing) this.drop(def.id);
       this.add(new Machine(def, { resolveKey: (name) => this.vault.getKey(name) }));
     }
-    for (const [id, m] of this.machines) {
-      if (id !== LOCAL_ID && !wanted.has(id)) {
-        m.stop();
-        this.machines.delete(id);
-      }
-    }
+    this.dropVaultMachines(wanted);
+  }
+
+  /** Machines from the vault, except those to `keep`. */
+  dropVaultMachines(keep = new Set()) {
+    for (const [id, m] of this.machines) if (id !== LOCAL_ID && m.kind !== 'remote' && !keep.has(id)) this.drop(id);
     this.scheduleChange();
   }
 
-  dropVaultMachines() {
-    for (const [id, m] of this.machines) {
-      if (id === LOCAL_ID) continue;
-      m.stop();
-      this.machines.delete(id);
-    }
-    this.scheduleChange();
+  drop(id) {
+    this.machines.get(id)?.stop();
+    this.machines.delete(id);
   }
 
   scheduleChange() {
@@ -119,8 +143,9 @@ export class Fleet extends EventEmitter {
   }
 
   describeAgent(machine, a) {
-    const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === a.workspace_id);
-    const tab = machine.snapshot.tabs.find((t) => t.tab_id === a.tab_id);
+    const { workspaces, tabs } = machine.snapshot;
+    const ws = workspaces.find((w) => w.workspace_id === a.workspace_id);
+    const tab = tabs.find((t) => t.tab_id === a.tab_id);
     return {
       id: `${machine.id}/${a.pane_id}`,
       machineId: machine.id,
@@ -155,14 +180,15 @@ export class Fleet extends EventEmitter {
   /** Every pane (agents and plain shells), grouped per machine for the UI. */
   tree() {
     return this.list().map((m) => {
-      const agents = new Map(m.snapshot.agents.map((a) => [a.pane_id, a]));
+      const snap = m.snapshot;
+      const agents = new Map(snap.agents.map((a) => [a.pane_id, a]));
       return {
         ...m.publicState(),
-        workspaces: m.snapshot.workspaces.map((w) => ({
+        workspaces: snap.workspaces.map((w) => ({
           id: w.workspace_id,
           label: w.label,
           status: w.agent_status,
-          panes: m.snapshot.panes
+          panes: snap.panes
             .filter((p) => p.workspace_id === w.workspace_id)
             .map((p) => {
               const a = agents.get(p.pane_id);
@@ -233,6 +259,7 @@ export class Fleet extends EventEmitter {
   }
 
   stopAll() {
+    clearInterval(this.remotesTimer);
     for (const m of this.machines.values()) m.stop();
     log.info('stopped');
   }

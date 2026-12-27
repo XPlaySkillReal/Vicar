@@ -59,7 +59,7 @@ export async function renameFromReply({ machine, paneId, engine, retryMs }) {
   // Meanwhile the pane may have gone to another agent or conversation.
   const now = find();
   if (now?.agent !== before.agent || now.agent_session?.value !== before.agent_session?.value) throw new Error(tr('This session has changed meanwhile. Try again.'));
-  const free = freeName(name, new Set(machine.snapshot.agents.filter((a) => a !== now).map((a) => a.name)));
+  const free = freeName(name, new Set(machine.agentNames.filter((n) => n !== now.name)));
   if (free !== now.name) {
     await machine.call('agent.rename', { target: paneId, name: free });
     await machine.refresh().catch(() => {});

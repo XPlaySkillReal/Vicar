@@ -11,13 +11,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fork } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
 import { paths, ensureDir } from '../config.js';
+import { download } from './download.js';
 
 const require = createRequire(import.meta.url);
 const WORKER = fileURLToPath(new URL('./supertonic-worker.js', import.meta.url));
@@ -89,33 +87,6 @@ export async function installSupertonic({ onProgress = () => {}, signal } = {}) 
     }
     before += size;
     onProgress({ done: before, total: SUPERTONIC_SIZE });
-  }
-}
-
-async function download(url, file, { sha256, signal, onProgress }) {
-  const part = `${file}.part`;
-  try {
-    const res = await fetch(url, { redirect: 'follow', signal });
-    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-    const hash = crypto.createHash('sha256');
-    let done = 0;
-    let last = 0;
-    const counter = new TransformStream({
-      transform(chunk, ctrl) {
-        hash.update(chunk);
-        done += chunk.byteLength;
-        if (Date.now() - last > 300) {
-          last = Date.now();
-          onProgress(done);
-        }
-        ctrl.enqueue(chunk);
-      },
-    });
-    await pipeline(Readable.fromWeb(res.body.pipeThrough(counter)), fs.createWriteStream(part, { mode: 0o600 }), { signal });
-    if (hash.digest('hex') !== sha256) throw new Error(`${path.basename(file)} does not match its checksum; the download was damaged or changed.`);
-    fs.renameSync(part, file);
-  } finally {
-    fs.rmSync(part, { force: true });
   }
 }
 

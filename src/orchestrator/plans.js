@@ -5,6 +5,7 @@
 //   online       a machine of yours is connected (offline: has been gone for a minute)
 //   reach        something else answers: host:port, or a web address
 //   done         an agent has finished its turn
+//   after        another plan has run, and the agent it gave its task has finished it
 //
 // Vicar watches them itself, so waiting costs no model call. A plan runs at
 // most once per time: it is taken off the list before its command starts. One
@@ -16,7 +17,7 @@
 
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
-import { readJson, writeFileAtomic } from '../config.js';
+import { readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { TIME, minutesOf, zonedNow, zonedTime } from '../../web/js/clock.js';
 import { planWhen } from '../../web/js/plans.js';
@@ -88,9 +89,13 @@ function parseEvery(text) {
   return { days: [...new Set(days)].sort() };
 }
 
+// Link-local: where clouds keep the credentials of a machine, and nothing you would wait for.
+const LINK_LOCAL = /^(169\.254\.|\[?(fe[89ab][0-9a-f]:|::ffff:(169\.254\.|a9fe:)))/i;
+
 /** "host", "host:port" (22 without one) or a web address, checked. */
 function parseTarget(text) {
   const t = String(text).trim();
+  if (LINK_LOCAL.test(/^https?:\/\//i.test(t) ? new URL(t).hostname : t)) throw new Error('Vicar does not look at link-local addresses.');
   if (/^https?:\/\//i.test(t)) return new URL(t).href;
   const m = /^([a-z0-9._-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/i.exec(t);
   if (!m || Number(m[2] ?? 22) > 65535 || m[2] === '0') throw new Error(`"${text}" is not an address. Write host:port or a web address.`);
@@ -137,7 +142,7 @@ export class Plans extends EventEmitter {
     this.goneSince = new Map(); // machine id -> since when it is not connected
     this.items = [];
     try {
-      const saved = file ? readJson(file, []) : [];
+      const saved = file ? readKept(file, [], Array.isArray) : [];
       if (Array.isArray(saved)) this.items = saved.filter((p) => p && typeof p.id === 'string' && Array.isArray(p.argv));
     } catch (err) {
       log.warn(err.message);
@@ -145,6 +150,8 @@ export class Plans extends EventEmitter {
   }
 
   begin(everyMs = 15_000) {
+    // Vicar ended while the step before ran: nobody knows which agent to wait for.
+    for (const p of this.items.filter((x) => x.after && !this.items.some((y) => y.id === x.after.id))) this.over(p, tr('The step before it did not run.'));
     this.timer = setInterval(() => this.tick().catch((err) => log.warn(err.message)), everyMs);
     this.timer.unref?.();
   }
@@ -158,7 +165,7 @@ export class Plans extends EventEmitter {
   }
 
   /** The conditions out of the options of `vicar plan`. Throws with what is wrong. */
-  conditions({ at, in: span, every, online, offline, reach, done, until }) {
+  conditions({ at, in: span, every, online, offline, reach, done, after, until }) {
     const now = this.now();
     const zone = this.zone();
     const w = {};
@@ -185,7 +192,14 @@ export class Plans extends EventEmitter {
       const { session: s } = this.fleet.resolve(done);
       w.done = { id: s.id, label: s.topic ?? s.name ?? s.agent ?? s.id };
     }
-    if (!Object.keys(w).length) throw new Error('Say when: --at, --in, --every, --online, --offline, --reach or --done.');
+    if (after !== undefined) {
+      const before = this.items.find((p) => p.id === after);
+      if (!before) throw new Error(`No plan ${after}. Run "vicar plan" for the list.`);
+      if (!CHAINS.has(before.command) || before.every) throw new Error('Only a plan that starts an agent or gives one a task, once, can be followed by another.');
+      if (done !== undefined || every !== undefined) throw new Error('--after goes with neither --done nor --every.');
+      w.after = { id: before.id, label: before.what.slice(0, 80) };
+    }
+    if (!Object.keys(w).length) throw new Error('Say when: --at, --in, --every, --online, --offline, --reach, --done or --after.');
     if (until !== undefined) w.until = /^\d+\s*[a-z]/i.test(until) ? now + parseSpan(until) : parseWhen(until, zone, now);
     else if (!w.every && waits(w)) w.until = (w.at ?? now) + KEEP;
     if (w.until <= w.at) throw new Error('--until is before the plan starts.');
@@ -204,8 +218,27 @@ export class Plans extends EventEmitter {
   remove(id) {
     const before = this.items.length;
     this.items = this.items.filter((p) => p.id !== id);
-    if (this.items.length !== before) this.changed();
-    return this.items.length !== before;
+    if (this.items.length === before) return false;
+    // The rest of the chain has nothing to wait for any more.
+    this.items.filter((p) => p.after?.id === id).forEach((p) => this.remove(p.id));
+    this.changed();
+    return true;
+  }
+
+  /** Its task is out: what comes after it now waits for the agent at `session`. */
+  follow(p, session) {
+    const s = session && this.fleet.sessions().find((x) => x.id === session);
+    for (const next of this.items.filter((x) => x.after?.id === p.id)) {
+      if (!session) {
+        this.over(next, tr('The step before it did not run.'));
+        continue;
+      }
+      delete next.after;
+      const now = this.now();
+      Object.assign(next, { done: { id: session, label: s?.topic ?? s?.name ?? p.what.slice(0, 80) }, since: now });
+      if (next.until) next.until = Math.max(next.until, now + KEEP);
+    }
+    this.changed();
   }
 
   /** When it runs, in words, on the user's clock. */
@@ -259,10 +292,11 @@ export class Plans extends EventEmitter {
 
   async holds(p, probed) {
     const now = this.now();
+    if (p.after) return false; // follow() turns it into `done`
     if (p.online && this.fleet.get(p.online.id)?.status !== 'online') return false;
     if (p.offline && !(this.fleet.get(p.offline.id) && now - (this.goneSince.get(p.offline.id) ?? now) >= OFFLINE_FOR)) return false;
     if (p.done) {
-      if (now - p.createdAt < SETTLE) return false;
+      if (now - (p.since ?? p.createdAt) < SETTLE) return false;
       if (!RESTING.has(this.fleet.sessions().find((s) => s.id === p.done.id)?.status)) return false;
     }
     if (p.reach) {
@@ -296,6 +330,7 @@ export class Plans extends EventEmitter {
       if (p.fails >= MAX_FAILS) return this.over(p, tr('It failed three times in a row, so it does not repeat any more. {error}', { error: res.text }));
       this.changed();
     }
+    if (!p.every) this.follow(p, res.ok ? (res.session ?? targetOf(p)) : null);
     if (!res.ok) this.emit('trouble', { plan: p, text: res.text });
   }
 
@@ -309,7 +344,8 @@ export class Plans extends EventEmitter {
 
   /** It will not run (again). */
   over(p, text) {
-    if (this.remove(p.id)) this.emit('trouble', { plan: p, text });
+    const chain = this.items.some((x) => x.after?.id === p.id);
+    if (this.remove(p.id)) this.emit('trouble', { plan: p, text: chain ? `${text} ${tr('What was planned after it does not run either.')}` : text });
   }
 
   changed() {
@@ -323,7 +359,11 @@ export class Plans extends EventEmitter {
 }
 
 /** Something besides the clock. */
-const waits = (p) => Boolean(p.online || p.offline || p.reach || p.done);
+const waits = (p) => Boolean(p.online || p.offline || p.reach || p.done || p.after);
+
+const CHAINS = new Set(['start', 'send']);
+/** The session a planned `send` goes to. */
+const targetOf = (p) => p.target ?? null;
 
 /** The next time a repeating plan is due after `now`. */
 function nextOf(every, now) {

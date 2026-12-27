@@ -45,9 +45,9 @@ const isReply = (b) => b?.lines[0].startsWith('● ') && b.key;
 
 /** An agent's last reply once its turn is over: { text, tools } (see reply.js). `onScreen` gets its terminal text. */
 export async function readReply(machine, paneId, { agent = '', prompts = [], onScreen = () => {}, retryMs = 400 } = {}) {
-  const screen = await readPane(machine, paneId, { source: 'recent_unwrapped', lines: 200 });
-  onScreen(screen);
+  // The slow read of its scrollback (pane.js) only when there is no transcript to read instead.
   const tx = await openTranscript(machine, paneId, (t) => t.blocks.some((b) => b.lines[0].startsWith('❯ ')));
+  if (tx) onScreen(await readPane(machine, paneId, { source: 'visible' }));
   if (tx) {
     // Claude Code may write the last message a moment after the turn ended.
     for (let i = 0; i < 4 && !isReply(tx.blocks.at(-1)); i++) {
@@ -59,5 +59,7 @@ export async function readReply(machine, paneId, { agent = '', prompts = [], onS
       if (reply.text) return reply;
     }
   }
+  const screen = await readPane(machine, paneId, { source: 'recent_unwrapped', lines: 200 });
+  if (!tx) onScreen(screen);
   return lastReply(screen, agent, { prompts, max: REPLY_CHARS });
 }

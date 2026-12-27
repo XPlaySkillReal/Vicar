@@ -9,6 +9,7 @@
     <string name="ongoing_connected">Listening for your agents</string>
     <string name="ongoing_connecting">Connecting to Vicar…</string>
     <string name="ongoing_waiting">Waiting for Vicar…</string>
+    <string name="unlock_first">unlock the phone first</string>
     <string name="answer_failed">Could not send the answer: %1$s. Open Vicar to answer.</string>
     <string name="unpaired_title">This phone is no longer paired</string>
     <string name="unpaired_text">Open Vicar to pair it again.</string>

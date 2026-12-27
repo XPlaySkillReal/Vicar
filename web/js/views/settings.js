@@ -5,8 +5,11 @@ import { browserNotify, setBrowserNotify } from '../browser-notify.js';
 import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
+import { copy } from '../clipboard.js';
+import { ownZone } from '../clock.js';
 import { askSchedule, dayName } from './new-session.js';
-import { planList } from './plan-list.js';
+import { addRemote, removeRemote, testRemote } from './remote-machine.js';
+import { chainButton, planList } from './plan-list.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
 
 const SECTIONS = [
@@ -44,6 +47,17 @@ const USES = {
   security: [],
 };
 
+const percent = (p) => Math.min(100, Math.round((p.done / p.total) * 100));
+const megabytes = (p) => ({ done: Math.round(p.done / 1e6), total: Math.round(p.total / 1e6) });
+
+/** Where a machine is, in a few words. */
+function machineAddress(def) {
+  if (def.kind === 'remote') return def.address;
+  if (def.kind === 'ssh') return `${def.username}@${def.host}${def.port !== 22 ? `:${def.port}` : ''}`;
+  if (def.kind === 'openssh') return `ssh ${def.target}`;
+  return def.socketPath || `${tr('local herdr')}${def.session ? ` (${tr('session {name}', { name: def.session })})` : ''}`;
+}
+
 let open = null;
 
 export function openSettings(section = 'machines') {
@@ -54,6 +68,7 @@ export function openSettings(section = 'machines') {
 class SettingsModal {
   constructor(section) {
     this.section = section;
+    this.installs = {}; // downloads shown: kind -> { el, update }
     this.nav = h('nav.modal-nav', h('h3', tr('Settings')));
     this.title = h('h4');
     this.content = h('div.modal-content');
@@ -76,8 +91,8 @@ class SettingsModal {
     this.unsubs = [
       ...['settings', 'schedules', 'plans', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
       on('devices', (list) => this.onDevices(list)),
-      on('voiceInstall', (p) => this.showInstallProgress(p)),
-      on('ttsInstall', (p) => this.showTtsInstallProgress(p)),
+      on('voiceInstall', (p) => this.showProgress('model', p)),
+      on('ttsInstall', (p) => this.showProgress('tts', p)),
     ];
     document.body.append(this.backdrop);
     this.show(section);
@@ -130,8 +145,6 @@ class SettingsModal {
     const local = state.fleet.tree.find((m) => m.id === 'local');
     const card = (def, m) => {
       const status = m?.status ?? (def.enabled ? 'connecting' : 'idle');
-      const desc =
-        def.kind === 'ssh' ? `${def.username}@${def.host}${def.port !== 22 ? ':' + def.port : ''}` : def.kind === 'openssh' ? `ssh ${def.target}` : def.socketPath || `${tr('local herdr')}${def.session ? ` (${tr('session {name}', { name: def.session })})` : ''}`;
       const untrusted = m?.errorCode === 'HOSTKEY_UNTRUSTED' && m.seenHostKey;
       return h(
         'div.machine-card',
@@ -139,7 +152,8 @@ class SettingsModal {
         h(
           'div',
           { style: { minWidth: 0, overflowWrap: 'anywhere' } },
-          h('div', h('strong', def.label), ' ', h('span.faint', desc)),
+          h('div', h('strong', def.label), ' ', h('span.faint', machineAddress(def))),
+          def.kind === 'remote' ? h('div.faint', { style: { fontSize: '12px' } }, tr('Its agents run on this server and work there over SSH.')) : null,
           m?.version ? h('div.faint', { style: { fontSize: '12px' } }, `herdr ${m.version}`) : null,
           m?.error ? h('div.err', m.error) : null,
           untrusted
@@ -157,6 +171,14 @@ class SettingsModal {
         ),
         def.id === 'local'
           ? h('span.badge', tr('this server'))
+          : def.kind === 'remote'
+          ? h(
+              'div.row',
+              { style: { gap: '4px' } },
+              def.removed ? null : h('button.icon-btn', { title: tr('Reconnect'), onclick: () => post(`/api/machines/${def.id}/reconnect`) }, icon('refresh')),
+              def.removed ? null : h('button.icon-btn', { title: tr('Test connection'), onclick: () => testRemote(def) }, icon('plug')),
+              def.removed ? null : h('button.icon-btn', { title: tr('Remove'), onclick: () => removeRemote(def) }, icon('trash')),
+            )
           : h(
               'div.row',
               { style: { gap: '4px' } },
@@ -170,7 +192,8 @@ class SettingsModal {
       h('p.muted', { style: { marginTop: 0 } }, tr('Vicar connects to herdr on each machine and shows every agent session running there. Connection details are stored encrypted with your password.')),
       local ? card({ id: 'local', label: local.label, kind: 'local' }, local) : null,
       state.machines.map((def) => card(def, live.get(def.id))),
-      h('div.row', { style: { marginTop: '16px' } }, h('button.btn.primary', { onclick: () => this.machineDialog() }, icon('plus'), tr('Add machine'))),
+      state.fleet.tree.filter((m) => m.kind === 'remote').map((m) => card(m, m)),
+      h('div.row', { style: { marginTop: '16px' } }, h('button.btn.primary', { onclick: () => this.machineDialog() }, icon('plus'), tr('Add machine')), h('button.btn', { onclick: () => addRemote() }, icon('plus'), tr('Add machine without herdr'))),
     ];
   }
 
@@ -281,7 +304,7 @@ class SettingsModal {
         { style: { marginTop: '8px' }, onclick: (ev) => ev.stopPropagation() },
         h('div.d', tr('Run this once on the remote machine as that user:')),
         h('code.pubkey.mono', line),
-        h('button.btn.small', { type: 'button', style: { marginTop: '6px' }, onclick: () => navigator.clipboard?.writeText(line).then(() => toast(tr('Copied.'), { timeout: 1500 })) }, tr('Copy')),
+        h('button.btn.small', { type: 'button', style: { marginTop: '6px' }, onclick: () => copy(line) }, tr('Copy')),
       );
     };
 
@@ -515,6 +538,9 @@ class SettingsModal {
         shown.map((k) => choice(agent === k.kind, () => save({ agent: k.kind }), k.label, k.signedIn === false && k.login ? tr('Sign in on {machine} first: {command}', { machine: machineLabel, command: k.login }) : null, badge(k))),
       ),
       info && !shown.length ? h('p.hint', tr('No coding agent found on {machine}. Install one there (Claude Code, Codex, OpenCode, pi, …) and sign in.', { machine: machineLabel })) : null,
+      state.boot?.presets?.harnesses?.[agent === 'auto' ? srv.brainKind : agent]?.free
+        ? h('div.callout.warn', tr('This agent runs every command without asking, and can read your files and reach the network. What other agents write could mislead it. Claude Code asks for everything except Vicar’s own command.'))
+        : null,
       this.modelField(machineId, agent === 'auto' ? srv.brainKind : agent, kinds, o, save),
       h(
         'details.more',
@@ -710,7 +736,7 @@ class SettingsModal {
   render_voice() {
     const v = state.settings.voice;
     const st = state.voice ?? { stt: {}, tts: {} };
-    const save = (patch) => saveSettings({ voice: patch });
+    const save = (patch) => saveSettings({ voice: patch }).catch((err) => toastError(err));
     const langNames = { en: tr('English'), de: tr('German'), fr: tr('French'), es: tr('Spanish'), it: tr('Italian'), nl: tr('Dutch'), pt: tr('Portuguese'), sv: tr('Swedish'), tr: tr('Turkish'), he: tr('Hebrew') };
     const sttInstalled = st.stt.installedModels ?? [];
     // Kroko models by key: "de" (fast) and "de-accurate".
@@ -786,7 +812,7 @@ class SettingsModal {
         h(
           'div.field',
           h('label', tr('Kroko WebSocket URL')),
-          h('input.input', { value: v.stt.krokoUrl, placeholder: 'ws://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) }),
+          h('input.input', { value: v.stt.krokoUrl, placeholder: 'wss://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) }),
           h('span.hint', tr('Leave empty to run Kroko inside Vicar.')),
         ),
       ),
@@ -895,7 +921,7 @@ class SettingsModal {
     const installing = stt.install;
     const panel = h('div.model-panel');
     if (installing) {
-      panel.append(this.progressBar(installing, langNames));
+      panel.append(this.modelProgress(installing, langNames));
     } else if (!stt.installed) {
       panel.append(
         h(
@@ -959,22 +985,32 @@ class SettingsModal {
     return panel;
   }
 
-  progressBar(p, langNames) {
+  /** A download's progress, updated in place. `view(p)`: { pct, busy, text } of its state now. */
+  progressBar(kind, p, view) {
     const bar = h('div.progress', h('span'));
     const label = h('div.progress-label');
-    const wrap = h('div.install-progress', label, bar);
-    wrap.update = (q) => {
-      const pct = q.phase === 'download' && q.total ? Math.min(100, Math.round((q.done / q.total) * 100)) : 100;
+    const el = h('div.install-progress', label, bar);
+    const update = (q) => {
+      const { pct, busy = false, text } = view(q);
       bar.firstChild.style.width = pct + '%';
-      bar.classList.toggle('busy', q.phase !== 'download');
-      label.textContent =
-        q.phase === 'download'
-          ? tr('Downloading the {language} model… {done} of {total} MB', { language: langNames[q.lang] ?? q.lang, done: Math.round(q.done / 1e6), total: Math.round(q.total / 1e6) })
-          : tr('Unpacking the {language} model…', { language: langNames[q.lang] ?? q.lang });
+      bar.classList.toggle('busy', busy);
+      label.textContent = text;
     };
-    wrap.update(p);
-    this.installEl = wrap;
-    return wrap;
+    update(p);
+    this.installs[kind] = { el, update };
+    return el;
+  }
+
+  modelProgress(p, langNames) {
+    return this.progressBar('model', p, (q) => {
+      const language = langNames[q.lang] ?? q.lang;
+      const loading = q.phase === 'download';
+      return {
+        pct: loading && q.total ? percent(q) : 100,
+        busy: !loading,
+        text: loading ? tr('Downloading the {language} model… {done} of {total} MB', { language, ...megabytes(q) }) : tr('Unpacking the {language} model…', { language }),
+      };
+    });
   }
 
   /** German voices: download the chosen one, show progress, delete others. */
@@ -990,7 +1026,7 @@ class SettingsModal {
       }
     };
     const mb = Math.round((g.size ?? 0) / 1e6);
-    if (g.install) return h('div.model-panel', this.ttsProgressBar(g.install));
+    if (g.install) return h('div.model-panel', this.ttsProgress(g.install));
     if (g.installed) {
       return h(
         'div.model-panel.row',
@@ -1008,28 +1044,14 @@ class SettingsModal {
     );
   }
 
-  ttsProgressBar(p) {
-    const bar = h('div.progress', h('span'));
-    const label = h('div.progress-label');
-    const wrap = h('div.install-progress', label, bar);
-    wrap.update = (q) => {
-      bar.firstChild.style.width = (q.total ? Math.min(100, Math.round((q.done / q.total) * 100)) : 0) + '%';
-      label.textContent = tr('Downloading the German voices… {done} of {total} MB', { done: Math.round(q.done / 1e6), total: Math.round(q.total / 1e6) });
-    };
-    wrap.update(p);
-    this.ttsInstallEl = wrap;
-    return wrap;
+  ttsProgress(p) {
+    return this.progressBar('tts', p, (q) => ({ pct: q.total ? percent(q) : 0, text: tr('Downloading the German voices… {done} of {total} MB', megabytes(q)) }));
   }
 
-  showTtsInstallProgress(p) {
+  showProgress(kind, p) {
     if (this.section !== 'voice') return;
-    if (p && this.ttsInstallEl?.isConnected) this.ttsInstallEl.update(p);
-    else this.renderSoon();
-  }
-
-  showInstallProgress(p) {
-    if (this.section !== 'voice') return;
-    if (p && this.installEl?.isConnected) this.installEl.update(p);
+    const shown = this.installs[kind];
+    if (p && shown?.el.isConnected) shown.update(p);
     else this.renderSoon();
   }
 
@@ -1060,7 +1082,7 @@ class SettingsModal {
         ),
       ),
       h('button.btn.primary', { type: 'button', onclick: () => askSchedule() }, icon('plus'), tr('New scheduled task')),
-      h('div.section', h('h2', tr('Planned by Vicar')), h('p', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')), state.plans.length ? planList() : h('p.faint', tr('Nothing is planned.'))),
+      h('div.section', h('h2', tr('Planned')), h('p', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')), state.plans.length ? planList() : h('p.faint', tr('Nothing is planned.')), chainButton()),
     ];
   }
 
@@ -1069,7 +1091,7 @@ class SettingsModal {
     const n = state.settings.notifications;
     const save = (patch) => saveSettings({ notifications: patch });
     const quiet = n.quiet ?? {};
-    const saveQuiet = (patch) => save({ quiet: { ...patch, zone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? '' } }).catch(toastError);
+    const saveQuiet = (patch) => save({ quiet: { ...patch, zone: ownZone() } }).catch(toastError);
     const time = (key, label) => h('div.field', h('label', { for: `quiet-${key}` }, label), h('input.input', { id: `quiet-${key}`, type: 'time', value: quiet[key], onchange: (ev) => ev.target.value && saveQuiet({ [key]: ev.target.value }) }));
     const browser = browserNotify();
     return [
@@ -1339,6 +1361,17 @@ class SettingsModal {
   }
 
   // ------------------------------------------------------------ security
+  lock() {
+    dialog(tr('Lock Vicar'), h('p', tr('You need your password to go on afterwards.')), {
+      submit: tr('Lock now'),
+      danger: true,
+      onSubmit: async () => {
+        await post('/api/lock');
+        location.reload();
+      },
+    });
+  }
+
   signOutEverywhere() {
     const phones = h('input', { type: 'checkbox', checked: true });
     dialog(tr('Sign out everywhere'), h('div', h('p', tr('All other browsers have to sign in again.')), h('label.row', { style: { gap: '8px' } }, phones, tr('Unpair all phones too'))), {
@@ -1351,12 +1384,25 @@ class SettingsModal {
     });
   }
 
+  certificateNote() {
+    const c = state.boot?.certificate;
+    if (!c?.soon) return null;
+    const days = Math.max(0, c.days);
+    return h(
+      'div.callout.bad',
+      c.own
+        ? tr('Vicar’s certificate ends in {n} days. Run "vicar renew-certificate" on the server and restart Vicar; phones then have to pair again.', { n: days })
+        : tr('Your certificate ends in {n} days.', { n: days }),
+    );
+  }
+
   render_security() {
     const cur = h('input.input', { type: 'password', autocomplete: 'current-password' });
     const next = h('input.input', { type: 'password', autocomplete: 'new-password', minLength: 10 });
     const msg = h('div');
     const phones = h('input', { type: 'checkbox' });
     return [
+      this.certificateNote(),
       h(
         'div.callout',
         tr('Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys. After a restart, Vicar stays locked until you sign in, or a paired phone opens it with its own key.'),
@@ -1385,6 +1431,9 @@ class SettingsModal {
       h('h3', tr('Sign out everywhere')),
       h('p.muted', tr('Ends every other sign-in at once, for example after losing a device. This browser stays signed in.')),
       h('button.btn', { type: 'button', onclick: () => this.signOutEverywhere() }, icon('logout'), tr('Sign out everywhere')),
+      h('h3', tr('Lock Vicar')),
+      h('p.muted', tr('Closes the vault and signs out every browser, this one too. Machines connected over SSH drop out, and paired phones need the password once, until you sign in again. Agents keep running.')),
+      h('button.btn', { type: 'button', onclick: () => this.lock() }, tr('Lock now')),
     ];
   }
 }

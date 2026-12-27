@@ -86,7 +86,7 @@ export function parseChat({ history = '', screen = '', source = 'terminal', agen
   let blocks;
   if (source === 'transcript') {
     // Two sources: the transcript (markdown as written) and the screen below it.
-    const above = parseLines(splitLines(history), { ...opts, markdown: true });
+    const above = [...parseTranscript(history, opts)];
     // The screen may start in the middle of a message the transcript already has.
     const top = middleOf(talk, Boolean(bubble));
     const have = letters(above.slice(-3).map(blockText).join(' '));
@@ -103,6 +103,15 @@ export function parseChat({ history = '', screen = '', source = 'terminal', agen
     blocks = [...before, ...parseLines([...splitLines(history), ...talk], opts)];
   }
   return { blocks, chrome, side, bubble };
+}
+
+let lastTranscript = null; // { key, blocks }
+
+/** The transcript's blocks. A working agent redraws its screen all the time, while what is above stays the same: parsed once. */
+function parseTranscript(history, opts) {
+  const key = JSON.stringify([opts.agent, opts.prompts, history]);
+  if (lastTranscript?.key !== key) lastTranscript = { key, blocks: parseLines(splitLines(history), { ...opts, markdown: true }) };
+  return lastTranscript.blocks;
 }
 
 /** The lines at the top of the screen that belong to something that began above it. */

@@ -40,8 +40,9 @@ android {
     }
 
     // Release builds are signed with the key named in android/key.properties
-    // (kept out of git); without it, with the debug key (fine for testing,
-    // but then updates need the same machine's debug key).
+    // (kept out of git). Without it the build stops: one with the debug key
+    // looks the same, but anyone could sign an update for it. To try something
+    // out: VICAR_DEBUG_SIGNED=1.
     val keyProps = Properties().apply {
         val f = rootProject.file("key.properties")
         if (f.exists()) f.inputStream().use { load(it) }
@@ -60,6 +61,12 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val debugSigned = System.getenv("VICAR_DEBUG_SIGNED") == "1"
+            if (signingConfigs.findByName("release") == null && !debugSigned) {
+                tasks.matching { it.name == "validateSigningRelease" }.configureEach {
+                    doFirst { throw GradleException("No android/key.properties: this release would be signed with the debug key. Set VICAR_DEBUG_SIGNED=1 if that is what you want.") }
+                }
+            }
         }
     }
 }

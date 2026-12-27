@@ -45,7 +45,7 @@ const { LocalHost } = await import('../src/orchestrator/hosts.js');
 const { Souffleur } = await import('../src/souffleur/souffleur.js');
 const { SouffleurStore, parseNotes } = await import('../src/souffleur/store.js');
 const { claudeEngine } = await import('../src/souffleur/engine.js');
-const { CATALOG, classify, keyDetails, selectRules, taskProblem, assemble } = await import('../src/souffleur/rules.js');
+const { CATALOG, classify, keyDetails, ruleReport, selectRules, takeOut, taskProblem, assemble } = await import('../src/souffleur/rules.js');
 
 const agent = (pane, kind) => ({ pane_id: pane, tab_id: 't1', workspace_id: 'w1', agent: kind, agent_status: 'idle', cwd: '/srv/shop', foreground_cwd: '/srv/shop' });
 const prompts = [];
@@ -100,17 +100,24 @@ after(() => {
 test('the catalog is complete and split by kind of prompt', () => {
   assert.equal(new Set(CATALOG.rules.map((r) => r.id)).size, CATALOG.rules.length);
   for (const r of CATALOG.rules) {
-    assert.ok(r.title.en && r.title.de && r.source.startsWith('https://platform.claude.com/'), r.id);
+    assert.ok(r.title.en && r.title.de && /^https:\/\/(platform|code)\.claude\.com\/docs\//.test(r.source), r.id);
+    assert.ok(['model', 'general', 'claude-code'].includes(r.basis), r.id);
     // Whatever can be left out without asking the model says why.
     if (Object.values(r.modes).includes('never') || r.targets) assert.ok(r.skipNote?.en && r.skipNote?.de, r.id);
-    if (r.modes.task === 'consider') assert.ok((r.text || r.do) && r.when && r.skip, r.id);
+    if (Object.values(r.modes).includes('consider')) assert.ok((r.text || r.do) && r.when && r.skip, r.id);
   }
-  for (const mode of ['manual', 'task']) {
-    const { consider, skipped } = selectRules({ mode });
-    assert.equal(consider.length + skipped.length, CATALOG.rules.length);
-    assert.deepEqual(skipped.map((s) => s.id), ['effort', 'cache', 'compaction', 'systemlast', 'refusal']);
-  }
-  assert.ok(selectRules({ mode: 'manual', target: 'coding' }).skipped.some((r) => r.id === 'research'));
+  // What the guide means for applications on the API, not for Claude Code.
+  const api = ['research', 'progress', 'slow', 'blocks', 'checkins'];
+  const never = ['effort', 'cache', 'compaction', 'systemlast', 'refusal'];
+  const skipped = (o) => {
+    const s = selectRules(o);
+    assert.equal(s.consider.length + s.skipped.length, CATALOG.rules.length);
+    return s.skipped.map((r) => r.id).sort();
+  };
+  assert.deepEqual(skipped({ mode: 'manual' }), [...never].sort());
+  assert.deepEqual(skipped({ mode: 'task' }), [...never, ...api, 'clear'].sort());
+  assert.deepEqual(skipped({ mode: 'manual', target: 'coding' }), [...never, ...api, 'detail'].sort());
+  assert.deepEqual(skipped({ mode: 'manual', target: 'system' }), [...never, 'check'].sort());
 });
 
 test('each kind of content gets its own tag, word for word and only once', () => {
@@ -130,6 +137,29 @@ test('each kind of content gets its own tag, word for word and only once', () =>
   // Prompts saved before the tags existed.
   assert.equal(assemble('<context>\nA:\nx\n</context>\n\nDo it.', [], on('visual')), `<context>\nA:\nx\n</context>\n\n<task>\nDo it.\n</task>\n\n<instructions>\n${text('visual')}\n</instructions>`);
   assert.equal(assemble('You grade.', [], on('limit'), 'system'), `You grade.\n\n<instructions>\n${text('limit')}\n</instructions>`);
+});
+
+test('rules for another kind of prompt are out, whatever the model said', () => {
+  const req = selectRules({ mode: 'manual' });
+  const all = req.consider.map((r) => ({ id: r.id, applied: true, why: 'w' }));
+  const on = (target) => ruleReport(req, all, target).filter((r) => r.applied).map((r) => r.id);
+  assert.ok(on('system').includes('checkins') && !on('system').includes('check'));
+  assert.ok(on('coding').includes('check') && on('coding').includes('visual') && !on('coding').includes('checkins'));
+  assert.ok(ruleReport(req, all, 'coding').every((r) => r.why));
+});
+
+test('a revision starts without the guide’s paragraphs', () => {
+  const on = (...list) => list.map((id) => ({ id, applied: true }));
+  const body = 'Do it.\n\n\nKeep   this.';
+  const full = assemble(body, [], on('progress', 'checkins', 'visual'));
+  assert.deepEqual(takeOut(full), { text: body, found: ['progress', 'visual', 'checkins'] });
+  assert.equal(assemble(takeOut(full).text, [], on('visual')), assemble(body, [], on('visual')));
+  // Your own lines and notes stay where they are.
+  const own = full.replace('\n</instructions>', '\n\nMy own line.\n</instructions>');
+  assert.equal(takeOut(own).text, `<task>\n${body}\n</task>\n\n<instructions>\nMy own line.\n</instructions>`);
+  const noted = assemble(body, [{ title: 'A', text: 'x' }], on('visual'));
+  assert.equal(takeOut(noted).text, `<context>\nA:\nx\n</context>\n\n<task>\n${body}\n</task>`);
+  assert.deepEqual(takeOut(' plain\n'), { text: ' plain\n', found: [] });
 });
 
 test('German words that start with an umlaut count as work', () => {
@@ -201,6 +231,21 @@ test('on: a task is improved with notes and approved rules, and logged', async (
   assert.deepEqual(d.learned.map((l) => l.id), [rule.id]);
   assert.equal(d.rules.length, CATALOG.rules.length);
   assert.ok(d.rules.every((r) => r.why), 'every rule has a reason');
+});
+
+test('on: a task that is good as it is keeps its wording to the byte', async () => {
+  const { send, store, souffleur } = setup();
+  const text = `  ${TASK}\n\twith a tab and /srv/other/file  `;
+  plan({ answer: { keep: true, prompt: '' } });
+  assert.ok((await send(text)).ok);
+  assert.equal(prompts[0].text, text);
+  assert.deepEqual([store.dispatches()[0].mode, store.dispatches()[0].reason], ['kept', null]);
+  assert.equal(souffleur.publicState().fallback, null);
+  // A note still goes with it.
+  store.saveNote(null, { title: 'Style', text: 'Plain words.', always: true });
+  await send(TASK);
+  assert.equal(prompts[1].text, `<context>\nStyle:\nPlain words.\n</context>\n\n<task>\n${TASK}\n</task>`);
+  assert.equal(store.dispatches()[0].mode, 'enhanced');
 });
 
 test('on: nudges and commands go out untouched without a model call; other agents are left alone', async () => {
@@ -356,6 +401,37 @@ test('the workshop asks what is unclear and works your answers in', async () => 
   assert.deepEqual(p.revisions[1].answers, [{ question: 'For whom?', answer: 'Children' }]);
   assert.deepEqual(p.revisions[1].questions, []);
   assert.equal(store.feedback().length, 0, 'an answer is no preference to learn from');
+});
+
+test('a question about a prompt gets an answer, and nothing replaces the prompt by accident', async () => {
+  const { souffleur, store } = setup();
+  const text = `Build a racing game. ${'It has tracks and cars. '.repeat(10)}`.trim();
+  const p = store.addPrompt({ title: 'Game', text, how: { kind: 'enhance' } });
+  plan({ answer: { prompt: text, reply: 'It is still here.' } });
+  assert.equal((await souffleur.enhance({ promptId: p.id, instruction: 'where is the prompt?' })).reply, 'It is still here.');
+  for (const prompt of ['<context>\n</context>', 'ok']) {
+    plan({ answer: { prompt } });
+    await assert.rejects(souffleur.enhance({ promptId: p.id, instruction: 'no engine please' }), { status: 502 });
+  }
+  assert.equal(p.revisions.length, 1);
+  assert.equal(p.reply, undefined, 'the answer is not saved with the prompt');
+  assert.equal(store.feedback().length, 0, 'nor learned from');
+  plan({ answer: { prompt: 'Build a racing game with tracks and cars.', reply: '' } });
+  await souffleur.enhance({ promptId: p.id, instruction: 'much shorter' });
+  assert.equal(p.revisions.length, 2);
+});
+
+test('an old prompt loses the paragraphs that no longer fit; Automatic follows what the model decided', async () => {
+  const { souffleur, store } = setup();
+  const on = (...list) => list.map((id) => ({ id, applied: true, why: 'w' }));
+  const p = store.addPrompt({ title: 'x', text: assemble('Fix it.', [], on('progress', 'visual')), how: { kind: 'enhance' } });
+  plan({ answer: { target: 'coding', rules: on('progress', 'visual') } });
+  await souffleur.enhance({ promptId: p.id, instruction: 'more' });
+  assert.deepEqual([calls()[0].input.current_prompt, calls()[0].input.in_prompt], ['Fix it.', ['progress', 'visual']]);
+  assert.equal(p.revisions[1].text, assemble('IMPROVED: Fix it.', [], on('visual')));
+  assert.equal(p.target, 'auto');
+  plan({ answer: { target: 'system', rules: on('progress') } });
+  assert.match((await souffleur.enhance({ text: 'You are an agent.' })).revisions[0].text, /^IMPROVED: You are an agent\.\n\n<instructions>/);
 });
 
 test('create, refine, edit, restore and branch keep every revision', async () => {

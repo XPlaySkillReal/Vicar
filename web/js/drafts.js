@@ -46,5 +46,8 @@ export function dropDraft(id) {
 export function pruneDrafts(tree) {
   const there = new Set(tree.flatMap((m) => (m.workspaces ?? []).flatMap((w) => w.panes.map((p) => p.id))));
   const online = new Set(tree.filter((m) => m.status === 'online').map((m) => m.id));
-  for (const id of new Set([...texts.keys(), ...files.keys()])) if (online.has(id.split('/')[0]) && !there.has(id)) dropDraft(id);
+  for (const id of new Set([...texts.keys(), ...files.keys()])) {
+    const session = id.replace(/^review:/, ''); // comments on its changes (review.js)
+    if (online.has(session.split('/')[0]) && !there.has(session)) dropDraft(id);
+  }
 }

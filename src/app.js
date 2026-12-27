@@ -7,20 +7,27 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import ssh2 from 'ssh2';
-import { DATA_DIR, Settings, WEB_DIR, deepMerge, ensureDir, paths } from './config.js';
+import { DATA_DIR, Settings, WEB_DIR, damaged, deepMerge, ensureDir, paths } from './config.js';
+import { checkSettings, loosens } from './settings-check.js';
+import { noteRunning, noteStopped } from './backup.js';
 import { Vault } from './vault.js';
-import { Auth, SESSION_COOKIE, httpError } from './auth.js';
+import { Auth, sessionCookie } from './auth.js';
 import { Fleet, LOCAL_ID } from './herdr/fleet.js';
 import { herdrRequest } from './herdr/rpc.js';
 import { Questions } from './herdr/questions.js';
 import { Later } from './herdr/later.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './herdr/usage.js';
-import { readPane } from './herdr/pane.js';
-import { readChanges, readCommit } from './herdr/changes.js';
-import { mayInterrupt, quietPatch } from '../web/js/quiet.js';
+import { closeSession as closeAndForget, copyOf, readPane, sendText } from './herdr/pane.js';
+import { commitChanges, discardFile, readChanges, readCommit } from './herdr/changes.js';
+import { Overlap } from './herdr/overlap.js';
+import { Worktrees, worktreeNote } from './herdr/worktrees.js';
+import { History } from './orchestrator/history.js';
+import { checkPlan } from './orchestrator/tools.js';
+import { mayInterrupt } from '../web/js/quiet.js';
 import { Schedules } from './schedules.js';
 import { newKeyPair } from './herdr/keypair.js';
+import { STILL_OPEN, addRemote, listRemotes, plainFolder, remoteKey, removeRemote, testRemote, testShell } from './herdr/remotes.js';
 import { readReply } from './herdr/recent.js';
 import { renameFromReply } from './herdr/rename.js';
 import { describeQuestion } from './herdr/question.js';
@@ -30,25 +37,26 @@ import { CacheWatch } from './herdr/cache.js';
 import { Unread } from './herdr/unread.js';
 import { Topics, sessionLabel } from './herdr/topic.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, MODEL_NAME, listModels, modelSupport } from './orchestrator/harnesses.js';
+import { AGENT_KINDS, HARNESSES, detectHarnesses, harnessLabel, harnessPresets, isKnownKind, listModels, modelSupport } from './orchestrator/harnesses.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { Notes } from './memory/notes.js';
 import { Plans } from './orchestrator/plans.js';
 import { parseCli } from './orchestrator/cli.js';
+import { quoted } from './orchestrator/prompt.js';
 import { Souffleur } from './souffleur/souffleur.js';
 import { SouffleurStore } from './souffleur/store.js';
 import { claudeEngine } from './souffleur/engine.js';
 import { souffleurRoutes } from './souffleur/routes.js';
-import { KrokoService, KROKO_MODELS, KROKO_VARIANTS } from './voice/kroko.js';
+import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
 import { TtsService } from './voice/tts.js';
 import { VoicePipeline } from './voice/pipeline.js';
 import { Hub } from './hub.js';
 import { Devices } from './devices.js';
 import { Notifier } from './notify.js';
 import { setupPhones } from './phone.js';
-import { Router, SECURITY_HEADERS, parseCookies, readJsonBody, requestUrl, sameOrigin, sendFile, sendJson, serveStatic } from './http/http.js';
-import { loadTls } from './tls.js';
+import { Router, SECURITY_HEADERS, clientOf, contentPolicy, hostAllowed, httpError, parseCookies, readJsonBody, requestUrl, sameOrigin, sendFile, sendJson, serveStatic } from './http/http.js';
+import { certificateState, loadTls } from './tls.js';
 import { randomToken } from './crypto.js';
 import { logger } from './log.js';
 import { LANGUAGES, setLanguage, tr } from '../web/js/i18n.js';
@@ -57,6 +65,8 @@ const log = logger('vicar');
 export const VERSION = '0.1.0';
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+const folderOf = (agent, pane) => agent?.foreground_cwd ?? agent?.cwd ?? pane?.foreground_cwd ?? pane?.cwd ?? null;
 
 const validZone = (zone) => {
   try {
@@ -74,8 +84,18 @@ export async function createApp() {
   const vault = new Vault();
   const auth = new Auth(vault);
   const fleet = new Fleet({ vault });
-  const tasks = new Tasks();
+  const history = new History(paths.historyDir);
+  const tasks = new Tasks(paths.tasks, {
+    history,
+    where: (id) => {
+      const s = fleet.sessions().find((x) => x.id === id);
+      return s ? { cwd: s.cwd, machine: s.machine } : {};
+    },
+  });
   const memory = new Memory({ settings, fleet });
+  const worktrees = new Worktrees();
+  memory.isCopy = (s) => Boolean(worktrees.of(s.machineId, s.cwd));
+  const overlap = new Overlap({ fleet });
   const questions = new Questions({ fleet });
   const usage = new Usage({ fleet });
   const cache = new CacheWatch({ fleet });
@@ -89,8 +109,7 @@ export async function createApp() {
     limit: async (session) => (await readStop(session))?.until ?? null,
     send: async (session, text) => {
       const { machine, paneId, agent } = findSession(session.id);
-      if (agent) await machine.call('agent.prompt', { target: paneId, text });
-      else await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
+      await sendText(machine, paneId, text, { agent });
     },
   });
   /** Is this agent stopped at its usage limit? Read from its screen now. */
@@ -136,7 +155,12 @@ export async function createApp() {
       return nearLimit({ kind: args.kind === 'default' ? '' : args.kind, machine: fleet.findMachine(args.machine)?.id });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, plans, notes, file: paths.transcript, audit: paths.audit });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, questions, usage, attachments, souffleur, cache, later, plans, notes, worktrees, overlap, history, file: paths.transcript, audit: paths.audit });
+  if (history.fresh) {
+    // The first start with it: what there still is from before.
+    for (const t of tasks.items) history.task(t);
+    for (const e of orchestrator.transcript) history.said(e);
+  }
   // The review has a model call of its own. Without Claude Code there, the
   // orchestrator's agent does it as a quiet message.
   const think = async (job) => {
@@ -179,11 +203,10 @@ export async function createApp() {
   let sentFleet = '';
   fleet.on('change', () => {
     const sessions = fleet.sessions();
-    const msg = { type: 'fleet', ...fleetState(sessions) };
-    const data = JSON.stringify(msg);
+    const data = JSON.stringify({ type: 'fleet', ...fleetState(sessions) });
     if (data !== sentFleet) {
       sentFleet = data;
-      hub.broadcast(msg);
+      hub.broadcastText(data);
     }
     memory.observeFleet(sessions);
     syncQuestions(sessions);
@@ -280,14 +303,11 @@ export async function createApp() {
     return session;
   }
 
-  async function closeSession(id) {
+  /** Gives what became of the session's copy of the project, if it had one. */
+  async function closeSession(id, { keepCopy = false } = {}) {
     const { machine, paneId } = findSession(id);
     if (orchestrator.brain.isOwnPane(machine.id, paneId)) throw httpError(400, tr('This is the orchestrator itself. Use “New conversation” to start it afresh.'));
-    await machine.call('pane.close', { pane_id: paneId });
-    later.drop(id);
-    tasks.closed(id);
-    questions.clear(id);
-    await machine.refresh().catch(() => {});
+    return closeAndForget({ machine, paneId, id }, { later, tasks, questions, worktrees, keepCopy });
   }
 
   /** Its usage limit is nearly used up, as last read: the rest is for you. */
@@ -298,6 +318,12 @@ export async function createApp() {
     return full ? tr('Its usage limit is nearly used up.') : null;
   }
 
+  overlap.on('change', (list) => hub.broadcast({ type: 'overlaps', overlaps: list }));
+  overlap.on('new', ({ root, sessions: ids }) => {
+    const names = fleet.sessions().filter((s) => ids.includes(s.id)).map((s) => sessionLabel(s));
+    if (names.length < 2 || noticedRecently(`overlap:${root}:${ids}`)) return;
+    notice(tr('{names} work in the same folder and may change the same files: {dir}', { names: names.join(', '), dir: root }), { speak: false, level: 'warn' });
+  });
   plans.on('change', (list) => hub.broadcast({ type: 'plans', plans: list }));
   plans.on('trouble', ({ plan, text }) => {
     if (orchestrator.canReport()) return orchestrator.planTrouble(plan, text);
@@ -348,7 +374,7 @@ export async function createApp() {
     const text = voice.inSpoken(() => {
       const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
       const lines = [`[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
-      if (reply.text) lines.push(`${tr('Its last reply:')}\n<<<\n${reply.text}\n>>>`);
+      if (reply.text) lines.push(`${tr('Its last reply:')}\n${quoted(reply.text)}`);
       else lines.push(tr('Vicar could not read its reply; read the session if you need it.'));
       lines.push(tr('Report to the user and think along.'));
       if (task) lines.push(`(say --card: ${task.id})`);
@@ -359,6 +385,7 @@ export async function createApp() {
     orchestrator.notify(text, {
       valid: () => orchestrator.lookedAt(session.id) < endedAt - 3000,
       label: tr('{label} on {machine} is done.', { label, machine: session.machine }),
+      session: session.id,
     });
   }
 
@@ -367,7 +394,7 @@ export async function createApp() {
     const n = settings.get().notifications;
     const label = sessionLabel(session);
     const at = { label, machine: session.machine, id: session.id, text };
-    if (shouldReport(n, true)) orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`), { label: tr('{label} on {machine}: {text}', at) });
+    if (shouldReport(n, true)) orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) shows: "{text}". Tell the user in one sentence what this means for its work.', at)}`), { label: tr('{label} on {machine}: {text}', at), session: session.id });
     else notice(() => tr('{label} on {machine}: {text}', at), { level: 'warn' });
   });
 
@@ -432,9 +459,10 @@ export async function createApp() {
         : tr('Tell the user in one or two short sentences what it asks. Vicar cannot read it as a list of choices; they answer it in its terminal.', at);
       // Answered before the orchestrator gets to it (by you, or by itself): nothing to report.
       const valid = () => questions.get(session.id)?.id === question.id;
-      orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${describeQuestion(question)}\n${ask()}`), {
+      orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (session {id}) is waiting for an answer.', at)}\n${quoted(describeQuestion(question))}\n${ask()}`), {
         valid,
         label: tr('{label} on {machine} asks: {title}', { ...at, title: question.title }),
+        session: session.id,
         urgent: true,
       });
     } else {
@@ -511,6 +539,10 @@ export async function createApp() {
         break;
       case 'held':
         orchestrator.settleHeld(msg.id, msg.choice);
+        break;
+      case 'answer':
+        voice.silence();
+        orchestrator.answerQuestion(msg.id, Number.isInteger(msg.option) ? msg.option : null);
         break;
       case 'cancel':
         voice.silence();
@@ -630,14 +662,17 @@ export async function createApp() {
       later: later.list(),
       schedules: schedules.list(),
       plans: plans.list(),
+      overlaps: overlap.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
       souffleur: souffleur.publicState(),
       voice: voiceStatus(),
+      certificate: certificateState(tlsCert),
       vicarKey: vault.unlocked ? (vault.getKey('default')?.publicKey ?? null) : null,
       presets: { harnesses: harnessPresets() },
       hasSshAgent: Boolean(process.env.SSH_AUTH_SOCK),
       devices: phones.deviceList(),
+      damaged,
     };
   }
 
@@ -658,8 +693,7 @@ export async function createApp() {
     const { machine, agent, pane } = findSession(sessionId);
     if (!ids.length) return String(text ?? '');
     if (!agent) throw httpError(400, tr('Files can only be attached for agents, not for a plain shell.'));
-    const dir = agent.foreground_cwd ?? agent.cwd ?? pane?.foreground_cwd ?? pane?.cwd ?? null;
-    return withAttachments(text, await attachments.deliver(ids, { machine, dir }));
+    return withAttachments(text, await attachments.deliver(ids, { machine, dir: folderOf(agent, pane) }));
   }
 
   // --- routes -----------------------------------------------------------------
@@ -667,14 +701,44 @@ export async function createApp() {
   const r = new Router();
   const phones = setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls: () => tlsCert, vault });
 
-  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, unlocked: vault.unlocked, version: VERSION, language: settings.get().language }), { auth: false });
+  // You have read which files were damaged at the start.
+  r.on('POST', '/api/damaged/seen', () => {
+    damaged.length = 0;
+    return { ok: true };
+  });
+
+  // Before signing in only what the page needs to show the right form.
+  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, language: settings.get().language, ...(ctx.authed ? { unlocked: vault.unlocked, version: VERSION } : {}) }), { auth: false });
+
+  // Some changes ask for the password again, unless it was given a moment ago.
+  const FRESH_MS = 10 * 60 * 1000;
+  const fresh = new Map(); // session token or phone id -> until when
+  const who = (ctx) => (ctx.device ? `phone ${ctx.device.id}` : ctx.token);
+  const passwordGiven = (key) => {
+    for (const [k, until] of fresh) if (until < Date.now()) fresh.delete(k);
+    fresh.set(key, Date.now() + FRESH_MS);
+  };
+  function passwordFirst(ctx) {
+    if (!(fresh.get(who(ctx)) > Date.now())) throw Object.assign(httpError(403, tr('Enter your Vicar password for this.')), { code: 'password' });
+  }
+  /** What reaches other machines: a lost phone is not enough to change it. */
+  const notByPhoneAlone = (fn) => (ctx) => {
+    if (ctx.device) passwordFirst(ctx);
+    return fn(ctx);
+  };
+  r.on('POST', '/api/verify', async (ctx) => {
+    await auth.verifyPassword(ctx.body.password, ctx.ip);
+    passwordGiven(who(ctx));
+    return { ok: true };
+  });
 
   r.on(
     'POST',
     '/api/setup',
     async (ctx) => {
-      const token = await auth.setup(ctx.body.password);
+      const token = await auth.setup(ctx.body.password, ctx.body.code, ctx.ip);
       devices.removeAll(); // phones from before a reset
+      passwordGiven(token);
       ctx.setSession(token);
       fleet.syncFromVault();
       return { ok: true };
@@ -687,6 +751,7 @@ export async function createApp() {
     '/api/login',
     async (ctx) => {
       const token = await auth.login(ctx.body.password, ctx.ip);
+      passwordGiven(token);
       ctx.setSession(token);
       return { ok: true };
     },
@@ -709,6 +774,15 @@ export async function createApp() {
     return { ok: true };
   });
 
+  // Until the password is typed again, nothing opens the vault, no phone either.
+  r.on('POST', '/api/lock', (ctx) => {
+    vault.lock();
+    devices.forgetSeals();
+    auth.signOutAll();
+    ctx.clearSession();
+    return { ok: true };
+  });
+
   r.on('POST', '/api/logout', (ctx) => {
     auth.logout(ctx.token);
     ctx.clearSession();
@@ -725,6 +799,11 @@ export async function createApp() {
   // Answer an agent's question by choosing one of its options (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
     const { session, option, id, text, pick } = ctx.body ?? {};
+    // What the orchestrator itself asks: a button on a phone's notification.
+    if (session === 'orchestrator') {
+      if (!orchestrator.answerQuestion(id, option)) throw httpError(409, tr('This question is no longer open.'));
+      return { ok: true };
+    }
     const picks = Array.isArray(pick) && pick.length <= 50 && pick.every(Number.isInteger) ? pick : undefined;
     if (typeof session !== 'string' || (!Number.isInteger(option) && !picks)) throw httpError(400, 'session and option (or pick) are required');
     try {
@@ -760,11 +839,8 @@ export async function createApp() {
   });
 
   r.on('PUT', '/api/settings', (ctx) => {
-    const patch = ctx.body ?? {};
-    const allowed = ['language', 'orchestrator', 'sessions', 'voice', 'notifications', 'memory', 'souffleur', 'ui', 'server'];
-    const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
+    const clean = checkSettings(ctx.body ?? {});
     if (clean.language !== undefined) {
-      if (!Object.hasOwn(LANGUAGES, clean.language)) throw httpError(400, 'Unknown language.');
       // The mode sets what is listened for and what the agent answers in; both
       // can still be changed on their own.
       clean.voice = deepMerge({ stt: { language: clean.language }, tts: { language: '' } }, clean.voice ?? {});
@@ -772,31 +848,12 @@ export async function createApp() {
     }
     const spoken = clean.voice?.tts?.language;
     if (spoken !== undefined) {
-      if (spoken !== '' && !Object.hasOwn(LANGUAGES, spoken)) throw httpError(400, 'Unknown language.');
       // What Vicar speaks is what the orchestrator answers in.
       const lang = spoken || clean.language || settings.get().language;
       if (LANGUAGES[lang]) clean.orchestrator = deepMerge({ language: LANGUAGES[lang].agent }, clean.orchestrator ?? {});
     }
-    if (clean.notifications?.quiet !== undefined && !quietPatch(clean.notifications.quiet)) throw httpError(400, tr('Give quiet hours as times like 22:00.'));
-    const model = clean.voice?.stt?.model;
-    if (model !== undefined && !KROKO_VARIANTS.includes(model)) throw httpError(400, 'Unknown speech model.');
-    if (clean.souffleur) {
-      const { orchestrator: on, learning, model: name } = clean.souffleur;
-      if ([on, learning].some((v) => v !== undefined && typeof v !== 'boolean')) throw httpError(400, 'Expected true or false.');
-      if (name !== undefined && !/^[a-z0-9][\w.:[\]-]{0,60}$/i.test(name)) throw httpError(400, tr('That is not a model name.'));
-      clean.souffleur = Object.fromEntries(Object.entries({ orchestrator: on, learning, model: name }).filter(([, v]) => v !== undefined));
-    }
-    if (clean.sessions) {
-      const { agent, models = {}, efforts = {}, continueAfterLimit } = clean.sessions;
-      if (continueAfterLimit !== undefined && typeof continueAfterLimit !== 'boolean') throw httpError(400, 'Expected true or false.');
-      if (agent && !isKnownKind(agent)) throw httpError(400, 'Unknown agent.');
-      for (const [kind, v] of [...Object.entries(models), ...Object.entries(efforts)]) {
-        if (!isKnownKind(kind) || typeof v !== 'string') throw httpError(400, 'Unknown agent.');
-      }
-      for (const m of Object.values(models)) if (m && !MODEL_NAME.test(m)) throw httpError(400, tr('That is not a model name.'));
-      for (const [kind, e] of Object.entries(efforts)) if (e && !modelSupport(kind).efforts.includes(e)) throw httpError(400, 'Unknown effort level.');
-      clean.sessions = { ...(agent !== undefined ? { agent: agent || '' } : {}), ...(continueAfterLimit !== undefined ? { continueAfterLimit } : {}), models, efforts };
-    }
+    for (const [kind, e] of Object.entries(clean.sessions?.efforts ?? {})) if (e && !modelSupport(kind).efforts.includes(e)) throw httpError(400, 'Unknown effort level.');
+    if (loosens(clean, settings.get())) passwordFirst(ctx);
     const next = settings.update(clean);
     if (clean.voice?.stt) {
       kroko.stop();
@@ -813,23 +870,23 @@ export async function createApp() {
 
   // Machines
   r.on('GET', '/api/machines', () => vault.listMachines().map(publicMachine));
-  r.on('POST', '/api/machines', (ctx) => {
+  r.on('POST', '/api/machines', notByPhoneAlone((ctx) => {
     const def = machineFromBody(ctx.body);
     vault.saveMachine(def);
     return publicMachine(def);
-  });
-  r.on('PUT', '/api/machines/:id', (ctx) => {
+  }));
+  r.on('PUT', '/api/machines/:id', notByPhoneAlone((ctx) => {
     const existing = vault.getMachine(ctx.params.id);
     if (!existing) throw httpError(404, tr('Unknown machine.'));
     const def = machineFromBody(ctx.body, existing);
     vault.saveMachine(def);
     return publicMachine(def);
-  });
-  r.on('DELETE', '/api/machines/:id', (ctx) => {
+  }));
+  r.on('DELETE', '/api/machines/:id', notByPhoneAlone((ctx) => {
     vault.deleteMachine(ctx.params.id);
     return { ok: true };
-  });
-  r.on('POST', '/api/machines/:id/trust', (ctx) => {
+  }));
+  r.on('POST', '/api/machines/:id/trust', notByPhoneAlone((ctx) => {
     const def = vault.getMachine(ctx.params.id);
     if (!def) throw httpError(404, tr('Unknown machine.'));
     const fp = String(ctx.body.fingerprint ?? '');
@@ -837,7 +894,7 @@ export async function createApp() {
     def.hostKey = fp;
     vault.saveMachine(def);
     return publicMachine(def);
-  });
+  }));
   r.on('POST', '/api/machines/:id/reconnect', (ctx) => {
     fleet.get(ctx.params.id)?.kick();
     return { ok: true };
@@ -847,6 +904,49 @@ export async function createApp() {
     const def = machineFromBody(ctx.body, existing);
     return testMachine(def);
   });
+  // Machines whose agents run here (herdr/remotes.js).
+  const remoteCall = (fn) => async (ctx) => {
+    try {
+      return await fn(ctx);
+    } catch (err) {
+      throw err.status ? err : Object.assign(httpError(err.code === STILL_OPEN ? 409 : 400, err.message), { code: err.code === STILL_OPEN ? 'still_open' : null });
+    }
+  };
+  const knownRemote = (id) => {
+    if (!listRemotes().some((x) => x.id === id)) throw httpError(404, tr('Unknown machine.'));
+    return id;
+  };
+  r.on('POST', '/api/remotes/key', notByPhoneAlone(remoteCall((ctx) => {
+    const id = String(ctx.body.id ?? '');
+    if (id === LOCAL_ID || listRemotes().some((x) => x.id === id)) throw httpError(409, tr('There is already a machine with this name.'));
+    return { publicKey: remoteKey(id) };
+  })));
+  r.on('POST', '/api/remotes', notByPhoneAlone(remoteCall((ctx) => {
+    const b = ctx.body;
+    const id = String(b.id ?? '');
+    if (listRemotes().some((x) => x.id === id)) throw httpError(409, tr('There is already a machine with this name.'));
+    addRemote({ id, label: String(b.label ?? '').trim().slice(0, 40) || id, host: String(b.host ?? '').trim(), username: String(b.username ?? '').trim(), port: Number(b.port || 22), hostKeys: String(b.hostKeys ?? '') });
+    fleet.syncRemotes();
+    return { ok: true };
+  })));
+  // The connection, and with a folder the whole way an agent's commands take.
+  r.on('POST', '/api/remotes/:id/test', notByPhoneAlone(remoteCall(async (ctx) => {
+    const id = knownRemote(ctx.params.id);
+    const folder = String(ctx.body.folder ?? '').trim();
+    if (folder && !folder.startsWith('/')) throw httpError(400, tr('Give the folder as a full path.'));
+    await testRemote(id);
+    const host = folder ? await testShell(id, plainFolder(folder)) : null;
+    fleet.get(id)?.kick();
+    return { ok: true, host };
+  })));
+  r.on('DELETE', '/api/remotes/:id', notByPhoneAlone(remoteCall((ctx) => {
+    const id = knownRemote(ctx.params.id);
+    const open = fleet.get(id)?.snapshot.panes.length ?? 0;
+    removeRemote(id, { force: ctx.query.get('force') === '1', open });
+    fleet.syncRemotes();
+    return { ok: true };
+  })));
+
   r.on('POST', '/api/keys/generate', () => {
     const existing = vault.getKey('default');
     if (existing) return { publicKey: existing.publicKey };
@@ -878,6 +978,7 @@ export async function createApp() {
   r.on('POST', '/api/password', async (ctx) => {
     const token = await auth.changePassword(ctx.body.current, ctx.body.next, ctx.ip);
     if (ctx.body.phones === true) devices.removeAll();
+    passwordGiven(token);
     ctx.setSession(token);
     return { ok: true };
   });
@@ -902,6 +1003,36 @@ export async function createApp() {
     orchestrator.resolveConfirm(ctx.params.id, Boolean(ctx.body.approve));
     return { ok: true };
   });
+
+  // A task for when an agent, or the step before, is done. As `vicar plan` does it.
+  r.on('POST', '/api/plans', (ctx) => {
+    const b = ctx.body;
+    for (const k of ['done', 'after', 'session', 'machine', 'cwd', 'kind', 'name', 'model', 'effort', 'prompt']) if (b[k] !== undefined && typeof b[k] !== 'string') throw httpError(400, `${k} must be text`);
+    const prompt = b.prompt?.trim();
+    if (!prompt) throw httpError(400, tr('Say what the agent should do.'));
+    const when = b.after ? ['--after', b.after] : ['--done', b.done ?? ''];
+    let run;
+    if (b.session) run = ['send', b.session, '-', '--anyway'];
+    else {
+      if (!/^[/~]/.test(b.cwd ?? '')) throw httpError(400, tr('Give the folder as a full path, or starting with ~.'));
+      run = ['start', b.kind || 'default', b.cwd.trim(), '--prompt', '-', ...['machine', 'name', 'model', 'effort'].flatMap((k) => (b[k]?.trim() ? [`--${k}`, b[k].trim()] : [])), ...(b.worktree === true ? ['--worktree'] : [])];
+    }
+    try {
+      const { args } = parseCli(['plan', ...when, '--', ...run], prompt);
+      const { argv, stdin, ...plan } = plans.add(checkPlan(args, { plans, fleet, cache }));
+      return { plan };
+    } catch (err) {
+      throw httpError(400, err.message);
+    }
+  });
+  // What was done and said (orchestrator/history.js), and what the orchestrator ran (audit.js).
+  const page = (ctx) => ({ query: String(ctx.query.get('q') ?? '').slice(0, 200), before: Number(ctx.query.get('before')) || undefined });
+  r.on('GET', '/api/history', (ctx) => history.find({ ...page(ctx), type: ctx.query.get('type') === 'talk' ? 'talk' : 'task' }));
+  r.on('DELETE', '/api/history', notByPhoneAlone(() => {
+    history.clear();
+    return { ok: true };
+  }));
+  r.on('GET', '/api/audit', (ctx) => orchestrator.audit.find({ ...page(ctx), outcome: ctx.query.get('outcome') || null }));
 
   // What the orchestrator planned (vicar plan).
   r.on('DELETE', '/api/plans/:id', (ctx) => ({ ok: plans.remove(ctx.params.id) }));
@@ -940,6 +1071,7 @@ export async function createApp() {
       if (b[k]?.trim()) args[k] = k === 'prompt' ? b[k] : b[k].trim();
     }
     args.kind ??= 'default';
+    if (b.worktree === true) args.worktree = true;
     if (!/^[/~]/.test(args.cwd ?? '')) throw httpError(400, tr('Give the folder as a full path, or starting with ~.'));
     try {
       return { session: await startSession(args) };
@@ -954,11 +1086,7 @@ export async function createApp() {
     const ids = attachmentIds(ctx.body.attachments);
     if (!String(ctx.body.text ?? '').trim() && !ids.length) throw httpError(400, tr('Empty message.'));
     const text = await promptWithFiles(ctx.params.id, ctx.body.text, ids);
-    if (agent && ctx.body.raw !== true) {
-      await machine.call('agent.prompt', { target: paneId, text });
-    } else {
-      await machine.call('pane.send_input', { pane_id: paneId, text, keys: ['enter'] });
-    }
+    await sendText(machine, paneId, text, { agent: agent && ctx.body.raw !== true });
     return { ok: true };
   });
   r.on('POST', '/api/sessions/:id/later', async (ctx) => {
@@ -1012,7 +1140,7 @@ export async function createApp() {
   // What changed in its folder (git), or what one of its last commits did.
   r.on('GET', '/api/sessions/:id/changes', async (ctx) => {
     const { machine, agent, pane } = findSession(ctx.params.id);
-    const dir = agent?.foreground_cwd ?? agent?.cwd ?? pane?.foreground_cwd ?? pane?.cwd ?? null;
+    const dir = folderOf(agent, pane);
     const commit = ctx.query.get('commit');
     if (commit !== null && !/^[0-9a-f]{4,64}$/.test(commit)) throw httpError(400, 'Not a commit.');
     try {
@@ -1020,6 +1148,25 @@ export async function createApp() {
     } catch (err) {
       throw httpError(409, err.message);
     }
+  });
+  // `seen` says which state you were shown: another one is not touched.
+  const changesCall = (fn) => async (ctx) => {
+    const { machine, agent, pane } = findSession(ctx.params.id);
+    if (typeof ctx.body.seen !== 'string') throw httpError(400, 'seen is required');
+    try {
+      return await fn(machine, folderOf(agent, pane), ctx.body);
+    } catch (err) {
+      throw httpError(409, err.message);
+    }
+  };
+  r.on('POST', '/api/sessions/:id/changes/commit', changesCall(commitChanges));
+  r.on('POST', '/api/sessions/:id/changes/discard', changesCall(discardFile));
+  // The copy of the project it works in: what closing the session would do with it.
+  r.on('GET', '/api/sessions/:id/worktree', async (ctx) => {
+    const { machine, paneId } = findSession(ctx.params.id);
+    const copy = copyOf({ machine, paneId }, worktrees);
+    const now = copy && (await worktrees.look(machine, copy).catch(() => ({ dirty: true, commits: 0 })));
+    return { worktree: now ? { path: copy.path, branch: copy.branch, ...now } : null };
   });
   // Stopped at its usage limit: go on once that resets.
   r.on('POST', '/api/sessions/:id/continue', async (ctx) => {
@@ -1061,8 +1208,8 @@ export async function createApp() {
   });
   // You close a session yourself (the web UI asked first).
   r.on('DELETE', '/api/sessions/:id', async (ctx) => {
-    await closeSession(ctx.params.id);
-    return { ok: true };
+    const copy = await closeSession(ctx.params.id, { keepCopy: ctx.query.get('keep') === '1' });
+    return { ok: true, note: worktreeNote(copy) };
   });
   r.on('POST', '/api/sessions/:id/focus', async (ctx) => {
     const { machine, paneId } = findSession(ctx.params.id);
@@ -1227,16 +1374,14 @@ export async function createApp() {
 
   async function answer(req, res) {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    res.setHeader('content-security-policy', contentPolicy(req.headers.host));
+    if (!hostAllowed(req)) return sendJson(res, 421, { error: 'This name does not lead to Vicar (see VICAR_ALLOWED_HOSTS).' });
     const url = requestUrl(req);
     if (!url.pathname.startsWith('/api/')) return serveStatic(WEB_DIR, req, res);
 
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE];
-    const secure = Boolean(req.socket.encrypted);
-    // The phone app signs its own requests with its device token.
-    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
-    const device = bearer ? devices.verify(bearer) : null;
-    if (device) phoneOpensVault(device, bearer);
+    const { ip, secure } = clientOf(req);
+    const cookie = (value, maxAge) => res.setHeader('set-cookie', `${sessionCookie(secure)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+    const { token, bearer, device, authed } = identify(req);
     const ctx = {
       req,
       res,
@@ -1244,14 +1389,13 @@ export async function createApp() {
       device,
       bearer,
       raw: false, // set by handlers that answer on their own (streams, redirects, files)
-      authed: auth.validate(token) || Boolean(device),
-      ip: req.socket.remoteAddress,
+      authed,
+      ip,
       query: url.searchParams,
       params: {},
       body: {},
-      setSession: (t) =>
-        res.setHeader('set-cookie', `${SESSION_COOKIE}=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${30 * 24 * 3600}${secure ? '; Secure' : ''}`),
-      clearSession: () => res.setHeader('set-cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`),
+      setSession: (t) => cookie(t, 30 * 24 * 3600),
+      clearSession: () => cookie('', 0),
     };
     const route = r.match(req.method, url.pathname);
     if (!route) return sendJson(res, 404, { error: 'Not found' });
@@ -1267,6 +1411,16 @@ export async function createApp() {
       if (status >= 500) log.warn(`${req.method} ${url.pathname}: ${err.message}`);
       sendJson(res, status, { error: err.message, code: err.code ?? null });
     }
+  }
+
+  /** Who sends a request: a browser that is signed in, or a paired phone. */
+  function identify(req) {
+    const token = parseCookies(req.headers.cookie)[sessionCookie(clientOf(req).secure)];
+    // The phone app signs its own requests with its device token.
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    const device = bearer ? devices.verify(bearer) : null;
+    if (device) phoneOpensVault(device, bearer);
+    return { token, bearer, device, authed: auth.validate(token) || Boolean(device) };
   }
 
   /** A paired phone opens the vault after a restart, as signing in does (devices.js). */
@@ -1285,6 +1439,8 @@ export async function createApp() {
     const useTls = process.env.VICAR_TLS ? process.env.VICAR_TLS !== 'off' : s.tls;
     const tls = useTls ? await loadTls() : null;
     tlsCert = tls?.cert ?? null;
+    const good = certificateState(tlsCert);
+    if (good?.soon) log.warn(`the TLS certificate is good for ${good.days} more days${good.own ? '; "vicar renew-certificate" makes a new one' : ''}`);
     const server = useTls ? https.createServer(tls, handle) : http.createServer(handle);
     server.on('upgrade', (req, socket, head) => {
       socket.on('error', () => {}); // gone before it was answered
@@ -1297,16 +1453,14 @@ export async function createApp() {
     });
     const upgrade = (req, socket, head) => {
       const url = requestUrl(req);
-      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-      const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
-      const device = bearer ? devices.verify(bearer) : null;
-      if (device) phoneOpensVault(device, bearer);
-      if (url.pathname !== '/ws' || !sameOrigin(req) || !(auth.validate(token) || device)) {
+      const { token, device, authed } = identify(req);
+      if (url.pathname !== '/ws' || !hostAllowed(req) || !sameOrigin(req) || !authed) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         return socket.destroy();
       }
       hub.handleUpgrade(req, socket, head, () => (device ? Boolean(devices.get(device.id)) : auth.validate(token)));
     };
+    noteRunning();
     await orchestrator.start();
     fleet.start();
     schedules.begin();
@@ -1314,12 +1468,13 @@ export async function createApp() {
     await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
-    if (!auth.isSetUp()) log.info('First start: open the page to create your Vicar password.');
+    if (!auth.isSetUp()) console.log(`\nFirst start: open the page and create your Vicar password.\nSetup code: ${auth.setupCode()}\n`); // whatever the log level is
     return { server, proto, port };
   }
 
   async function shutdown() {
     later.close();
+    overlap.stop();
     schedules.stop();
     plans.stop();
     reflector.stop();
@@ -1329,6 +1484,7 @@ export async function createApp() {
     kroko.stop();
     fleet.stopAll();
     vault.lock();
+    noteStopped();
   }
 
   return { listen, shutdown };

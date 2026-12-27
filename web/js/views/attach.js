@@ -222,10 +222,6 @@ export class AttachTray {
     while (this.uploads.size) await Promise.allSettled([...this.uploads]);
   }
 
-  busy() {
-    return this.uploads.size > 0;
-  }
-
   /** Ids of the uploaded files, for a prompt. */
   ids() {
     return this.items.filter((i) => i.id).map((i) => i.id);

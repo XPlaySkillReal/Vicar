@@ -7,7 +7,9 @@
 // hear them and unloaded again after a while without speech
 // (voice.unloadAfterMinutes).
 
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { paths, ensureDir } from '../config.js';
 import { logger } from '../log.js';
@@ -17,6 +19,7 @@ import { DEFAULT_GERMAN_VOICE, GERMAN_VOICES, SUPERTONIC_SIZE, SupertonicEngine,
 
 const log = logger('tts');
 const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+const MODEL_REVISION = '1939ad2a8e416c0acfeecc08a694d14ef25f2231'; // never a newer one unseen
 
 export const KOKORO_VOICES = [
   { id: 'af_heart', label: 'Heart (US, female)' },
@@ -146,14 +149,16 @@ export class TtsService extends EventEmitter {
         const { KokoroTTS } = await import('kokoro-js');
         ensureDir(paths.kokoroDir);
         tf.env.cacheDir = paths.kokoroDir;
+        keepKokoro(path.join(paths.kokoroDir, MODEL_ID));
         const started = Date.now();
         const threads = Math.max(1, Math.min(os.cpus().length, 4));
         const model = await tf.StyleTextToSpeech2Model.from_pretrained(MODEL_ID, {
           dtype,
+          revision: MODEL_REVISION,
           device: 'cpu',
           session_options: { intraOpNumThreads: threads, interOpNumThreads: 1 },
         });
-        const tokenizer = await tf.AutoTokenizer.from_pretrained(MODEL_ID);
+        const tokenizer = await tf.AutoTokenizer.from_pretrained(MODEL_ID, { revision: MODEL_REVISION });
         if (generation !== this.generation) {
           // Unloaded (or the precision changed) while loading.
           await model.dispose?.().catch(() => {});
@@ -275,4 +280,13 @@ export class TtsService extends EventEmitter {
     removeSupertonic();
     this.emit('status');
   }
+}
+
+/** Files from before the revision was fixed are that revision: move them there instead of loading 330 MB again. */
+function keepKokoro(dir) {
+  const to = path.join(dir, MODEL_REVISION);
+  if (fs.existsSync(to) || !fs.existsSync(path.join(dir, 'onnx'))) return;
+  const old = fs.readdirSync(dir);
+  ensureDir(to);
+  for (const name of old) fs.renameSync(path.join(dir, name), path.join(to, name));
 }

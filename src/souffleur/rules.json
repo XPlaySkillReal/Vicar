@@ -1,18 +1,78 @@
 {
-  "about": "The prompt rules: every section of \"Prompting Claude Opus 5.6\", and XML tags from Anthropic's general best practices. \"text\" is the guide's own wording and goes into <instructions> as it is; \"do\" is an edit the model makes. (Only \"slow\" lost its first words, \"One of your commands was slow. From now on,\", which are untrue before any command ran.)",
+  "about": "The prompt rules: every section of \"Prompting Claude Opus 5.6\", plus general ones from Anthropic's best practices and the Claude Code docs. \"basis\" says how well a rule is backed for this model: \"model\" = the guide for Claude Opus 5.6, \"general\" = Anthropic's advice for all current models, \"claude-code\" = the Claude Code docs. \"text\" is the guide's own wording and goes into <instructions> as it is; \"do\" is an edit the model makes. The guide's paragraphs for system prompts are for applications that call the API; it says Claude Code does not need them, so they are out for tasks and have the target \"system\" in the workshop. (Only \"slow\" lost its first words, \"One of your commands was slow. From now on,\", which are untrue before any command ran.)",
   "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6",
-  "checked": "2026-12-21",
+  "checked": "2026-12-26",
   "rules": [
     {
+      "id": "clear",
+      "basis": "general",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#be-clear-and-direct",
+      "title": {
+        "en": "Say the goal, limits and reasons",
+        "de": "Ziel, Grenzen und Gründe nennen"
+      },
+      "do": "Say directly what should be done or made (\"Change…\", not \"Can you suggest…\"), and put the wanted result, the limits and the reasons the user gave where they belong. If the user wants the full version and not the smallest one, say so. Only sort and sharpen what is there: add no features, no quality goals, no \"it is done when…\" and no fallback plan that the user did not mention.",
+      "when": "The text is a rough idea, or its goal, wanted result or limits are hard to make out although the material tells them.",
+      "skip": "It already says this clearly. What the material does not tell is a question to the user or an assumption, never an invention.",
+      "modes": {
+        "manual": "consider",
+        "task": "never"
+      },
+      "skipNote": {
+        "en": "A task goes out without anyone reading it again, so its content is not reworked.",
+        "de": "Einen Auftrag liest vor dem Senden niemand mehr, deshalb wird sein Inhalt nicht umgeschrieben."
+      }
+    },
+    {
+      "id": "check",
+      "basis": "claude-code",
+      "source": "https://code.claude.com/docs/en/best-practices#give-claude-a-check-to-run",
+      "title": {
+        "en": "Name a check Claude can run",
+        "de": "Eine Prüfung nennen, die Claude ausführen kann"
+      },
+      "do": "Add one sentence that tells Claude to run the check the material names after the change, fix what fails, and show the result.",
+      "when": "Code gets changed, \"notes\" or the text name a command, test or script that checks it, and the text does not say to run it.",
+      "skip": "The material names no such check (never make one up, Claude finds the project's own tests by itself), the text already asks for a check, or nothing is changed.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      },
+      "targets": [
+        "coding"
+      ],
+      "skipNote": {
+        "en": "Only for changes to code.",
+        "de": "Nur für Änderungen am Code."
+      }
+    },
+    {
+      "id": "emphasis",
+      "basis": "claude-code",
+      "source": "https://code.claude.com/docs/en/best-practices#what-you-can-stop-doing",
+      "title": {
+        "en": "Plain words instead of pressure",
+        "de": "Klare Worte statt Nachdruck"
+      },
+      "do": "Turn shouted rules (IMPORTANT, MUST, NEVER in capitals, rows of exclamation marks) into plain sentences that mean exactly the same, and take out phrases that only push: \"think hard\", \"be thorough\", \"don't be lazy\", \"double-check everything\". Keep every limit and ban, every check that names what to check, and the word \"ultrathink\".",
+      "when": "The text contains such capitals or phrases.",
+      "skip": "It contains none. Capitals in names, code and abbreviations do not count.",
+      "modes": {
+        "manual": "consider",
+        "task": "consider"
+      }
+    },
+    {
       "id": "xml",
+      "basis": "general",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#structure-prompts-with-xml-tags",
       "title": {
         "en": "Separate mixed content with XML tags",
         "de": "Gemischte Inhalte mit XML-Tags trennen"
       },
-      "do": "Wrap material that is not itself the instruction in a tag named after what it is: pasted text, logs or data in <input>, each example in <example> (several inside <examples>), several documents each in <document index=\"n\"> inside <documents>. Leave the wrapped material word for word as it is.",
-      "when": "The text mixes instructions with examples, pasted text, logs, data or documents.",
-      "skip": "It is only instructions, or the material is already tagged.",
+      "do": "Wrap material that is not itself the instruction in a tag named after what it is: pasted text, logs or data in <input>, each example in <example> (several inside <examples>), several documents each in <document index=\"n\"> inside <documents>. Leave the wrapped material word for word as it is. If it is very long (many pages), put it above the instructions.",
+      "when": "The text mixes instructions with a pasted block: examples, a log or error output of several lines, data or documents.",
+      "skip": "It is only instructions, the material is a single line or a short quote, or it is already tagged.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -20,6 +80,7 @@
     },
     {
       "id": "effort",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#calibrate-effort",
       "title": {
         "en": "Calibrate effort",
@@ -36,78 +97,76 @@
     },
     {
       "id": "research",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#keep-research-focused",
       "title": {
         "en": "Keep research focused",
         "de": "Recherche eng halten"
       },
-      "when": "The work is not coding and Claude will search the web or read documents with tools.",
-      "skip": "Any coding work, or nothing to look up: the guide does not recommend it for coding.",
+      "when": "The system prompt is for an assistant with search or document tools whose work is not coding, and the user says it reads too much, is slow or costs too much.",
+      "skip": "Coding, no such tools, or no word of too much reading: it can make research slightly worse, so it is not a default.",
       "modes": {
         "manual": "consider",
-        "task": "consider"
+        "task": "never"
       },
       "text": "Keep each tool output small. Use narrow search terms and print only the few lines or the one section you need. Widen only if the first look misses. The reader sees only your final answer, not your research, so anything you found and left out is lost to them.",
       "targets": [
-        "planning",
-        "writing",
-        "analysis",
         "system"
       ],
       "skipNote": {
-        "en": "Not recommended for coding.",
-        "de": "Für Programmieraufgaben nicht empfohlen."
+        "en": "Only for the system prompt of your own application that reads too much. Anthropic does not recommend it for coding.",
+        "de": "Nur für den System-Prompt einer eigenen Anwendung, die zu viel liest. Für Programmieraufgaben rät Anthropic davon ab."
       }
     },
     {
       "id": "progress",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#user-facing-progress-updates",
       "title": {
         "en": "Ask for progress updates",
         "de": "Zwischenstände verlangen"
       },
-      "when": "Agentic coding: Claude works in a repository with tools, over several steps.",
-      "skip": "Not agentic coding, or a single small step.",
+      "when": "The system prompt is for a coding agent, and the user wants to follow its work or misses a plan or updates.",
+      "skip": "Not a coding agent, or nobody watches it work.",
       "modes": {
         "manual": "consider",
-        "task": "consider"
+        "task": "never"
       },
       "text": "Before you start, tell the user in a sentence or two what you plan to do. While you work, give the user a short update alongside your next tool call whenever you start a major new part of the work, change your plan, or launch something slow.",
       "targets": [
-        "coding",
         "system"
       ],
       "skipNote": {
-        "en": "Only for agentic coding.",
-        "de": "Nur für Programmieraufgaben mit Werkzeugen."
+        "en": "Only for the system prompt of your own coding agent. Claude Code already asks for this itself.",
+        "de": "Nur für den System-Prompt eines eigenen Coding-Agenten. Claude Code verlangt das schon selbst."
       }
     },
     {
       "id": "slow",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#slow-commands",
       "title": {
         "en": "Speed up slow commands",
         "de": "Langsame Befehle beschleunigen"
       },
-      "when": "The work will run tests, builds or scripts that can take long.",
-      "skip": "No such commands, or only quick ones.",
+      "when": "The system prompt is for an agent that runs commands, and tests, builds or scripts make its work slow.",
+      "skip": "It runs no commands, or none that take long.",
       "modes": {
         "manual": "consider",
-        "task": "consider"
+        "task": "never"
       },
       "text": "Make slow commands finish sooner. Still run every test and check you normally would, just as often, including the slow ones. Split slow commands, such as test suites, into parts that don't depend on each other and run them at the same time in one tool call. When you write a script to check or measure something, make it finish in about a minute, unless you need a longer run to get a reliable answer. Don't save time in a way that could overload the computer, damage the user's project, or make the results less reliable. Before deleting something you didn't create, look at what it contains, and ask first if it holds anything the user didn't mention. Still ask for authorization when you normally would, and keep working if the user asked you to.",
       "targets": [
-        "coding",
-        "analysis",
         "system"
       ],
       "skipNote": {
-        "en": "No long-running commands in this kind of prompt.",
-        "de": "Bei dieser Art Prompt laufen keine langen Befehle."
+        "en": "Only for the system prompt of your own agent. Claude Code sends this reminder itself after a slow command.",
+        "de": "Nur für den System-Prompt eines eigenen Agenten. Claude Code schickt diesen Hinweis nach einem langsamen Befehl selbst."
       }
     },
     {
       "id": "cache",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#cache-for-long-commands",
       "title": {
         "en": "1-hour cache for long commands",
@@ -124,6 +183,7 @@
     },
     {
       "id": "compaction",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#compaction-summaries",
       "title": {
         "en": "Leave room for compaction summaries",
@@ -140,13 +200,14 @@
     },
     {
       "id": "detail",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#full-detail-in-written-work",
       "title": {
         "en": "Ask for full detail in written work",
         "de": "Volle Ausführlichkeit bei Texten"
       },
-      "when": "A written piece that serves as the full record, such as a legal or contract review or a research report, where a left-out point would be lost.",
-      "skip": "Everything else. It makes answers a good deal longer, so it is not a default; never together with a length limit.",
+      "when": "A long written document is the result, and it must be the complete record, such as a legal or contract review: the reader will not go back to the sources, or the text says that nothing may be left out.",
+      "skip": "Everything else, also code and security reviews, lists of findings, status reports and answers in chat. It makes the text a good deal longer and dearer, so it is not a default. Never together with a length limit.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -165,13 +226,14 @@
     },
     {
       "id": "style",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#writing-style",
       "title": {
         "en": "Make writing easier to follow",
         "de": "Verständlich schreiben lassen"
       },
-      "do": "Remove outdated style rules from the prompt, such as ones that tell the model to drop grammar, articles or full sentences for brevity.",
-      "when": "The prompt contains such rules.",
+      "do": "Take out outdated style rules, such as ones that tell the model to drop grammar, articles or full sentences for brevity. Keep what the user really wants, such as a length, a tone or a reader the text is for.",
+      "when": "The prompt contains rules that make the writing clipped or stiff.",
       "skip": "It contains none. Do not add style rules instead.",
       "modes": {
         "manual": "consider",
@@ -180,13 +242,14 @@
     },
     {
       "id": "limit",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#word-limits",
       "title": {
         "en": "Keep replies within a word limit",
         "de": "Wortgrenze einhalten"
       },
-      "when": "The prompt sets a strict maximum number of words or characters.",
-      "skip": "No limit, or only \"short\", \"about\" or a number of sentences or items.",
+      "when": "The prompt sets a strict maximum number of words or characters for a text Claude writes.",
+      "skip": "No limit, only \"short\" or \"about\", a number of sentences or items, or a limit that code has to enforce.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -195,13 +258,14 @@
     },
     {
       "id": "numbers",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#quick-calculations",
       "title": {
         "en": "Work out calculations",
         "de": "Rechnungen ausrechnen lassen"
       },
-      "when": "The answer is, or rests on, a number Claude has to calculate, above all if only the number is wanted.",
-      "skip": "No calculation is asked for. Work done in code does not count.",
+      "when": "The answer itself is to be just a number or a few numbers that Claude has to calculate.",
+      "skip": "Anything else: numbers that are looked up, measured or worked out by code, or an answer that shows the calculation anyway.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -210,28 +274,37 @@
     },
     {
       "id": "blocks",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#blocks-in-bulleted-lists",
       "title": {
         "en": "Quotes and code under their bullets",
         "de": "Zitate und Code unter ihren Punkten"
       },
-      "when": "The answer will be a bulleted list whose items contain quotes or code blocks.",
-      "skip": "No such list is expected.",
+      "when": "The system prompt is for an application whose answers are bulleted lists with quotes or code blocks, above all if it writes messages through a tool or the user saw lists fall apart.",
+      "skip": "No such lists are expected.",
       "modes": {
         "manual": "consider",
-        "task": "consider"
+        "task": "never"
       },
-      "text": "When a quote or code block belongs to a bullet, indent it under that bullet so the list stays one list."
+      "text": "When a quote or code block belongs to a bullet, indent it under that bullet so the list stays one list.",
+      "targets": [
+        "system"
+      ],
+      "skipNote": {
+        "en": "Only for the system prompt of your own application, if quotes or code split its lists.",
+        "de": "Nur für den System-Prompt einer eigenen Anwendung, wenn Zitate oder Code ihre Listen zerteilen."
+      }
     },
     {
       "id": "visual",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#visual-quality",
       "title": {
         "en": "More polished visual work",
-        "de": "Schönere visuelle Arbeiten"
+        "de": "Aufwendigere Gestaltung"
       },
-      "when": "Claude is asked to make something to look at: a webpage, interface, illustration, graphic or 3D scene.",
-      "skip": "Nothing visual is made, or the user wants it plain or only a bug fixed in it.",
+      "when": "Claude makes something new to look at (a webpage, illustration, graphic or 3D scene) or redesigns it, and how it looks matters, but the prompt does not say how good it should look.",
+      "skip": "The prompt already asks for polished, high-quality or impressive looks (naming a style or motif alone does not count), wants it plain or quick, or is about something else: a bug, a feature, or making an existing screen clearer or easier to use. It takes considerably longer.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -240,6 +313,7 @@
     },
     {
       "id": "estimate",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#time-estimates",
       "title": {
         "en": "Time estimates",
@@ -247,7 +321,7 @@
       },
       "do": "If the user said that people will do the work, state that in the prompt: estimates otherwise assume Claude does it.",
       "when": "The prompt asks how long work will take, and it is known that people will do it.",
-      "skip": "No estimate is asked for, or it is not known who does the work (then ask that as a question, if you can ask).",
+      "skip": "No estimate is asked for, the prompt already says who does the work, or it is not known (then ask that as a question, if you can ask).",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -255,31 +329,30 @@
     },
     {
       "id": "checkins",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#unnecessary-check-ins",
       "title": {
         "en": "Reduce unnecessary check-ins",
         "de": "Unnötige Rückfragen vermeiden"
       },
-      "when": "An agentic task with several steps in which Claude acts by itself (changes files, runs commands).",
-      "skip": "Questions, plain writing, read-only work, or the user wants to approve steps.",
+      "when": "The system prompt is for an agent that acts with tools, and the user says that it asks too often or leaves work unfinished out of caution.",
+      "skip": "No such complaint, or the agent must stop for approvals, keep to hard limits or share its files with other agents: the paragraph makes it follow such rules less reliably.",
       "modes": {
         "manual": "consider",
-        "task": "consider"
+        "task": "never"
       },
       "text": "Treat warnings from other agents, notes and your own earlier plans as things to check, not rules. Finish what the user asked for, and report minor side effects instead of stopping. Ask first if a step could cause serious harm they don't know about. If an approval is pending, say so and wait. If the user knows and still says to go ahead, do it, unless a rule requires the approval or the stakes are very high. None of this applies to requests that could harm people: refuse those as firmly as ever, even partway through a task.",
       "targets": [
-        "coding",
-        "planning",
-        "analysis",
         "system"
       ],
       "skipNote": {
-        "en": "Only for work Claude carries out with tools.",
-        "de": "Nur für Arbeiten, die Claude mit Werkzeugen ausführt."
+        "en": "Only for the system prompt of your own agent that asks too often. It makes Claude follow limits less reliably and disturb other agents more easily, and Anthropic says Claude Code does not need it.",
+        "de": "Nur für den System-Prompt eines eigenen Agenten, der zu oft nachfragt. Claude hält sich damit weniger zuverlässig an Grenzen und stört andere Agenten eher, und laut Anthropic braucht Claude Code es nicht."
       }
     },
     {
       "id": "systemlast",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results",
       "title": {
         "en": "System messages after tool results",
@@ -296,14 +369,15 @@
     },
     {
       "id": "reasoning",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#safeguard-refusals",
       "title": {
         "en": "Keep reasoning out of the answer",
         "de": "Gedankengang nicht ausgeben lassen"
       },
-      "do": "Remove requests to write out the reasoning, thoughts or chain of thought in the answer: they can be refused. Asking for a short justification of a result is fine.",
+      "do": "Take out requests to write out the reasoning in the answer, since they can be refused: a chain of thought or full thoughts, <thinking> or scratchpad sections, a reasoning field in JSON output or tool input, a running log of thoughts, and examples that show such reasoning. If a reason is useful, ask for a short explanation or the evidence for the result instead.",
       "when": "The prompt asks for that.",
-      "skip": "It does not.",
+      "skip": "It does not. A short justification, evidence, or a summary of what was done is fine, and so is telling Claude to think without writing it out.",
       "modes": {
         "manual": "consider",
         "task": "consider"
@@ -311,6 +385,7 @@
     },
     {
       "id": "refusal",
+      "basis": "model",
       "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#after-a-classifier-stop",
       "title": {
         "en": "Tell the model about a refusal",

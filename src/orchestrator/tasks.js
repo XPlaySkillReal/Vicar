@@ -1,7 +1,7 @@
 // Lightweight task ledger: every prompt Vicar hands to an agent becomes a task
 // whose state follows that agent's herdr status (working -> done/blocked/idle).
 
-import { paths, readJson, writeFileAtomic } from '../config.js';
+import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 
 const MAX_TASKS = 200;
@@ -9,9 +9,12 @@ const MAX_RESULT = 1500;
 const OPEN = ['sent', 'working', 'blocked'];
 
 export class Tasks {
-  constructor(file = paths.tasks) {
+  /** `history` (history.js) keeps for good what this list drops or cuts short; `where` says in which folder a session works. */
+  constructor(file = paths.tasks, { history = null, where = () => ({}) } = {}) {
     this.file = file;
-    this.items = readJson(file, []);
+    this.history = history;
+    this.where = where;
+    this.items = readKept(file, [], Array.isArray);
     this.listeners = new Set();
   }
 
@@ -28,7 +31,10 @@ export class Tasks {
   create({ sessionId, sessionLabel, text }) {
     // A new prompt to the same session supersedes the previous open task.
     const before = this.items.filter((t) => t.sessionId === sessionId && (t.state === 'sent' || t.state === 'working')).map((t) => [t, t.state]);
-    for (const [t] of before) t.state = 'superseded';
+    for (const [t] of before) {
+      t.state = 'superseded';
+      this.history?.task({ ...t, endedAt: Date.now() });
+    }
     const task = {
       id: 't_' + randomToken(6),
       sessionId,
@@ -40,6 +46,7 @@ export class Tasks {
     };
     this.items.push(task);
     this.replaced = { id: task.id, before };
+    this.history?.task(task, { text, ...this.where(sessionId) });
     this.save();
     return task;
   }
@@ -49,7 +56,14 @@ export class Tasks {
     const before = this.items.length;
     this.items = this.items.filter((t) => t.id !== id);
     if (this.items.length === before) return;
-    if (this.replaced?.id === id) for (const [t, state] of this.replaced.before) if (t.state === 'superseded') t.state = state;
+    this.history?.dropTask(id);
+    if (this.replaced?.id === id) {
+      for (const [t, state] of this.replaced.before) {
+        if (t.state !== 'superseded') continue;
+        t.state = state;
+        this.history?.task(t);
+      }
+    }
     this.save();
   }
 
@@ -66,6 +80,7 @@ export class Tasks {
     if (task.state === before) return null;
     task.updatedAt = Date.now();
     this.save();
+    if (task.state === 'done') this.history?.task(task);
     return task;
   }
 
@@ -74,6 +89,7 @@ export class Tasks {
     const task = this.items.find((t) => t.id === id);
     const result = String(text ?? '').trim();
     if (!task || !result) return;
+    this.history?.task(task, { result });
     task.result = result.length > MAX_RESULT ? result.slice(0, MAX_RESULT) + '…' : result;
     this.save();
   }
@@ -90,7 +106,10 @@ export class Tasks {
   /** You closed the session: its open task will not finish any more. */
   closed(sessionId) {
     const open = this.items.filter((t) => t.sessionId === sessionId && OPEN.includes(t.state));
-    for (const t of open) t.state = 'dismissed';
+    for (const t of open) {
+      t.state = 'dismissed';
+      this.history?.task({ ...t, state: 'closed', endedAt: Date.now() });
+    }
     if (open.length) this.save();
   }
 

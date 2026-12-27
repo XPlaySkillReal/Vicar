@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { DATA_DIR, ensureDir, readJson, writeFileAtomic } from '../config.js';
+import { DATA_DIR, ensureDir, holdsList, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { checkWrite, matches, opposed, similarity, tokens } from './gate.js';
 import { tr } from '../../web/js/i18n.js';
@@ -47,11 +47,12 @@ export class Memory extends EventEmitter {
     super();
     this.settings = settings;
     this.fleet = fleet;
+    this.isCopy = () => false; // works in a copy of a project (worktrees.js), which is none of its own
     ensureDir(DIR);
     for (const f of [FILES.journal, FILES.ledger]) endLine(f);
-    this.items = readJson(FILES.items, { items: [] }).items;
-    this.projects = readJson(FILES.projects, { projects: [] }).projects;
-    this.state = readJson(FILES.state, {});
+    this.items = readKept(FILES.items, { items: [] }, holdsList('items')).items;
+    this.projects = readKept(FILES.projects, { projects: [] }, holdsList('projects')).projects;
+    this.state = readKept(FILES.state, {}, (v) => v && typeof v === 'object');
     this.state.reviewedUntil ??= 0;
     this.recentJournal = this.loadJournalTail(200);
     this.conversation = newConversation();
@@ -289,6 +290,7 @@ export class Memory extends EventEmitter {
       this.seenSessions ??= new Set();
       if (this.seenSessions.has(seenKey)) continue;
       this.seenSessions.add(seenKey);
+      if (this.isCopy(s)) continue;
       this.learnProject({ machineId: s.machineId, machine: s.machine, cwd: s.cwd, agent: s.agent });
     }
     if (this.projectsDirty) {

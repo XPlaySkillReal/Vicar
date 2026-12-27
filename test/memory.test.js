@@ -115,6 +115,18 @@ test('the review reads every turn and keeps what rests on the user’s words', a
   r.reflector.stop();
 });
 
+test('a playbook from a turn an agent started is only proposed', async () => {
+  const steps = ['Read the session', 'Send the next step'].join('\n');
+  const book = (title, turn) => change({ kind: 'playbook', title, when: `when ${title}`, steps, basis: 'outcome', turns: [turn.id] });
+  const r = reviewed((input) => ({ changes: [book('Release the shop', input.turns[0]), book('Migrate a database', input.turns[1])], credit: [] }));
+  const tools = [{ name: 'read_session', ok: true, input: { session: 'x' }, result: 'fine' }];
+  r.say('Release the shop please', 'ok', { tools });
+  r.memory.observeTurn({ kind: 'event', text: 'codex finished', reply: 'ok', tools });
+  await r.reflector.run();
+  r.reflector.stop();
+  assert.deepEqual(r.memory.items.map((i) => [i.title, i.status]), [['Release the shop', 'candidate'], ['Migrate a database', 'proposed']]);
+});
+
 test('a lesson in the wrong words is reworded once', async () => {
   const r = reviewed((input) => ({
     changes: [change({ text: input.rejected ? 'Mit „Schopp“ ist shop gemeint.' : 'Mit „Schopp“ ist shop gemeint, nicht nachfragen.', turns: [input.turns[0].id], quote: 'Schopp' })],

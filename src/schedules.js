@@ -9,7 +9,7 @@
 // for. After three failures in a row a schedule pauses itself.
 
 import { EventEmitter } from 'node:events';
-import { readJson, writeFileAtomic } from './config.js';
+import { readKept, writeFileAtomic } from './config.js';
 import { randomToken } from './crypto.js';
 import { TIME, minutesOf, zonedNow, zonedTime } from '../web/js/clock.js';
 import { tr } from '../web/js/i18n.js';
@@ -54,7 +54,7 @@ export class Schedules extends EventEmitter {
     this.running = new Set();
     this.items = [];
     try {
-      const saved = readJson(file, []);
+      const saved = readKept(file, [], Array.isArray);
       if (Array.isArray(saved)) this.items = saved.filter((s) => s && typeof s.id === 'string' && TIME.test(s.time) && Array.isArray(s.days));
     } catch (err) {
       log.warn(err.message);

@@ -1,12 +1,13 @@
 // What the orchestrator did, one line per tool call: data/audit.jsonl. Never
-// shown to an agent; for you, to look up what ran, when, in which kind of
-// turn, and whether you were asked.
+// shown to an agent; for you, to look up (History in the web UI) what ran,
+// when, in which kind of turn, and whether you were asked.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from '../config.js';
 import { hasSecret } from '../memory/gate.js';
 import { logger } from '../log.js';
+import { wordsIn } from './history.js';
 
 const log = logger('audit');
 const MAX_BYTES = 5e6;
@@ -36,5 +37,33 @@ export class Audit {
     } catch (err) {
       log.warn(`not written: ${err.message}`);
     }
+  }
+  /** Newest first: { items, more }. `outcome`: only that one, or 'asked' for what you were asked about. */
+  find({ query = '', outcome = null, before = Infinity, limit = 50 } = {}) {
+    const words = wordsIn(query);
+    const hits = [];
+    for (const file of this.file ? [this.file, `${this.file}.1`] : []) {
+      let text;
+      try {
+        text = fs.readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const lines = text.split('\n');
+      for (let i = lines.length - 1; i >= 0 && hits.length <= limit; i--) {
+        if (!lines[i] || !words.every((w) => lines[i].toLowerCase().includes(w))) continue;
+        let r;
+        try {
+          r = JSON.parse(lines[i]);
+        } catch {
+          continue; // cut off by a crash
+        }
+        const at = Date.parse(r.at);
+        if (!(at < before)) continue;
+        if (outcome === 'asked' ? !(r.confirmed === 'yes' || r.outcome === 'declined' || r.outcome === 'unanswered') : outcome && r.outcome !== outcome) continue;
+        hits.push({ ...r, at });
+      }
+    }
+    return { items: hits.slice(0, limit), more: hits.length > limit };
   }
 }

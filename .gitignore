@@ -15,3 +15,11 @@ dist/
 
 # Rust build output (scripts/build-desktop.sh)
 desktop/target/
+
+# Keys and certificates, wherever they land (the one in the tests is made up)
+*.jks
+*.keystore
+key.properties
+*.pem
+*.key
+!app/test/fixtures/*.pem

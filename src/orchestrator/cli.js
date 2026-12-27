@@ -14,6 +14,13 @@ const COMMANDS = {
     usage: `say "<what to tell the user>" [--card '<task id> <point> | <point>']`,
     help: 'Speak to the user. The only thing they hear. --card (once per finished task) puts a short written version on the overview.',
   },
+  ask: {
+    special: 'ask',
+    rest: 'text',
+    flags: { option: 'options:many', why: 'why' },
+    usage: 'ask "<one question>" --why "<what depends on the answer>" [--option "<answer>" ...]',
+    help: 'Ask the user what you must know before you give an agent its task, in place of say. Only when it is really unclear and a wrong guess would cost them. Up to four --option answers they can pick; the last word stays theirs.',
+  },
   sessions: {
     tool: 'list_sessions',
     flags: { machine: 'machine', all: 'include_shells:bool' },
@@ -22,6 +29,13 @@ const COMMANDS = {
   },
   machines: { tool: 'list_machines', usage: 'machines', help: 'Connected machines.' },
   read: { tool: 'read_session', pos: ['session'], flags: { lines: 'lines:int' }, usage: 'read <session> [--lines N]', help: 'Recent output of a session (default 30 lines).' },
+  changes: {
+    tool: 'session_changes',
+    pos: ['session'],
+    flags: { diff: 'diff:bool', file: 'file', commit: 'commit' },
+    usage: 'changes <session> [--diff | --file <path>] [--commit <hash>]',
+    help: "What really changed in a session's folder, from git: files, line counts and the last commits. --diff shows the lines, --file those of one file, --commit what one commit did.",
+  },
   send: {
     tool: 'send_prompt',
     pos: ['session'],
@@ -41,9 +55,9 @@ const COMMANDS = {
   start: {
     tool: 'start_agent',
     pos: ['kind', 'cwd'],
-    flags: { name: 'name', machine: 'machine', prompt: 'prompt', model: 'model', effort: 'effort', placement: 'placement', target: 'target', args: 'args:list' },
-    usage: 'start <kind|default> <folder> [--name N] [--machine M] [--prompt "<task>"] [--model M] [--effort E] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
-    help: 'Start a new agent (claude, codex, opencode, agy, pi, copilot, cursor, qwen, ...) in a folder, optionally with a first task. "default" is the agent the user set as their default. Without --model and --effort it gets the model and effort the user set for that agent: pass them only when the user named one.',
+    flags: { name: 'name', machine: 'machine', prompt: 'prompt', model: 'model', effort: 'effort', placement: 'placement', target: 'target', args: 'args:list', worktree: 'worktree:bool' },
+    usage: 'start <kind|default> <folder> [--name N] [--machine M] [--worktree] [--prompt "<task>"] [--model M] [--effort E] [--placement new_workspace|new_tab|split] [--target T] [--args "<extra args>"]',
+    help: 'Start a new agent (claude, codex, opencode, agy, pi, copilot, cursor, qwen, ...) in a folder, optionally with a first task. "default" is the agent the user set as their default. Without --model and --effort it gets the model and effort the user set for that agent: pass them only when the user named one. --worktree gives it a copy of the project with a branch of its own (git worktree), for work next to another agent in the same project; changes that are not committed are not in it.',
   },
   wait: { tool: 'wait_for_session', pos: ['session'], flags: { timeout: 'timeout_seconds:int' }, usage: 'wait <session> [--timeout SECONDS]', help: 'Wait until an agent stops working (max 300 s). Only when the user wants to wait.' },
   answer: {
@@ -84,12 +98,17 @@ const COMMANDS = {
   },
   plan: {
     tool: 'plan',
-    flags: { at: 'at', in: 'in', every: 'every', online: 'online', offline: 'offline', reach: 'reach', done: 'done', until: 'until', cancel: 'cancel' },
-    usage: 'plan [--at T | --in D] [--every E] [--online M] [--offline M] [--reach host:port|URL] [--done <session>] [--until T] -- <command>   |   plan   |   plan --cancel <id>',
-    help: `Run one of these commands later: ${PLANNABLE.join(', ')}, or wake "<what to look at then>", which gives you a turn. It runs once all conditions hold. T is the user's local time: 22:00, "tomorrow 08:00", "fri 08:00", "2026-03-01 08:00". D is 30m, 2h, 3d. E is day, weekdays, mon,thu (with --at) or 6h. --online/--offline: a machine from the snapshot; --reach: anything else that answers; --done: an agent has finished; --until: give up then (default 14 days for conditions). Alone it lists the plans.`,
+    flags: { at: 'at', in: 'in', every: 'every', online: 'online', offline: 'offline', reach: 'reach', done: 'done', after: 'after', until: 'until', cancel: 'cancel' },
+    usage: 'plan [--at T | --in D] [--every E] [--online M] [--offline M] [--reach host:port|URL] [--done <session> | --after <plan id>] [--until T] -- <command>   |   plan   |   plan --cancel <id>',
+    help: `Run one of these commands later: ${PLANNABLE.join(', ')}, or wake "<what to look at then>", which gives you a turn. It runs once all conditions hold. T is the user's local time: 22:00, "tomorrow 08:00", "fri 08:00", "2026-03-01 08:00". D is 30m, 2h, 3d. E is day, weekdays, mon,thu (with --at) or 6h. --online/--offline: a machine from the snapshot; --reach: anything else that answers; --done: an agent has finished; --after: the agent another plan (start or send) gives its task to has finished it, for chains; --until: give up then (default 14 days for conditions). Alone it lists the plans.`,
   },
   wake: { special: 'wake', rest: 'text', hidden: true, usage: 'plan ... -- wake "<text>"', help: '' },
-  tasks: { tool: 'list_tasks', usage: 'tasks', help: 'Tasks you handed to agents and their state.' },
+  tasks: {
+    tool: 'list_tasks',
+    flags: { find: 'find', days: 'days:int' },
+    usage: 'tasks [--find "<words>"] [--days N]',
+    help: 'Tasks you handed to agents and their state. With --find (words in the task, its answer, session or folder) or --days, all there ever were, with how they ended.',
+  },
   usage: {
     tool: 'usage_limits',
     pos: ['session'],
@@ -214,11 +233,21 @@ function words(text, key) {
   return out;
 }
 
+/** What is wrong with a question to the user, or null. It is heard, so it has to be short. */
+function askProblem({ text, why, options }) {
+  if (!text) return `there is no question. Usage: vicar ${COMMANDS.ask.usage}`;
+  if (!why) return 'say with --why what depends on the answer. If nothing important does, decide it yourself and tell the user what you assumed.';
+  if (text.length > 300 || why.length > 200) return 'too long. One short question of at most 300 characters, and --why of at most 200.';
+  if (options.length === 1 || options.length > 4 || options.some((o) => o.length > 80)) return 'give two to four --option answers of at most 80 characters each, or none.';
+  return null;
+}
+
 /**
  * Run one `vicar` invocation.
  * @param {object} ctx
  * @param {(name: string, args: object) => Promise<{ok: boolean, text: string}>} ctx.runTool
  * @param {(text: string) => string} ctx.say
+ * @param {(question: {text: string, options: string[], why: string}) => {ok: boolean, text: string}} ctx.ask
  * @param {(text: string) => string} ctx.submit
  * @returns {Promise<{ok: boolean, text: string}>}
  */
@@ -234,6 +263,12 @@ export async function runCli(argv, stdin, ctx) {
     const text = String(parsed.args.text ?? '').trim();
     if (!text) return { ok: false, text: 'Nothing to say. Usage: vicar say "<text>"' };
     return { ok: true, text: ctx.say(text, parsed.args.cards ?? []) };
+  }
+  if (parsed.special === 'ask') {
+    const line = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+    const question = { text: line(parsed.args.text), why: line(parsed.args.why), options: [...new Set((parsed.args.options ?? []).map(line).filter(Boolean))] };
+    const wrong = askProblem(question);
+    return wrong ? { ok: false, text: `Not asked: ${wrong}` } : ctx.ask(question);
   }
   if (parsed.special === 'submit') {
     const text = String(parsed.args.text ?? '').trim();

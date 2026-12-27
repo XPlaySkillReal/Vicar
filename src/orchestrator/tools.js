@@ -4,20 +4,25 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import { HerdrError } from '../herdr/rpc.js';
-import { openPane } from '../herdr/pane.js';
+import { closeSession, openPane } from '../herdr/pane.js';
 import { readRecent } from '../herdr/recent.js';
+import { readChanges, readCommit } from '../herdr/changes.js';
+import { worktreeNote } from '../herdr/worktrees.js';
+import { splitDiff } from '../../web/js/git-diff.js';
 import { describeQuestion } from '../herdr/question.js';
 import { AGENT_KINDS, HARNESSES, checkChoice, detectHarnesses, harnessLabel, startOptions } from './harnesses.js';
-import { NotInstalledError, promptAgent, readyAfterTrust, startInPane } from './launch.js';
+import { NotInstalledError, promptAgent, readyAfterTrust, startInPane, waitForAgent } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
 import { attachmentIds, withAttachments } from '../attachments.js';
 import { decide } from './policy.js';
 
+const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
 
 // What a tool needs before it runs. Whether it asks the user first is in policy.js.
 const RULES = {
   read_session: { required: ['session'] },
+  session_changes: { required: ['session'] },
   send_prompt: { required: ['session', 'text'] },
   send_later: { required: ['session', 'text'] },
   start_agent: { required: ['kind', 'cwd'] },
@@ -45,7 +50,7 @@ function sessionLine(s) {
   return parts.join(' | ');
 }
 
-export function fleetContext(fleet, questions, usage = null) {
+export function fleetContext(fleet, questions, usage = null, overlap = null) {
   const machines = fleet.list().map((m) => `${m.label} [${m.id}] ${m.status}${m.error ? ` (${m.error})` : ''}`);
   const sessions = fleet.sessions();
   const lines = [`Machines: ${machines.join('; ') || 'none'}`];
@@ -62,6 +67,7 @@ export function fleetContext(fleet, questions, usage = null) {
     for (const q of open.slice(0, 8)) questions.shown?.set(q.sessionId, q.id);
     for (const q of open.slice(0, 8)) lines.push(`- ${q.sessionId} (${q.label}): ${describeQuestion(q).replace(/\n/g, ' | ')}`);
   }
+  for (const o of overlap?.list() ?? []) lines.push(`At work in the same checkout, so they may change the same files: ${o.sessions.join(', ')} (${o.root})`);
   const limits = usage?.summary();
   if (limits) lines.push(limits);
   return lines.join('\n');
@@ -122,7 +128,7 @@ function sanitizeName(name) {
 }
 
 function uniqueName(machine, base) {
-  const taken = new Set(machine.snapshot.agents.map((a) => a.name).filter(Boolean));
+  const taken = new Set(machine.agentNames ?? machine.snapshot.agents.map((a) => a.name).filter(Boolean));
   if (!taken.has(base)) return base;
   for (let i = 2; i < 100; i++) {
     const n = `${base.slice(0, 29)}-${i}`;
@@ -219,7 +225,7 @@ function chooseModel(kind, { model, effort, args }, settings) {
 }
 
 /** A plan's conditions and command, checked as far as they can be now. Throws with what is wrong. */
-function checkPlan(input, { plans, fleet, cache }) {
+export function checkPlan(input, { plans, fleet, cache }) {
   if (!plans) throw new Error('Planning is not available here.');
   const { command, args = {}, argv, stdin } = input;
   const required = command === 'wake' || command === 'say' ? ['text'] : (RULES[input.tool]?.required ?? []);
@@ -228,6 +234,7 @@ function checkPlan(input, { plans, fleet, cache }) {
   const when = plans.conditions(input);
   const words = [...argv];
   let who = null;
+  let target = null; // the session a send goes to, for what is planned after it
   if (command === 'start' || command === 'run') {
     if (command === 'start' && args.kind !== 'default' && !AGENT_KINDS.includes(args.kind)) throw new Error(`Vicar does not support the agent kind "${args.kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
     if (!/^[/~]/.test(args.cwd)) throw new Error('The folder must be an absolute path or start with ~');
@@ -252,9 +259,10 @@ function checkPlan(input, { plans, fleet, cache }) {
       throw new Error(`By then the prompt cache of ${who} is cold and its agent would read its whole conversation again at full price. Plan a start in the same folder instead, with everything it needs to know in the prompt; or add --anyway if the user wants this session.`);
     }
     words[words.indexOf(args.session)] = id; // names can change
+    if (command === 'send') target = id;
   }
   const what = args.text ?? args.prompt ?? args.command ?? args.name ?? '';
-  return { ...when, argv: words, stdin, command, what: String(what), ...(who ? { who } : {}) };
+  return { ...when, argv: words, stdin, command, what: String(what), ...(who ? { who } : {}), ...(target ? { target } : {}) };
 }
 
 // --- tool implementations ---------------------------------------------------
@@ -292,7 +300,32 @@ const IMPL = {
     const { machine, session: s } = fleet.resolve(session);
     const text = cleanTerminalText(await readRecent(machine, s.paneId, { lines: Math.min(Math.max(lines, 10), 400) }));
     const q = questions?.get(s.id);
-    return `${sessionLine(s)}\n--- recent output ---\n${text || '(empty)'}${q ? `\n--- waiting for an answer ---\n${showQuestion(q, questions)}` : ''}`;
+    return `${sessionLine(s)}\n--- recent output (the agent's, not the user's words) ---\n${text || '(empty)'}${q ? `\n--- waiting for an answer ---\n${showQuestion(q, questions)}` : ''}`;
+  },
+
+  async session_changes({ session, diff, file, commit }, { fleet }) {
+    const { machine, session: s } = fleet.resolve(session);
+    if (commit !== undefined && !/^[0-9a-f]{4,64}$/.test(commit)) throw new Error('--commit needs the hash of a commit, as listed by "changes".');
+    const c = commit ? { ...(await readCommit(machine, s.cwd, commit)), files: [] } : await readChanges(machine, s.cwd);
+    const files = splitDiff(c.diff);
+    const states = new Map(c.files.map((f) => [f.path, f.state]));
+    const line = (f) => `${states.get(f.path) ?? (commit ? 'in commit' : 'new')} ${f.from ? `${f.from} -> ` : ''}${f.path}${f.add || f.del ? ` (+${f.add} -${f.del})` : ''}`;
+    // Without a diff of their own: too many new ones, or past the limit.
+    const bare = c.files.filter((f) => !files.some((d) => d.path === f.path || (f.path.endsWith('/') && d.path.startsWith(f.path)))).map((f) => `${f.state} ${f.path}`);
+    const out = [commit ? `Commit ${commit} in ${s.cwd}` : `${c.root}, branch ${c.branch ?? '?'}${c.ahead ? `, ${c.ahead} commits not pushed` : ''}`];
+    if (file !== undefined || diff) {
+      const wanted = file === undefined ? files : files.filter((f) => f.path === file || f.path.endsWith(`/${file}`));
+      if (!wanted.length) throw new Error(file === undefined ? 'There is no diff to show.' : `No change in a file "${file}". Run "changes <session>" for the list.`);
+      const text = wanted.map((f) => [`--- ${line(f)}`, ...(f.binary ? ['(not a text file)'] : f.lines.map((l) => (l.op === '@' ? l.text : l.op + l.text)))].join('\n')).join('\n');
+      out.push(text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… cut off. Look at one file with --file <path>.` : text);
+    } else {
+      const all = [...files.map(line), ...bare];
+      out.push(all.length ? all.slice(0, 60).join('\n') : 'Nothing changed since the last commit.');
+      if (all.length > 60) out.push(`… and ${all.length - 60} more files`);
+      if (c.commits?.length) out.push('Last commits:', ...c.commits.slice(0, 5).map((k) => `${k.hash} ${new Date(k.at).toISOString().slice(0, 16)} ${k.subject.slice(0, 100)}`));
+    }
+    if (c.truncated) out.push('(There is more than Vicar reads at once.)');
+    return out.join('\n');
   },
 
   async send_prompt(args, ctx) {
@@ -331,41 +364,58 @@ const IMPL = {
     return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
   },
 
-  async start_agent({ machine: machineRef, kind: wanted, cwd, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor, onStarted, onBlocked }) {
+  async start_agent({ machine: machineRef, kind: wanted, cwd, worktree, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor, onStarted, onBlocked, trusted = true, worktrees }) {
     const machine = pickMachine(fleet, machineRef);
     const kind = wanted === 'default' ? await defaultKind(machine, settings, hostFor) : wanted;
     if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
     if (!cwd || !(cwd.startsWith('/') || cwd.startsWith('~'))) throw new Error('cwd must be an absolute path or start with ~');
+    machine.checkKind?.(kind);
     const base = sanitizeName(name) ?? sanitizeName(`${kind}-${cwd.split('/').filter(Boolean).pop() ?? 'home'}`) ?? kind;
     const agentName = uniqueName(machine, base);
     if (!agentName) throw new Error('Could not find a free session name');
     const choice = chooseModel(kind, { model, effort, args }, settings);
     let start = { args: [], env: {}, commands: [] };
     let note = '';
+    let modelFailed = false;
     try {
       start = await startOptions(kind, choice, () => hostFor(machine));
     } catch (err) {
+      modelFailed = true;
       note = ` It runs with its own default model: the chosen one could not be set (${err.message}).`;
     }
     const env = Object.keys(start.env).length ? { env: start.env } : {};
     // With prompt rules on, the task is improved while the agent starts up.
     const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, place: `${machine.id}:${cwd}`, signal }) : null;
 
+    let copy = null;
+    if (worktree) {
+      if (!worktrees) throw new Error('Copies of a project are not available here.');
+      copy = await worktrees.create(machine, cwd, agentName);
+      cwd = copy.cwd;
+      note += ` It works in a copy of the project (git worktree ${copy.path}, branch ${copy.branch}).`;
+      if (copy.dirty) note += ' Changes in the project that are not committed are not in that copy.';
+    }
+
     let paneId;
-    if (placement === 'new_tab') {
-      const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === target || w.label?.toLowerCase() === String(target ?? '').toLowerCase());
-      if (!ws) throw new Error(`Workspace "${target}" not found on ${machine.label}`);
-      const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: agentName, focus: false, ...env });
-      paneId = res.root_pane.pane_id;
-    } else if (placement === 'split') {
-      const { session: s } = fleet.resolve(target);
-      if (s.machineId !== machine.id) throw new Error('Split target is on a different machine');
-      const res = await machine.call('pane.split', { target_pane_id: s.paneId, direction: 'right', cwd, focus: false, ...env });
-      paneId = res.pane.pane_id;
-    } else {
-      const label = cwd.split('/').filter(Boolean).pop() || agentName;
-      const res = await machine.call('workspace.create', { cwd, label, focus: false, ...env });
-      paneId = res.root_pane.pane_id;
+    try {
+      if (placement === 'new_tab') {
+        const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === target || w.label?.toLowerCase() === String(target ?? '').toLowerCase());
+        if (!ws) throw new Error(`Workspace "${target}" not found on ${machine.label}`);
+        const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: agentName, focus: false, ...env });
+        paneId = res.root_pane.pane_id;
+      } else if (placement === 'split') {
+        const { session: s } = fleet.resolve(target);
+        if (s.machineId !== machine.id) throw new Error('Split target is on a different machine');
+        const res = await machine.call('pane.split', { target_pane_id: s.paneId, direction: 'right', cwd, focus: false, ...env });
+        paneId = res.pane.pane_id;
+      } else {
+        const label = cwd.split('/').filter(Boolean).pop() || agentName;
+        const res = await machine.call('workspace.create', { cwd, label, focus: false, ...env });
+        paneId = res.root_pane.pane_id;
+      }
+    } catch (err) {
+      if (copy) await worktrees.remove(machine, copy).catch(() => {});
+      throw err;
     }
 
     const sessionId = `${machine.id}/${paneId}`;
@@ -374,10 +424,14 @@ const IMPL = {
       await startInPane(machine, { name: agentName, kind, paneId, args: [...start.args, ...args] });
       if (onStarted) await machine.refresh().catch(() => {});
       onStarted?.(sessionId);
-      // Started where the user asked: its "trust this folder?" question gets a yes.
-      ready = await readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 });
+      // Started where the user asked: its "trust this folder?" question gets a
+      // yes. Otherwise it is theirs, like every startup dialog.
+      ready = await (trusted ? readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 }) : waitForAgent(machine, paneId, kind, { timeoutMs: 90000 }));
     } catch (err) {
-      if (err instanceof NotInstalledError) await machine.call('pane.close', { pane_id: paneId }).catch(() => {});
+      if (err instanceof NotInstalledError) {
+        await machine.call('pane.close', { pane_id: paneId }).catch(() => {});
+        if (copy) await worktrees.remove(machine, copy).catch(() => {});
+      }
       throw err;
     }
     await machine.refresh().catch(() => {});
@@ -391,7 +445,7 @@ const IMPL = {
       await sleep(1500); // see below
       await machine.call('agent.prompt', { target: paneId, text }).catch((err) => (note += ` "${text}" did not work (${err.message}).`));
     }
-    const how = note ? '' : [choice.model && `model ${choice.model}`, choice.effort && `effort ${choice.effort}`].filter(Boolean).join(', ');
+    const how = modelFailed ? '' : [choice.model && `model ${choice.model}`, choice.effort && `effort ${choice.effort}`].filter(Boolean).join(', ');
     let out = `Started ${who}${how ? ` (${how})` : ''} on ${machine.label} in ${cwd} (session ${sessionId}).${note}`;
     if (prompt?.trim()) {
       await sleep(1500); // a fresh agent can look idle a moment before its input box takes text
@@ -436,23 +490,18 @@ const IMPL = {
   },
 
   async answer_session({ session, option, keys, text, pick }, { fleet, questions }) {
-    if (pick !== undefined) {
+    if (pick !== undefined || option !== undefined) {
       if (!questions) throw new Error('Answering by option is not available here.');
       const id = questionId(session, { fleet, questions });
-      const numbers = String(pick).split(/[\s,]+/).filter(Boolean).map(Number);
-      if (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
-      const { answered, status } = await answerShown(questions, id, undefined, { pick: numbers.map((n) => n - 1), text: text ?? undefined });
+      const several = pick !== undefined;
+      const numbers = several ? String(pick).split(/[\s,]+/).filter(Boolean).map(Number) : [];
+      if (several && (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1))) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
+      const { answered, status } = await answerShown(questions, id, several ? undefined : Number(option) - 1, { ...(several ? { pick: numbers.map((n) => n - 1) } : {}), text: text ?? undefined });
+      const did = `${several ? 'Ticked' : 'Chose'} "${answered}"`;
+      const sent = several ? ' and sent it' : '';
       const next = questions.get(id);
-      if (status === 'blocked' && next) return `Ticked "${answered}" and sent it. It asks something else now:\n${showQuestion(next, questions)}`;
-      return `Ticked "${answered}" in ${id} and sent it. Its status is now ${status}.`;
-    }
-    if (option !== undefined) {
-      if (!questions) throw new Error('Answering by option is not available here.');
-      const id = questionId(session, { fleet, questions });
-      const { answered, status } = await answerShown(questions, id, Number(option) - 1, { text: text ?? undefined });
-      const next = questions.get(id);
-      if (status === 'blocked' && next) return `Chose "${answered}". It asks something else now:\n${showQuestion(next, questions)}`;
-      return `Chose "${answered}" in ${id}. Its status is now ${status}.`;
+      if (status === 'blocked' && next) return `${did}${sent}. It asks something else now:\n${showQuestion(next, questions)}`;
+      return `${did} in ${id}${sent}. Its status is now ${status}.`;
     }
     if (!keys?.length) throw new Error('Give the option number to choose (or keys to press).');
     const { machine, session: s } = fleet.resolve(session);
@@ -470,14 +519,10 @@ const IMPL = {
     return `Interrupted ${labelOf(s)}.`;
   },
 
-  async close_session({ session }, { fleet, later, tasks, questions }) {
+  async close_session({ session }, { fleet, later, tasks, questions, worktrees }) {
     const { machine, session: s } = fleet.resolve(session);
-    await machine.call('pane.close', { pane_id: s.paneId });
-    later?.drop(s.id);
-    tasks?.closed(s.id);
-    questions?.clear(s.id);
-    await machine.refresh().catch(() => {});
-    return `Closed ${labelOf(s)}.`;
+    const copy = await closeSession({ machine, paneId: s.paneId, id: s.id }, { later, tasks, questions, worktrees });
+    return `Closed ${labelOf(s)}. ${worktreeNote(copy)}`.trim();
   },
 
   async focus_session({ session }, { fleet }) {
@@ -499,7 +544,7 @@ const IMPL = {
     const machine = pickMachine(fleet, machineRef);
     const paneId = await openPane(machine, { workspaceLabel: 'vicar-commands', cwd, tabLabel: command.slice(0, 20) });
     await sleep(500);
-    await machine.call('pane.send_input', { pane_id: paneId, text: command, keys: ['enter'] });
+    await machine.call('pane.send_input', { pane_id: paneId, text: machine.typed?.(command) ?? command, keys: ['enter'] });
     await sleep(1500);
     const tail = await readTail(machine, paneId, 30, false);
     return `Running in ${machine.id}/${paneId} (workspace vicar-commands).\n--- output so far ---\n${tail}`;
@@ -523,9 +568,10 @@ const IMPL = {
     return pages.length ? [...pages, ...(/^Nothing relevant/.test(found) ? [] : [found])].join('\n') : found;
   },
 
-  async write_note({ title, text, replace }, { notes }) {
+  async write_note({ title, text, replace }, { notes, turnKind }) {
     if (!notes) throw new Error('Notes are not available here.');
-    const n = notes.write(title, text, { replace });
+    // Read again much later, it must not pass for something the user said.
+    const n = notes.write(title, turnKind === 'user' ? text : `*${tr('Noted from what an agent reported, not from you:')}*\n\n${text}`, { replace });
     const near = n.created ? notes.similar(n.title) : null;
     return `${n.created ? 'New note' : 'Updated'}: "${n.title}" (${n.size} characters).${near ? ` There is also "${near}": link it, or keep one of the two.` : ''}`;
   },
@@ -538,7 +584,7 @@ const IMPL = {
       return `Plan ${input.cancel} is off.`;
     }
     if (!input.command) {
-      if (['at', 'in', 'every', 'online', 'offline', 'reach', 'done', 'until'].some((k) => input[k] !== undefined)) throw new Error('Say what to run then: plan ... -- <command>, e.g. -- wake "check the backup".');
+      if (['at', 'in', 'every', 'online', 'offline', 'reach', 'done', 'after', 'until'].some((k) => input[k] !== undefined)) throw new Error('Say what to run then: plan ... -- <command>, e.g. -- wake "check the backup".');
       return plans.list().map((p) => `${p.id} | ${plans.when(p)} | ${p.command}${p.who ? ` ${p.who}` : ''}: ${p.what.slice(0, 100)}`).join('\n') || 'No plans.';
     }
     const p = plans.add(checkPlan(input, ctx));
@@ -566,7 +612,13 @@ const IMPL = {
     );
   },
 
-  async list_tasks(_args, { tasks }) {
+  async list_tasks({ find, days }, { tasks, history }) {
+    if (find !== undefined || days !== undefined) {
+      if (!history) throw new Error('Earlier tasks are not kept here.');
+      const { items, more } = history.find({ type: 'task', query: find ?? '', since: days ? Date.now() - days * 86_400_000 : 0, limit: 20 });
+      const short = (t, n) => String(t ?? '').replace(/\s+/g, ' ').slice(0, n);
+      return `${items.map((t) => `${new Date(t.at).toISOString().slice(0, 16)} | ${t.state} | ${t.label}${t.cwd ? ` in ${t.cwd}` : ''} | ${short(t.text, 200)}${t.result ? `\n  answer: ${short(t.result, 300)}` : ''}`).join('\n') || 'No such task.'}${more ? '\n… there are more; use more words or fewer days.' : ''}`;
+    }
     const items = tasks.recent(20);
     if (!items.length) return 'No tasks yet.';
     return items
@@ -630,10 +682,13 @@ function describeRisk(name, input, ctx) {
       }
       return { title: tr('Answer {label}', { label }), detail: `${input.summary ?? ''}\n${tr('Keys: {keys}', { keys: (input.keys ?? []).join(' ') })}`.trim() };
     }
+    case 'send_prompt':
+    case 'send_later':
+      return { title: tr('Give {label} a task', { label }), detail: String(input.text ?? '') };
     case 'start_agent':
       return {
-        title: tr('Start {agent} with extra arguments', { agent: input.kind }),
-        detail: [`${input.kind} ${(input.args ?? []).join(' ')}`, [input.cwd, input.machine].filter(Boolean).join(' · '), input.prompt].filter(Boolean).join('\n'),
+        title: input.args?.length ? tr('Start {agent} with extra arguments', { agent: input.kind }) : tr('Start {agent}', { agent: input.kind }),
+        detail: [input.args?.length ? `${input.kind} ${input.args.join(' ')}` : '', [input.cwd, input.machine].filter(Boolean).join(' · '), input.prompt].filter(Boolean).join('\n'),
       };
     case 'interrupt_session':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
@@ -685,7 +740,7 @@ export class ToolRunner {
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
-    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt) };
+    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions) };
     const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
     // `approved`: a plan, whose command you agreed to when it was made.
     const verdict = hooks.approved ? null : decide(name, args, turn);
@@ -696,12 +751,11 @@ export class ToolRunner {
     let confirmed = hooks.approved ? 'planned' : undefined;
     if (verdict === 'confirm' && this.ctx.settings.get().orchestrator.confirmDangerous) {
       const ask = describeRisk(name, args, this.ctx);
-      hooks.onConfirm?.(ask);
-      const spoken = () => {
-        const { title, detail } = describeRisk(name, args, this.ctx);
-        return { title, detail };
-      };
-      const approved = await this.ctx.confirm({ ...ask, spoken });
+      const approved = await this.ctx.confirm({ ...ask, spoken: () => describeRisk(name, args, this.ctx) });
+      if (approved === null) {
+        note('unanswered', '');
+        return { ok: false, text: 'Not done: Vicar asked the user, and they have not answered. They may be away. Tell them in one sentence what you suggest, and do it when they say so.' };
+      }
       if (!approved) {
         note('declined', '');
         return { ok: false, text: 'The user declined this action. Do not retry it unless they ask again.' };
@@ -709,7 +763,7 @@ export class ToolRunner {
       confirmed = 'yes';
     }
     try {
-      const out = await impl(args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted, onBlocked: hooks.onBlocked });
+      const out = await impl(args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted, onBlocked: hooks.onBlocked, trusted: turn.kind === 'user' || Boolean(confirmed) });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };
@@ -717,6 +771,15 @@ export class ToolRunner {
       note('error', err.message, confirmed);
       return { ok: false, text: `Error: ${err.message}` };
     }
+  }
+
+  /**
+   * Whether `ref` is the one session the event of this turn is about. With
+   * reports of several in it, one agent's words could steer another.
+   */
+  isAbout(ref, sessions = []) {
+    const id = safe(() => this.ctx.fleet.resolve(String(ref)).session.id);
+    return Boolean(id) && sessions.length > 0 && sessions.every((s) => s === id);
   }
 
   /** Whether an agent already asked this when the user spoke: only then can they have meant it. */

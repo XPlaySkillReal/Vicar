@@ -11,6 +11,9 @@ String addressText(Uri server) {
   return server.scheme == 'http' ? 'http://${server.host}$port' : '${server.host}$port';
 }
 
+/// Whether a link on Vicar's page may leave the app: web pages and mail only.
+bool opensOutside(Uri uri) => const {'http', 'https', 'mailto'}.contains(uri.scheme);
+
 /// A pairing code shown in Vicar under Settings → Phone app.
 class PairingLink {
   PairingLink({required this.server, required this.code, this.fingerprint});

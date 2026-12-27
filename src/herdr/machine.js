@@ -5,6 +5,7 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { herdrRequest, herdrSubscribe } from './rpc.js';
+import { readScreen } from './pane.js';
 import { isDialog, parseQuestion } from './question.js';
 import { createTransport } from './transports.js';
 import { logger } from '../log.js';
@@ -37,7 +38,7 @@ function entries(list, id) {
       return out;
     });
 }
-const TEXT_FIELDS = ['agent', 'agent_status', 'cwd', 'foreground_cwd', 'label', 'name', 'pane_id', 'tab_id', 'terminal_title', 'terminal_title_stripped', 'workspace_id'];
+const TEXT_FIELDS = ['agent', 'agent_status', 'cwd', 'foreground_cwd', 'label', 'name', 'pane_id', 'tab_id', 'terminal_id', 'terminal_title', 'terminal_title_stripped', 'workspace_id'];
 
 export class Machine extends EventEmitter {
   /**
@@ -55,7 +56,7 @@ export class Machine extends EventEmitter {
     this.error = null;
     this.errorCode = null;
     this.info = {};
-    this.snapshot = EMPTY_SNAPSHOT();
+    this.all = EMPTY_SNAPSHOT();
     this.prompts = new Map(); // paneId -> what Vicar sent it, newest last
     // Panes showing a dialog herdr does not report as blocked (Antigravity
     // CLI's file edit approval): paneId -> herdr's own status meanwhile.
@@ -69,6 +70,16 @@ export class Machine extends EventEmitter {
     this.refreshTimer = null;
     this.pollTimer = null;
     this.wake = null;
+  }
+
+  /** What herdr shows, without the panes that work on another machine (remotes.js). */
+  get snapshot() {
+    return this.panes ? this.panes.part(this.all, null) : this.all;
+  }
+
+  /** Every agent name herdr has given out here. */
+  get agentNames() {
+    return this.all.agents.map((a) => a.name).filter(Boolean);
   }
 
   makeTransport() {
@@ -204,14 +215,15 @@ export class Machine extends EventEmitter {
   async refresh() {
     const res = await this.call('session.snapshot', {});
     const snap = res?.snapshot ?? EMPTY_SNAPSHOT();
-    const prev = new Map(this.snapshot.agents.map((a) => [a.pane_id, a]));
-    this.snapshot = {
+    const prev = new Map(this.all.agents.map((a) => [a.pane_id, a]));
+    this.all = {
       workspaces: entries(snap.workspaces, 'workspace_id'),
       tabs: entries(snap.tabs, 'tab_id'),
       panes: entries(snap.panes, 'pane_id'),
       agents: entries(snap.agents, 'pane_id'),
     };
-    for (const a of this.snapshot.agents) {
+    this.panes?.prune(this.all.panes);
+    for (const a of this.all.agents) {
       const before = prev.get(a.pane_id);
       // A status event still looking at the screen decides this one.
       if (before && this.statusQueue.has(a.pane_id)) {
@@ -225,14 +237,14 @@ export class Machine extends EventEmitter {
       }
       if (before && before.agent_status !== a.agent_status) this.emitTransition(a, before.agent_status, a.agent_status);
     }
-    for (const id of [...this.dialogs.keys()]) if (!this.snapshot.agents.some((a) => a.pane_id === id)) this.dialogs.delete(id);
+    for (const id of [...this.dialogs.keys()]) if (!this.all.agents.some((a) => a.pane_id === id)) this.dialogs.delete(id);
     this.emit('change');
     await this.syncStatusSubscription();
   }
 
   setAgentStatus(agent, status) {
     agent.agent_status = status;
-    const pane = this.snapshot.panes.find((p) => p.pane_id === agent.pane_id);
+    const pane = this.all.panes.find((p) => p.pane_id === agent.pane_id);
     if (pane) pane.agent_status = status;
   }
 
@@ -241,7 +253,7 @@ export class Machine extends EventEmitter {
     const held = this.dialogs.get(paneId);
     if (held === undefined) return;
     this.dialogs.delete(paneId);
-    const agent = this.snapshot.agents.find((a) => a.pane_id === paneId);
+    const agent = this.all.agents.find((a) => a.pane_id === paneId);
     if (!agent || agent.agent_status !== 'blocked') return;
     this.setAgentStatus(agent, held);
     this.emitTransition(agent, 'blocked', held);
@@ -255,7 +267,7 @@ export class Machine extends EventEmitter {
   /** herdr only reports status changes per pane, so subscribe for every agent pane. */
   async syncStatusSubscription() {
     if (!this.transport) return;
-    const panes = this.snapshot.agents.map((a) => a.pane_id).sort();
+    const panes = this.all.agents.map((a) => a.pane_id).sort();
     const key = panes.join(',');
     if (key === this.statusPaneKey) return;
     this.statusSub?.close();
@@ -280,7 +292,7 @@ export class Machine extends EventEmitter {
   onStatusEvent(data) {
     const paneId = data.pane_id;
     const to = data.agent_status;
-    if (typeof to !== 'string' || !to || !this.snapshot.agents.some((a) => a.pane_id === paneId)) return this.scheduleRefresh();
+    if (typeof to !== 'string' || !to || !this.all.agents.some((a) => a.pane_id === paneId)) return this.scheduleRefresh();
     // One pane's events in order: a look at its screen may sit between them.
     const next = (this.statusQueue.get(paneId) ?? Promise.resolve()).then(() => this.applyStatus(paneId, to)).catch((err) => this.log.debug('status', err.message));
     this.statusQueue.set(paneId, next);
@@ -289,7 +301,7 @@ export class Machine extends EventEmitter {
   }
 
   async applyStatus(paneId, to) {
-    const find = () => this.snapshot.agents.find((a) => a.pane_id === paneId);
+    const find = () => this.all.agents.find((a) => a.pane_id === paneId);
     if (!find()) return;
     if (this.dialogs.has(paneId)) {
       if (this.dialogs.get(paneId) === to) return;
@@ -318,9 +330,8 @@ export class Machine extends EventEmitter {
 
   /** Whether the bottom of a pane is a dialog (options, a highlight, key hints). */
   async showsDialog(paneId) {
-    const read = (format) => this.call('pane.read', { pane_id: paneId, source: 'visible', format }).then((r) => r.read?.text ?? '');
     try {
-      const [text, ansi] = await Promise.all([read('text'), read('ansi')]);
+      const { text, ansi } = await readScreen(this, paneId);
       return isDialog(parseQuestion(text, ansi));
     } catch {
       return false;

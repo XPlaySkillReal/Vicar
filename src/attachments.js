@@ -14,24 +14,21 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { spawn } from 'node:child_process';
 import { DATA_DIR } from './config.js';
+import { runCapture } from './herdr/transports.js';
+import { httpError } from './http/http.js';
 import { shQuote, shWrap } from './shell.js';
 import { tr } from '../web/js/i18n.js';
 
 export const MAX_BYTES = 25 * 1024 * 1024;
 export const MAX_FILES = 10;
+const MAX_KEPT = 1024 ** 3; // all files together
+const MAX_UPLOADS = 10; // at a time
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 const KEEP_DAYS = 7;
 const ID_RE = /^[a-f0-9]{12}$/;
 /** Shown in the page as pictures; anything else is only offered as a download. */
 export const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-function fail(status, message) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
 
 /** A file name that is safe on every system and unambiguous in a prompt. */
 export function safeName(name) {
@@ -57,7 +54,7 @@ function cleanType(type) {
 export function attachmentIds(value) {
   const list = (Array.isArray(value) ? value : value ? [value] : []).flatMap((v) => String(v).split(/[\s,]+/)).filter(Boolean);
   const ids = [...new Set(list)];
-  if (ids.length > MAX_FILES) throw fail(400, tr('At most {n} files per message.', { n: MAX_FILES }));
+  if (ids.length > MAX_FILES) throw httpError(400, tr('At most {n} files per message.', { n: MAX_FILES }));
   return ids;
 }
 
@@ -70,9 +67,11 @@ export function withAttachments(text, placed) {
 }
 
 export class Attachments {
-  constructor({ dir = path.join(DATA_DIR, 'attachments'), maxBytes = MAX_BYTES, keepMs = KEEP_MS, now = Date.now } = {}) {
+  constructor({ dir = path.join(DATA_DIR, 'attachments'), maxBytes = MAX_BYTES, maxKept = MAX_KEPT, keepMs = KEEP_MS, now = Date.now } = {}) {
     this.dir = dir;
     this.maxBytes = maxBytes;
+    this.maxKept = maxKept;
+    this.uploads = 0;
     this.keepMs = keepMs;
     this.now = now;
   }
@@ -80,6 +79,25 @@ export class Attachments {
   /** Store an upload (a readable stream). Resolves with its description. */
   async receive(stream, { name, type } = {}) {
     this.prune();
+    if (this.uploads >= MAX_UPLOADS) throw httpError(429, tr('Too many uploads at once. Try again in a moment.'));
+    // Those under way count as full ones.
+    if (this.kept() + (this.uploads + 1) * this.maxBytes > this.maxKept) throw httpError(507, tr('There is no room for more files. Vicar forgets them after a week.'));
+    this.uploads += 1;
+    try {
+      return await this.store(stream, { name, type });
+    } finally {
+      this.uploads -= 1;
+    }
+  }
+
+  /** Bytes of all files that are here. */
+  kept() {
+    let sum = 0;
+    for (const id of fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : []) sum += this.get(id)?.size ?? 0;
+    return sum;
+  }
+
+  async store(stream, { name, type }) {
     const id = crypto.randomBytes(6).toString('hex');
     const folder = path.join(this.dir, id);
     await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
@@ -92,13 +110,13 @@ export class Attachments {
         async function* counted(chunks) {
           for await (const chunk of chunks) {
             meta.size += chunk.length;
-            if (meta.size > maxBytes) throw fail(413, tr('That file is too big (at most {mb} MB).', { mb: Math.round(maxBytes / 1048576) }));
+            if (meta.size > maxBytes) throw httpError(413, tr('That file is too big (at most {mb} MB).', { mb: Math.round(maxBytes / 1048576) }));
             yield chunk;
           }
         },
         out,
       );
-      if (!meta.size) throw fail(400, tr('That file is empty.'));
+      if (!meta.size) throw httpError(400, tr('That file is empty.'));
       await fsp.writeFile(path.join(folder, 'meta.json'), JSON.stringify(meta), { mode: 0o600 });
     } catch (err) {
       out.destroy();
@@ -124,7 +142,7 @@ export class Attachments {
   /** The stored files for these ids; throws if one is gone. */
   resolve(ids) {
     return ids.map((id) => this.get(id) ?? (() => {
-      throw fail(400, tr('An attached file is no longer there (Vicar keeps them for a week). Attach it again.'));
+      throw httpError(400, tr('An attached file is no longer there (Vicar keeps them for a week). Attach it again.'));
     })());
   }
 
@@ -251,60 +269,9 @@ async function putRemote(machine, dir, name, data) {
 
 /** Run a sh script on a machine Vicar reaches over SSH, with `input` on stdin. */
 function runOn(machine, script, input, timeoutMs = 120000) {
+  if (machine.kind === 'remote') return machine.exec(script, { input, timeoutMs });
   const transport = machine.transport;
-  if (transport?.client) return execSsh2(transport.client, shWrap(script), input, timeoutMs);
-  if (machine.kind === 'openssh' && transport?.def?.target) {
-    const child = spawn('ssh', [...transport.baseArgs(), transport.def.target, shWrap(script)], { stdio: ['pipe', 'pipe', 'pipe'] });
-    return collect(child, input, timeoutMs);
-  }
+  if (transport?.client) return transport.exec(shWrap(script), timeoutMs, input);
+  if (machine.kind === 'openssh' && transport?.def?.target) return runCapture('ssh', [...transport.baseArgs(), transport.def.target, shWrap(script)], timeoutMs, input);
   return Promise.reject(new Error(tr('{machine} is not connected.', { machine: machine.label })));
-}
-
-function execSsh2(client, command, input, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    client.exec(command, (err, ch) => {
-      if (err) return reject(err);
-      let out = '';
-      let errOut = '';
-      let code = null;
-      const timer = setTimeout(() => {
-        ch.close();
-        reject(new Error('Copying the file timed out'));
-      }, timeoutMs);
-      ch.setEncoding('utf8');
-      ch.stderr.setEncoding('utf8');
-      ch.on('data', (d) => (out = (out + d).slice(-10000)));
-      ch.stderr.on('data', (d) => (errOut = (errOut + d).slice(-10000)));
-      ch.on('exit', (c) => (code = c));
-      ch.on('close', () => {
-        clearTimeout(timer);
-        if (code === 0 || code === null) resolve(out);
-        else reject(new Error(errOut.trim() || `exit ${code}`));
-      });
-      ch.end(input);
-    });
-  });
-}
-
-function collect(child, input, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let out = '';
-    let errOut = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => (out = (out + d).slice(-10000)));
-    child.stderr.on('data', (d) => (errOut = (errOut + d).slice(-10000)));
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(out);
-      else reject(new Error(errOut.trim() || `exit ${code}`));
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-  });
 }

@@ -10,7 +10,7 @@
 // - The note is on disk with herdr's counter of status changes, so a restart
 //   neither brings back what you read nor hides what finished meanwhile.
 
-import { paths, readJson, writeFileAtomic } from '../config.js';
+import { paths, readKept, writeFileAtomic } from '../config.js';
 import { logger } from '../log.js';
 
 const log = logger('unread');
@@ -22,7 +22,7 @@ export class Unread {
     this.notes = new Map(); // session id -> { unread, seq }
     this.old = new Set(); // read from disk, not yet compared with herdr
     try {
-      for (const [id, n] of Object.entries(readJson(file, {}))) {
+      for (const [id, n] of Object.entries(readKept(file, {}, (v) => v && typeof v === 'object'))) {
         this.notes.set(id, { unread: Boolean(n.unread), seq: n.seq ?? null });
         this.old.add(id);
       }

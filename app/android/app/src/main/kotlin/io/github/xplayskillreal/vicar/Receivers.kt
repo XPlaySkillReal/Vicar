@@ -1,9 +1,11 @@
 package io.github.xplayskillreal.vicar
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import org.json.JSONObject
 
 /** A button on a notification: answer a question or a confirmation without opening the app. */
@@ -24,6 +26,11 @@ class ActionReceiver : BroadcastReceiver() {
         val action = try {
             JSONObject(intent.getStringExtra(EXTRA_ACTION) ?: return)
         } catch (_: Exception) {
+            return
+        }
+        // Android 12 asks for the unlock itself (setAuthenticationRequired), older ones do not.
+        if (Build.VERSION.SDK_INT < 31 && ctx.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) {
+            Notifications.failed(ctx, key, title, view, ctx.getString(R.string.unlock_first))
             return
         }
         val pending = goAsync()

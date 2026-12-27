@@ -15,6 +15,7 @@ import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
+import { shQuote as quote } from '../src/shell.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const UNENCRYPTED = 'The desktop app only connects over https. Leave VICAR_TLS on, or set VICAR_URL=https://… to the address of your TLS proxy.';
@@ -48,8 +49,6 @@ export function probe({ host, port, servername }) {
     });
   });
 }
-
-const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** The script. Everything is in functions and starts on the last line, so half a download does nothing. */
 export function installScript({ url, pem, binary, icon, arch }) {

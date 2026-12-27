@@ -42,6 +42,22 @@ export function heldAnswer(text, language = 'en') {
   return plain === 'yes' ? 'send' : plain === 'no' ? 'discard' : null;
 }
 
+// "Decide yourself", as an answer to a question about a task.
+const YOURS = ['decide yourself', 'you decide', 'your choice', 'up to you', 'entscheide selbst', 'entscheide du', 'entscheid du', 'entscheid selbst', 'du entscheidest', 'deine entscheidung', 'such dir was aus'];
+
+/**
+ * Whether these words are nothing but an answer to a question with these
+ * options: one of them, its number, or "you decide".
+ */
+export function picksOption(text, options) {
+  const bare = (t) => String(t ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+  const said = bare(text);
+  if (!said) return false;
+  if (YOURS.includes(said) || options.some((o) => bare(o) === said)) return true;
+  const number = /^(?:(?:option|number|nummer) )?(\d)$/.exec(said);
+  return Boolean(number) && Number(number[1]) >= 1 && Number(number[1]) <= options.length;
+}
+
 const any = (words) => `(?:${words.join('|')})(?= |$)`;
 
 /**
