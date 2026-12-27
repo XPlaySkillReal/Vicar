@@ -145,7 +145,7 @@ export class Host extends EventEmitter {
     'thread.create': async (p) => {
       const def = this.agents.get(p.agent);
       const cwd = p.via ? p.cwd : path.resolve(expandHome(String(p.cwd ?? '')) || '/');
-      if (!p.via && !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`There is no folder ${cwd}`);
+      if (!p.via && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder ${cwd}`);
       const mode = fitting(def, p.mode ?? 'auto');
       const now = Date.now();
       const keep = ['title', 'model', 'effort', 'mode', 'plan', 'fast', 'parent', 'origin', 'toolkit', 'system', 'allowed', 'disallowed', 'autoContinue', 'role', 'copy', 'via', 'systemKey'];

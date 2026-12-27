@@ -325,3 +325,12 @@ test('stopped before the agent got the message: it never gets it', async () => {
   assert.deepEqual([drivers[0].got, host.threads.get(id).meta.lastState], [['one'], 'interrupted']);
   host.close();
 });
+
+test('a thread that works on another machine does not need its folder here', async () => {
+  const { host } = world();
+  const via = { id: 'box', command: ['enter', 'conf', '/srv/only-there'], args: [] };
+  const t = await host.call('thread.create', { agent: 'fake', cwd: '/srv/only-there', via });
+  assert.equal(t.cwd, '/srv/only-there');
+  await assert.rejects(host.call('thread.create', { agent: 'fake', cwd: '/srv/only-there' }), /There is no folder \/srv\/only-there/);
+  host.close();
+});
