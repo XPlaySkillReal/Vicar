@@ -47,7 +47,7 @@ export class Memory extends EventEmitter {
     super();
     this.settings = settings;
     this.fleet = fleet;
-    this.isCopy = () => false; // works in a copy of a project (worktrees.js), which is none of its own
+    this.projectOf = (_machineId, cwd) => cwd; // the project a folder belongs to (fleet/projects.js); null: not known yet
     ensureDir(DIR);
     for (const f of [FILES.journal, FILES.ledger]) endLine(f);
     this.items = readKept(FILES.items, { items: [] }, holdsList('items')).items;
@@ -282,6 +282,29 @@ export class Memory extends EventEmitter {
     this.projectsDirty = true;
   }
 
+  /** Folders learned as projects that belong to another one (a worktree, a folder inside) become part of it. */
+  joinProjects() {
+    const before = this.projects;
+    const joined = new Map();
+    for (const old of before) {
+      const cwd = this.projectOf(old.machineId, old.cwd) ?? old.cwd;
+      const p = cwd === old.cwd ? old : { ...old, cwd, key: `${old.machineId}:${cwd}`, name: cwd.split('/').filter(Boolean).pop() ?? old.name };
+      const same = joined.get(p.key);
+      if (!same) {
+        joined.set(p.key, p === old ? old : { ...p, agents: { ...p.agents } });
+        continue;
+      }
+      const agents = { ...same.agents };
+      for (const [k, n] of Object.entries(p.agents ?? {})) agents[k] = (agents[k] ?? 0) + n;
+      joined.set(p.key, { ...same, agents, seen: same.seen + p.seen, createdAt: Math.min(same.createdAt ?? Infinity, p.createdAt ?? Infinity), lastSeen: Math.max(same.lastSeen ?? 0, p.lastSeen ?? 0) });
+    }
+    const now = [...joined.values()];
+    if (now.length === before.length && now.every((p, i) => p === before[i])) return;
+    this.projects = now;
+    this.saveProjects();
+    this.emit('change');
+  }
+
   /** Called on fleet changes: every agent session teaches where projects live. */
   observeFleet(sessions) {
     const before = this.projects.length;
@@ -289,9 +312,10 @@ export class Memory extends EventEmitter {
       const seenKey = `${s.id}|${s.cwd}`;
       this.seenSessions ??= new Set();
       if (this.seenSessions.has(seenKey)) continue;
+      const cwd = s.cwd && this.projectOf(s.machineId, s.cwd);
+      if (s.cwd && !cwd) continue; // next time
       this.seenSessions.add(seenKey);
-      if (this.isCopy(s)) continue;
-      this.learnProject({ machineId: s.machineId, machine: s.machine, cwd: s.cwd, agent: s.agent });
+      this.learnProject({ machineId: s.machineId, machine: s.machine, cwd, agent: s.agent });
     }
     if (this.projectsDirty) {
       this.projectsDirty = false;

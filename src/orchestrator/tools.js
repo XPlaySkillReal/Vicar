@@ -5,7 +5,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readChanges, readCommit } from '../fleet/changes.js';
 import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
-import { worktreeNote } from '../fleet/worktrees.js';
+import { inside, worktreeNote } from '../fleet/worktrees.js';
 import { shFolder } from '../shell.js';
 import { splitDiff } from '../../web/js/git-diff.js';
 import { tr } from '../../web/js/i18n.js';
@@ -22,6 +22,7 @@ const COMMAND_MS = 120_000;
 
 function threadLine(s) {
   const parts = [s.id, s.agent, s.name ? `"${s.name}"` : null, s.status, `machine ${s.machine}`, s.cwd];
+  if (s.root && s.root !== s.cwd) parts.push(`project ${s.project}`);
   if (s.branch) parts.push(`branch ${s.branch}`);
   if (s.error) parts.push(`error: ${s.error.slice(0, 120)}`);
   if (s.settled) parts.push('settled');
@@ -254,6 +255,7 @@ const IMPL = {
     const cold = args.anyway || args.now ? null : coldThread(thread, s);
     if (cold) return notSent(cold);
     const deliver = async (words) => {
+      await ctx.worktrees?.restore(machine, s.cwd);
       const { text, note, files } = await withFiles(words, args.attachments, ctx.attachments, machine, s.cwd);
       // Before the message: the agent may be done by the time the call returns.
       const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt });
@@ -270,7 +272,7 @@ const IMPL = {
     if (!ctx.souffleur?.covers(s.agent)) return deliver(args.prompt);
     // Prompt rules are on: improve the text first, in order per thread.
     return ctx.souffleur.inOrder(s.id, async () => {
-      const prepared = await ctx.souffleur.prepare({ text: args.prompt, cwd: s.cwd, place: `${machine.id}:${s.cwd}`, signal: ctx.signal });
+      const prepared = await ctx.souffleur.prepare({ text: args.prompt, cwd: s.cwd, project: s.root, place: `${machine.id}:${s.cwd}`, signal: ctx.signal });
       if (ctx.signal?.aborted) throw new Error('The user stopped this before it was sent.');
       const session = { id: s.id, label: labelOf(s) };
       if (prepared.mode === 'question') {
@@ -307,7 +309,7 @@ const IMPL = {
     let words = String(input.prompt ?? '');
     let prepared = null;
     if (words.trim() && souffleur?.covers(agent)) {
-      prepared = await souffleur.prepare({ text: words, cwd, place: `${machine.id}:${cwd}`, signal });
+      prepared = await souffleur.prepare({ text: words, cwd, project: fleet.projectOf?.(machine.id, cwd) ?? cwd, place: `${machine.id}:${cwd}`, signal });
       if (signal?.aborted) throw new Error('The user stopped this before it was started.');
       if (prepared.mode === 'question') {
         souffleur.finish(prepared, { session: { id: '', label } });
@@ -504,9 +506,10 @@ const IMPL = {
 /** Delete a thread, what waits for it and the copy of the project it had, if nothing is lost with that. */
 export async function removeThread({ tasks, worktrees }, { machine, thread, id, keepCopy = false }) {
   const copy = thread.copy && worktrees?.of(machine.id, thread.copy.path);
-  const shared = copy && [...machine.threads.values()].some((t) => t.id !== thread.id && t.copy?.path === copy.path);
+  const shared = copy && [...machine.threads.values()].some((t) => t.id !== thread.id && (t.copy?.path === copy.path || inside(t.cwd, copy.path)));
   await machine.call('thread.delete', { thread: thread.id });
   tasks?.closed(id);
+  if (copy && keepCopy) worktrees.keep?.(copy);
   if (!copy || shared || keepCopy) return null;
   await sleep(500); // its processes are ending
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));

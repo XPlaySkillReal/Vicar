@@ -1,7 +1,7 @@
 // Ctrl+F: type a few letters of a thread or an action, Enter goes there.
 
 import { h, clear, icon } from './dom.js';
-import { allThreads, agentName, folderName, threadState, threadTitle } from './store.js';
+import { allThreads, agentName, threadState, threadTitle, projectName } from './store.js';
 import { needing, rank, threadFields } from './find.js';
 import { agentBadge } from './views/parts.js';
 import { tr } from './i18n.js';
@@ -18,7 +18,7 @@ export function openSwitcher({ navigate, actions }) {
   const items = [
     ...[...first, ...threads.filter((t) => !first.includes(t))].map((t) => ({
       title: threadTitle(t),
-      sub: [folderName(t.cwd), agentName(t.agent), t.machine.label].filter(Boolean).join(' · '),
+      sub: [projectName(t), agentName(t.agent), t.machine.label].filter(Boolean).join(' · '),
       fields: threadFields(t),
       mark: agentBadge(t.agent),
       end: h(`span.dot.${threadState(t)}`),

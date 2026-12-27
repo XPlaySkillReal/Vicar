@@ -22,6 +22,7 @@ export const paths = {
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
   worktrees: path.join(DATA_DIR, 'worktrees.json'),
+  projects: path.join(DATA_DIR, 'projects.json'),
   historyDir: path.join(DATA_DIR, 'history'),
   remoteDir: path.join(DATA_DIR, 'remote'),
   souffleurDir: path.join(DATA_DIR, 'souffleur'),

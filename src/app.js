@@ -18,7 +18,8 @@ import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './atta
 import { Usage } from './fleet/usage.js';
 import { commitChanges, discardFile, readChanges, readCommit } from './fleet/changes.js';
 import { Overlap } from './fleet/overlap.js';
-import { Worktrees, worktreeNote } from './fleet/worktrees.js';
+import { Projects } from './fleet/projects.js';
+import { Worktrees, inside, worktreeNote } from './fleet/worktrees.js';
 import { History, perDay } from './orchestrator/history.js';
 import { checkPlan, removeThread } from './orchestrator/tools.js';
 import { mayInterrupt } from '../web/js/quiet.js';
@@ -85,9 +86,12 @@ export async function createApp() {
   });
   const memory = new Memory({ settings, fleet });
   const worktrees = new Worktrees();
-  memory.isCopy = (s) => Boolean(worktrees.of(s.machineId, s.cwd));
+  const projects = new Projects({ fleet, worktrees });
+  fleet.projectOf = (machineId, cwd) => projects.of(machineId, cwd);
+  memory.projectOf = (machineId, cwd) => (projects.sure(machineId, cwd) ? projects.of(machineId, cwd) : null);
+  fleet.beforeWork = (machine, thread) => worktrees.restore(machine, thread.cwd);
   const overlap = new Overlap({ fleet });
-  const usage = new Usage({ fleet });
+  const usage = new Usage({ fleet, projects });
   const attachments = new Attachments();
   // Where the orchestrator runs, Claude Code is signed in.
   const engine = claudeEngine({ machine: () => orchestrator.brain.machine(), model: () => settings.get().souffleur.model || 'sonnet' });
@@ -159,7 +163,20 @@ export async function createApp() {
       hub.broadcastText(data);
     }
     memory.observeFleet(sessions);
+    projects.learn([...sessions, ...memory.projects, ...schedules.items.map((s) => ({ machineId: s.machine || LOCAL_ID, cwd: s.cwd }))]).catch((err) => log.warn(err.message));
   });
+  projects.on('change', () => {
+    fleet.scheduleChange();
+    hub.broadcast({ type: 'schedules', schedules: scheduleList() });
+  });
+  for (const ev of ['change', 'asked']) {
+    projects.on(ev, () => {
+      memory.joinProjects();
+      memory.observeFleet(fleet.sessions());
+    });
+  }
+  // Copies nobody needs any more go by themselves, if nothing is lost with that.
+  worktrees.watch({ fleet, wanted: (machineId, dir) => [...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir)) });
   for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
   }
@@ -322,7 +339,8 @@ export async function createApp() {
     close: closeSession,
     obstacle: nearLimit,
   });
-  schedules.on('change', (list) => hub.broadcast({ type: 'schedules', schedules: list }));
+  const scheduleList = () => schedules.list().map((s) => ({ ...s, project: projects.of(s.machine || LOCAL_ID, s.cwd) }));
+  schedules.on('change', () => hub.broadcast({ type: 'schedules', schedules: scheduleList() }));
   schedules.on('trouble', ({ schedule, state, text, paused }) => {
     const title = state === 'failed' ? tr('A scheduled task failed') : tr('A scheduled task was skipped');
     const body = [text, paused ? tr('It is paused now, after three failures in a row.') : '', schedule.prompt.slice(0, 120)].filter(Boolean).join('\n');
@@ -497,7 +515,7 @@ export async function createApp() {
       unlocked: vault.unlocked,
       tasks: tasks.recent(),
       usage: usage.list(),
-      schedules: schedules.list(),
+      schedules: scheduleList(),
       plans: plans.list(),
       overlaps: overlap.list(),
       transcript: orchestrator.transcript.slice(-80),
@@ -735,7 +753,12 @@ export async function createApp() {
     }
   }));
   // Conversations with the agents there from outside of Vicar, and going on with one here.
-  r.on('GET', '/api/machines/:id/past', async (ctx) => ({ items: (await onMachine(ctx.params.id, (m) => m.call('past.list'))).slice(0, 300) }));
+  r.on('GET', '/api/machines/:id/past', async (ctx) => {
+    const machineId = ctx.params.id;
+    const items = (await onMachine(machineId, (m) => m.call('past.list'))).slice(0, 300);
+    await projects.learn(items.map((s) => ({ machineId, cwd: s.cwd })));
+    return { items: items.map((s) => ({ ...s, project: projects.of(machineId, s.cwd) })) };
+  });
   r.on('POST', '/api/machines/:id/past', async (ctx) => {
     const { mode, continueAfterLimit } = settings.get().sessions;
     const { agent, session } = texts(ctx.body, ['agent', 'session']);
@@ -846,7 +869,12 @@ export async function createApp() {
   // What was done and said (orchestrator/history.js), and what the orchestrator ran (audit.js).
   const page = (ctx) => ({ query: String(ctx.query.get('q') ?? '').slice(0, 200), before: Number(ctx.query.get('before')) || undefined, since: Number(ctx.query.get('since')) || undefined, outcome: ctx.query.get('outcome') || null });
   const kept = (ctx) => (ctx.query.get('type') === 'talk' ? 'talk' : 'task');
-  r.on('GET', '/api/history', (ctx) => history.find({ ...page(ctx), type: kept(ctx) }));
+  r.on('GET', '/api/history', async (ctx) => {
+    const found = history.find({ ...page(ctx), type: kept(ctx) });
+    const at = (t) => fleet.findMachine(t.machine)?.id ?? null;
+    await projects.learn(found.items.filter((t) => t.cwd).map((t) => ({ machineId: at(t), cwd: t.cwd })));
+    return { ...found, items: found.items.map((t) => (t.cwd ? { ...t, project: projects.of(at(t), t.cwd) } : t)) };
+  });
   r.on('GET', '/api/history/days', (ctx) => {
     const all = { ...page(ctx), limit: Infinity };
     const zone = String(ctx.query.get('zone') ?? '');
@@ -930,6 +958,7 @@ export async function createApp() {
     const ids = attachmentIds(body.attachments);
     const said = String(body.text ?? '');
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
+    await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
     return machine.call('thread.send', { thread: thread.id, text, show: said, files: placed.map(({ id, name, type }) => ({ id, name, type })), steer: body.steer === true, source: 'user' });
@@ -1008,7 +1037,7 @@ export async function createApp() {
   r.on('GET', '/api/threads/:id/worktree', threadCall(async ({ machine, thread }) => {
     const copy = thread.copy && worktrees.of(machine.id, thread.copy.path);
     const now = copy && (await worktrees.look(machine, copy).catch(() => ({ dirty: true, commits: 0 })));
-    return { worktree: now ? { path: copy.path, branch: copy.branch, ...now } : null };
+    return { worktree: now ? { path: copy.path, branch: copy.branch, dirty: now.dirty, commits: now.commits } : null };
   }));
 
   // Tasks
@@ -1235,6 +1264,7 @@ export async function createApp() {
   async function shutdown() {
     overlap.stop();
     schedules.stop();
+    worktrees.stop();
     plans.stop();
     clearInterval(limitsTimer);
     reflector.stop();

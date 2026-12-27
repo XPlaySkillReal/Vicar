@@ -4,16 +4,19 @@
 import { h, clear, icon } from '../dom.js';
 import { get } from '../api.js';
 import { menuItem, menuLine, menuTitle, popover } from '../menu.js';
-import { allThreads, folderName, state, tildify } from '../store.js';
+import { allThreads, folderName, projectOf, state, tildify } from '../store.js';
 import { tr } from '../i18n.js';
 
-/** [{ machine, cwd }] of the threads, the one used last first. */
+/** The project a folder belongs to, as far as a thread there tells; else the folder. */
+export const projectAt = (machine, cwd) => projectOf(allThreads().find((t) => t.machine.id === machine && t.cwd === cwd) ?? { cwd });
+
+/** [{ machine, cwd }] of the threads' projects, the one used last first. */
 export function projects(threads = allThreads()) {
   const seen = new Map();
   for (const t of threads) {
-    if (t.copy) continue; // a copy of a project is no project
-    const key = `${t.machine.id}\n${t.cwd}`;
-    if (!seen.has(key)) seen.set(key, { machine: t.machine, cwd: t.cwd });
+    const cwd = projectOf(t);
+    const key = `${t.machine.id}\n${cwd}`;
+    if (!seen.has(key)) seen.set(key, { machine: t.machine, cwd });
   }
   return [...seen.values()];
 }
@@ -65,7 +68,9 @@ export function folderPicker({ get: now, set }) {
   el.update = () => {
     const { machine, cwd } = now();
     const m = state.fleet.tree.find((x) => x.id === machine);
-    clear(el, icon('folder'), h('span', { title: cwd }, cwd ? folderName(cwd) : tr('Choose a folder')), m && state.fleet.tree.length > 1 ? h('span.faint', m.label) : null, icon('chevron'));
+    const root = cwd && projectAt(machine, cwd);
+    // In a folder of a project: both, for this is where the agent starts.
+    clear(el, icon('folder'), h('span', { title: cwd }, cwd ? folderName(root) : tr('Choose a folder')), root !== cwd ? h('span.faint', folderName(cwd)) : null, m && state.fleet.tree.length > 1 ? h('span.faint', m.label) : null, icon('chevron'));
   };
   el.update();
   return el;

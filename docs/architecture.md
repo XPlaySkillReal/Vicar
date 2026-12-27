@@ -82,7 +82,7 @@ Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), sin
 
 ## The web UI
 
-Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message.
+Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and project, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message.
 
 ## Orchestrator
 
@@ -140,7 +140,8 @@ When the orchestrator gives out work, a task is recorded (`data/tasks.json`). Th
 ## Changes, copies, overlaps
 
 - `fleet/changes.js` reads a folder's changes and hands out a hash of what it read (`seen`). Commit and discard send it back, and nothing happens if the folder looks different by then. Discarding goes through `git stash push`. The orchestrator can read changes, but has no tool to commit or discard.
-- `fleet/worktrees.js` gives a thread its own git worktree (`<project>-worktrees/<name>`, branch `vicar/<name>`) and takes it away when the thread is deleted. It never forces: git refuses to remove one with uncommitted changes.
+- `fleet/worktrees.js` gives a thread its own git worktree (`<project>-worktrees/<name>`, branch `vicar/<name>`) and takes it away when the thread is deleted. It never forces: one with uncommitted changes, commits on no branch or ignored files that exist nowhere else stays (`look`). Every ten minutes `clean` looks for copies nobody needs: one without a thread goes, and one whose work is merged goes after an hour of rest, when no process works in it. The next message to its thread makes it again (`restore`). Branches stay until they are merged. Worktrees Vicar did not make are never touched.
+- `fleet/projects.js` says which project a folder belongs to: the main checkout for a worktree, a submodule or a folder inside, and outside git the nearest folder above with a project file. The server adds it as `project` to threads, usage, history, schedules and earlier conversations, and the UI groups by it (`projectOf` in `store.js`).
 - `fleet/overlap.js` finds agents working in the same checkout. A worktree is a checkout of its own.
 
 ## Automations
@@ -207,6 +208,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 | `tasks.json` | recent delegated tasks |
 | `history/` | all tasks with their answers and the conversation, one file per month |
 | `worktrees.json` | the copies of projects Vicar made for threads |
+| `projects.json` | which project each folder belongs to, per machine |
 | `remote/` | machines whose agents run here: keys and host keys |
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `memory/` | items, projects, journal, ledger |

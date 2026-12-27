@@ -7,7 +7,7 @@ import { get, del } from '../api.js';
 import { ownZone } from '../clock.js';
 import { OUTCOME_ORDER, auditOutcome, taskOutcome } from '../outcomes.js';
 import { niceMax } from '../usage-sums.js';
-import { findThread, folderName, threadState, tildify } from '../store.js';
+import { findThread, threadState, tildify, projectName } from '../store.js';
 import { markdown } from '../markdown.js';
 import { dialog } from '../dialog.js';
 import { toastError } from '../toast.js';
@@ -236,7 +236,7 @@ export class HistoryView {
         'div.hist-meta',
         group === 'done' ? null : h('span.hist-word', { class: group }, word),
         there ? h('button.link', { type: 'button', title: tr('Open thread'), onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(t.session)}`) }, t.label ?? tr('Open thread')) : t.label ? h('span', t.label) : null,
-        t.cwd ? h('span', { title: tildify(t.cwd) }, icon('folder'), folderName(t.cwd)) : null,
+        t.cwd ? h('span', { title: tildify(t.cwd) }, icon('folder'), projectName(t)) : null,
         t.machine ? h('span', icon('server'), t.machine) : null,
         t.endedAt ? h('span', { title: tr('took {time}', { time: duration(t.endedAt - t.at) }) }, icon('clock'), duration(t.endedAt - t.at)) : null,
       ),

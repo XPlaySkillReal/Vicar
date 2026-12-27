@@ -26,6 +26,9 @@ export const statusOf = (t) => (t.status === 'waiting' ? 'blocked' : t.status ==
 /** Methods that answer with the thread as it is now. */
 const GIVES_THREAD = new Set(['thread.create', 'thread.adopt', 'thread.get', 'thread.update', 'thread.implement']);
 
+/** Methods after which its agent works in the thread's folder. */
+const STARTS_WORK = new Set(['thread.send', 'thread.sendQueued', 'thread.implement', 'thread.compact']);
+
 export class Machine extends EventEmitter {
   constructor(def, { resolveKey, transport } = {}) {
     super();
@@ -169,6 +172,7 @@ export class Machine extends EventEmitter {
 
   async call(method, params, opts) {
     if (!this.client || this.client.closed) throw new HostError('offline', tr('{machine} is not connected.', { machine: this.label }));
+    if (STARTS_WORK.has(method) && this.all.has(params?.thread)) await this.beforeWork?.(this.all.get(params.thread));
     const res = await this.client.call(method, params, opts);
     // Known here at once, not only with its next event: whoever asked may go on with it right away.
     if (GIVES_THREAD.has(method) && res?.id && res.agent) this.onThread(res);

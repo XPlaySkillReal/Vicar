@@ -61,6 +61,8 @@ test('a thread in a copy of the project; deleting it takes the copy along', asyn
   const params = world.get(body.thread).meta;
   assert.equal(params.cwd, `${shop}-worktrees/own`);
   await until(() => !world.get(body.thread).turn);
+  const shown = async () => (await v.api('GET', '/api/bootstrap')).body.fleet.tree[0].threads.find((t) => t.id === body.thread);
+  assert.equal((await shown()).project, shop); // under its project, not under the copy
   const { worktree } = (await v.api('GET', at(body.thread, '/worktree'))).body;
   assert.deepEqual(worktree, { path: params.cwd, branch: 'vicar/own', dirty: false, commits: 0 });
   assert.equal((await v.api('GET', at(p1, '/worktree'))).body.worktree, null);

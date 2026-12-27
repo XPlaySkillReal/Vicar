@@ -88,9 +88,9 @@ sequenceDiagram
 
 **What changed** stands under each answer, with the diff of that turn. *Changes* shows what git says about the folder: comment on lines and send all comments as one message, commit, or discard a file's changes (they stay in the git stash).
 
-**A copy of the project per agent.** *Own copy* gives the thread a git worktree with a branch of its own, in `<project>-worktrees/`. Deleting the thread removes the copy; one with changes that are not committed stays. Vicar warns you when two agents work in the same checkout.
+**A copy of the project per agent.** *Own copy* gives the thread a git worktree with a branch of its own, in `<project>-worktrees/`. Deleting the thread removes the copy, and so does Vicar by itself an hour after its work is merged (your next message there brings it back). One with changes that are not committed stays, and a branch stays until it is merged. Vicar warns you when two agents work in the same checkout.
 
-**Active and earlier sessions.** The sidebar lists your active threads by server and folder. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
+**Active and earlier sessions.** The sidebar lists your active threads by server and project; a thread in a worktree or a subfolder stands under its project. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
 
 **Go on with earlier conversations.** *Continue an earlier conversation* on the *New thread* page, or *Earlier sessions* in the sidebar, lists what you did with Claude Code or Codex in a terminal, also by server and folder. One click makes an active thread of it.
 

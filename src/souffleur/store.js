@@ -185,15 +185,16 @@ export class SouffleurStore extends EventEmitter {
     return this.saveNote(id, { title, text, tags, folder, always });
   }
 
-  /** Notes that bear on a text (and the folder it is about), best first, with the reason. */
-  matchNotes({ text = '', cwd = '' }) {
+  /** Notes that bear on a text (and the folder it is about, with its project), best first, with the reason. */
+  matchNotes({ text = '', cwd = '', project = '' }) {
+    const about = (folder) => [cwd, project].some((d) => d && (d === folder || d.startsWith(`${folder}/`)));
     const said = new Set(tokens(text).flatMap((w) => [w, ...w.split(/[/._-]+/)]).filter((w) => w.length > 2));
     const out = [];
     for (const n of this.notes) {
       const names = tokens(`${n.title} ${n.tags.join(' ')} ${n.folder.split('/').pop()}`).filter((w) => w.length > 2);
       const named = names.find((w) => said.has(w));
       const shared = [...new Set(tokens(n.text))].filter((w) => w.length > 4 && said.has(w));
-      if (n.folder && cwd && (cwd === n.folder || cwd.startsWith(`${n.folder}/`))) out.push({ note: n, score: 3, reason: tr('about this folder') });
+      if (n.folder && about(n.folder)) out.push({ note: n, score: 3, reason: tr('about this folder') });
       else if (n.always) out.push({ note: n, score: 2.5, reason: tr('always included') });
       else if (named) out.push({ note: n, score: 2, reason: tr('mentions “{word}”', { word: named }) });
       else if (shared.length >= 3) out.push({ note: n, score: 1, reason: tr('mentions “{word}”', { word: shared.slice(0, 2).join(', ') }) });
