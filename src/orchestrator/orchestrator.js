@@ -1,19 +1,15 @@
-// The conversation loop: queues what the user says (and fleet events), hands
-// one message at a time to the orchestrator agent in herdr (brain.js), streams
-// what it says to the UI and the voice, and handles confirmations for risky
-// commands. Where Claude Code is not available for the memory review
-// (memory/reflect.js), the same agent does it as a quiet "maintenance" message.
+// The conversation loop: queues what the user says (and what happens in the
+// threads), hands one message at a time to the orchestrator agent (brain.js),
+// passes what it writes to the UI and the voice, carries out the tools it
+// calls, and handles confirmations for risky ones.
 
 import { EventEmitter } from 'node:events';
-import { HerdrBrain } from './brain.js';
-import { ToolBridge } from './bridge.js';
-import { parseCli, runCli } from './cli.js';
-import { LocalHost, RemoteHost, SharedHost } from './hosts.js';
+import { Brain } from './brain.js';
 import { ToolRunner, contextChanges, fleetContext } from './tools.js';
 import { quoted, userTurn } from './prompt.js';
 import { Audit } from './audit.js';
 import { confirmationAnswer, heldAnswer, picksOption } from './confirm.js';
-import { LOCAL_ID } from '../herdr/fleet.js';
+import { LOCAL_ID } from '../fleet/fleet.js';
 import { readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
@@ -31,27 +27,19 @@ const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
 // What waits for your answer once it has asked you something.
-const GIVES_WORK = new Set(['send_prompt', 'send_later', 'start_agent', 'run_command', 'answer_session', 'plan']);
-
-/** "t_ab12 **Done** | tests pass" -> the task's id and its points. */
-const splitCard = (card) => {
-  const [, id, text] = /^\s*(\S+)\s*([\s\S]*)$/.exec(card) ?? [];
-  return [id, text];
-};
+const GIVES_WORK = new Set(['send_message', 'start_thread', 'implement_plan', 'run_command', 'answer_thread', 'automate']);
 
 const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, questions = null, usage = null, attachments = null, souffleur = null, cache = null, later = null, plans = null, notes = null, worktrees = null, overlap = null, history = null, file = null, audit = null }) {
+  constructor({ settings, fleet, tasks, memory = null, usage = null, attachments = null, souffleur = null, plans = null, notes = null, worktrees = null, overlap = null, history = null, file = null, audit = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
     this.tasks = tasks;
     this.memory = memory;
-    this.questions = questions;
     this.usage = usage;
     this.attachments = attachments;
-    this.cache = cache;
     this.notes = notes;
     this.overlap = overlap;
     this.history = history;
@@ -64,42 +52,24 @@ export class Orchestrator extends EventEmitter {
       tasks,
       settings,
       memory,
-      questions,
       usage,
       attachments,
       souffleur,
-      cache,
-      later,
       plans,
       notes,
       worktrees,
       history,
       audit: this.audit,
-      hostFor: (m) => this.hostFor(m),
       confirm: (ask) => this.requestConfirm(ask),
     });
-    this.bridge = new ToolBridge({ cli: (argv, stdin, turn) => this.runCliCommand(argv, stdin, turn) });
-    this.localHost = new LocalHost();
-    this.sharedHost = new SharedHost();
-    this.remoteHosts = new Map();
-    this.brain = new HerdrBrain({ settings, fleet, bridge: this.bridge, hostFor: (m) => this.brainHostFor(m) });
-    this.brainWaiting = false; // stopped at a question in its own terminal
-    this.brain.onBlocked = (waiting) => {
-      this.brainWaiting = waiting;
-      this.emitState();
-      this.emit('brain-waiting', waiting);
-    };
-    // The orchestrator's own pane is not one of "your sessions".
-    fleet.setHidden((machineId, paneId) => this.brain.isOwnPane(machineId, paneId));
+    this.brain = new Brain({ settings, fleet, onTool: (call) => this.onTool(call) });
     this.brainError = null;
     this.brainStarting = false;
     this.lastStart = { at: 0, key: '' };
     this.queue = [];
     this.busy = false;
-    this.holding = false; // Vicar itself uses the agent's pane (reading its usage view)
     this.current = null; // { entry, abort, item }
     this.currentEmit = null;
-    this.job = null; // background job waiting for `vicar submit`
     this.file = file; // the conversation, kept over a restart
     this.transcript = this.loadTranscript();
     this.asking = null; // the confirmation you are asked for now
@@ -113,8 +83,7 @@ export class Orchestrator extends EventEmitter {
     return this.looked.get(sessionId) ?? 0;
   }
 
-  async start() {
-    await this.bridge.httpPort();
+  start() {
     this.settings.onChange((_v, patch) => {
       if (patch.orchestrator) this.startBrain({ force: true });
     });
@@ -126,50 +95,16 @@ export class Orchestrator extends EventEmitter {
   stop() {
     this.saveTranscript();
     this.brain.dispose();
-    for (const h of this.remoteHosts.values()) h.release();
-    this.bridge.stop();
   }
 
   // --- the orchestrator agent -------------------------------------------------
 
-  hostFor(machine) {
-    if (machine.id === LOCAL_ID) return this.localHost;
-    if (machine.def.kind === 'remote') return this.sharedHost;
-    if (machine.def.kind !== 'ssh') {
-      throw trError(() => tr("The orchestrator can run on this computer or on a machine connected with Vicar's built-in SSH. {machine} uses system ssh.", { machine: machine.label }));
-    }
-    let h = this.remoteHosts.get(machine.id);
-    if (!h || h.machine !== machine) {
-      h?.release();
-      h = new RemoteHost(machine, this.bridge);
-      this.remoteHosts.set(machine.id, h);
-    }
-    return h;
-  }
-
-  /** The host the orchestrator is set to run on, whether its agent runs or not. */
-  host() {
-    const id = this.settings.get().orchestrator.machine || LOCAL_ID;
-    if (id === LOCAL_ID) return this.localHost;
-    const machine = this.fleet.get(id);
-    if (!machine) throw trError(() => tr('The machine chosen for the orchestrator is gone. Pick another one in Settings → Orchestrator.'));
-    return this.brainHostFor(machine);
-  }
-
-  /** Like hostFor, for the orchestrator's own agent: not every machine can carry it. */
-  brainHostFor(machine) {
-    if (machine.def?.kind === 'remote') throw trError(() => tr('The orchestrator cannot run on {machine}: agents for it run on this computer. Pick this computer in Settings → Orchestrator.', { machine: machine.label }));
-    return this.hostFor(machine);
-  }
-
   /** Start or adopt the agent; quietly retried while its machine is not online yet. */
   startBrain({ force = false } = {}) {
     const o = this.settings.get().orchestrator;
-    const key = JSON.stringify([o.machine, o.agent, o.args, o.models, o.language]);
+    const key = JSON.stringify([o.machine, o.agent, o.models, o.language]);
     if (!force) {
-      // After its machine's connection came back, its `vicar` command has to be set up again.
-      const cutOff = this.brain.cutOff();
-      if (this.brainStarting || (!cutOff && (this.brain.state || this.busy))) return;
+      if (this.brainStarting || this.brain.state || this.busy) return;
       if (this.lastStart.key === key && Date.now() - this.lastStart.at < RETRY_START_MS) return;
       const m = this.fleet.get(o.machine || LOCAL_ID);
       if (m?.status !== 'online') return;
@@ -265,8 +200,6 @@ export class Orchestrator extends EventEmitter {
   }
 
   enqueue({ text, source, attachments }) {
-    // The user comes first: stop a background job.
-    if (this.current?.item.kind === 'maintenance') this.current.abort.abort();
     // Whatever you say next is the answer to what it asked, or more important.
     const { question } = this;
     this.question = null;
@@ -283,8 +216,8 @@ export class Orchestrator extends EventEmitter {
    */
   coldCache() {
     if (this.busy || this.queue.length || this.brain.status() === 'working') return null;
-    const c = this.cache?.get(this.brain.sessionId());
-    return c && c.expiresAt <= Date.now() ? c : null;
+    const t = this.brain.thread();
+    return t?.cache?.until <= Date.now() && t.context?.used > 20_000 ? { expiresAt: t.cache.until, tokens: t.context.used } : null;
   }
 
   // --- a question about a task ------------------------------------------------
@@ -296,8 +229,7 @@ export class Orchestrator extends EventEmitter {
    */
   ask({ text, why, options }, turn) {
     const no = (reason) => ({ ok: false, text: `Not asked: ${reason}` });
-    if (turn?.item.kind === 'maintenance') return no('this is a maintenance message.');
-    if (!turn) return no('no turn is running. Use say.');
+    if (!turn) return no('no turn is running.');
     if (turn.asked || this.question) return no('one question to the user is already open. Go on with what does not depend on it.');
     if (turn.item.question && !turn.unsent) return no('the user has just answered one. Take the most sensible reading, give out the task, and say in one sentence what you assumed.');
     turn.asked = true;
@@ -305,7 +237,6 @@ export class Orchestrator extends EventEmitter {
     const choices = () => (options.length ? ` ${options.slice(0, -1).join(', ')} ${tr('or')} ${options.at(-1)}?` : '');
     this.currentEmit({ type: 'text', delta: text, spoken: () => text + choices() });
     this.currentEmit({ type: 'break' });
-    this.brain.markSaid();
     this.emit('question.ask', this.question);
     this.emitState();
     return { ok: true, text: 'Asked. End your turn here: the answer comes as the next message from the user.' };
@@ -354,17 +285,6 @@ export class Orchestrator extends EventEmitter {
     this.pump();
   }
 
-  /**
-   * A background job for the agent (memory reflection). It answers with
-   * `vicar submit`; resolves with the parsed JSON, or null.
-   */
-  reflect({ system, prompt, schema }) {
-    return new Promise((resolve) => {
-      this.queue.push({ kind: 'maintenance', text: prompt, job: { system, prompt, schema }, resolve });
-      this.pump();
-    });
-  }
-
   cancel() {
     this.dropQuestion();
     if (this.held) this.settleHeld(this.held.id, 'discard');
@@ -406,26 +326,8 @@ export class Orchestrator extends EventEmitter {
     return Date.now() < (this.limitedUntil ?? 0);
   }
 
-  /** Read the usage limits of the orchestrator's own agent, between turns. */
-  async checkUsage(usage) {
-    const st = this.brain.state;
-    const sessionId = this.brain.sessionId();
-    if (!st || !sessionId) throw trError(() => tr('The orchestrator is not running yet.'));
-    if (this.busy || this.holding) throw trError(() => tr('Vicar is answering right now. Try again in a moment.'));
-    const machine = this.fleet.get(st.machineId);
-    if (!machine || machine.status !== 'online') throw trError(() => tr('That machine is not connected.'));
-    this.holding = true;
-    try {
-      const session = { id: sessionId, machineId: machine.id, machine: machine.label, agent: st.kind, status: 'idle' };
-      return await usage.check({ machine, paneId: st.paneId, session });
-    } finally {
-      this.holding = false;
-      if (this.queue.length) setImmediate(() => this.pump());
-    }
-  }
-
   async pump() {
-    if (this.busy || this.holding) return;
+    if (this.busy) return;
     let item = this.queue.shift();
     // Events that no longer matter are dropped before they cost a turn.
     while (item?.kind === 'event') {
@@ -441,16 +343,14 @@ export class Orchestrator extends EventEmitter {
     if (!item) return;
     // At its usage limit: events are shown, not sent, and jobs wait for another time.
     if (this.limited && item.kind !== 'user') {
-      if (item.kind === 'event') this.addEntry({ role: 'event', text: item.label });
-      else item.resolve?.(null);
+      this.addEntry({ role: 'event', text: item.label });
       if (this.queue.length) setImmediate(() => this.pump());
       return;
     }
     this.busy = true;
     this.emitState();
     try {
-      if (item.kind === 'maintenance') await this.runJob(item);
-      else await this.runTurn(item);
+      await this.runTurn(item);
     } finally {
       this.busy = false;
       this.emitState();
@@ -462,7 +362,7 @@ export class Orchestrator extends EventEmitter {
 
   buildContent(item, files = '') {
     if (this.brain.turnCount() === 0) this.lastContext = null;
-    const ctx = fleetContext(this.fleet, this.questions, this.usage, this.overlap);
+    const ctx = fleetContext(this.fleet, this.usage, this.overlap);
     const full = !this.lastContext || this.brain.turnCount() % FULL_CONTEXT_TURNS === 0;
     const context = ctx === this.lastContext ? null : full ? ctx : contextChanges(this.lastContext, ctx);
     this.lastContext = ctx;
@@ -518,10 +418,10 @@ export class Orchestrator extends EventEmitter {
       await stoppable(this.brain.ensure(), abort.signal);
       const files = await stoppable(this.placeFiles(item), abort.signal);
       const content = this.buildContent(item, files);
-      await this.brain.turn({ content, emit, signal: abort.signal, turn: this.current });
+      await this.brain.turn({ content, emit, signal: abort.signal });
       this.brainError = null;
       this.limitedUntil = 0;
-      entry.state = 'done';
+      entry.state = abort.signal.aborted ? 'cancelled' : 'done';
     } catch (err) {
       error = err;
       this.lastContext = null; // it may not have got this one
@@ -534,7 +434,6 @@ export class Orchestrator extends EventEmitter {
       }
     } finally {
       this.brainStarting = false;
-      this.brainWaiting = false;
       this.current = null;
       this.currentEmit = null;
     }
@@ -555,60 +454,28 @@ export class Orchestrator extends EventEmitter {
     });
   }
 
-  /** A quiet background message: no transcript, no voice, the answer comes via `vicar submit`. */
-  async runJob(item) {
-    const abort = new AbortController();
-    this.current = { entry: null, abort, item };
-    this.job = { result: null };
-    try {
-      const { cli } = await this.brain.ensure();
-      const { system, prompt, schema } = item.job;
-      const content = [
-        '[Vicar maintenance] Not from the user, and nothing to say: do not run say.',
-        system,
-        prompt,
-        `Answer only by running this, with your JSON (matching the schema below) in place of the dots:\n${cli} submit - <<'EOF'\n...\nEOF`,
-        `Schema: ${JSON.stringify(schema)}`,
-      ].join('\n\n');
-      await this.brain.turn({ content, emit: () => {}, signal: abort.signal, quiet: true, turn: this.current });
-    } catch (err) {
-      log.info(`background job skipped: ${err.message}`);
-    } finally {
-      const result = this.job?.result ?? null;
-      this.job = null;
-      this.current = null;
-      item.resolve(result);
-    }
-  }
-
   // --- plans ------------------------------------------------------------------
 
   /** Run a plan's command (plans.js). What worked is shown without a model call; the rest the orchestrator hears of. */
   async runPlan(plan) {
-    const { command, tool, args } = parseCli(plan.argv, plan.stdin);
-    if (command === 'say') {
-      this.addEntry({ role: 'assistant', text: args.text, tools: [], state: 'done' });
-      this.emit('speech.say', { text: args.text, unasked: true });
-      this.emit('reminder', { plan, text: args.text });
+    const { do: tool, text, args } = plan.run;
+    if (tool === 'say') {
+      this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
+      this.emit('speech.say', { text, unasked: true });
+      this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
-    if (command === 'wake') {
-      this.notify(`[Vicar event] You planned this for now: ${args.text}`, { label: tr('Planned for now: {what}', { what: args.text }) });
-      if (!this.canReport()) this.emit('reminder', { plan, text: args.text });
+    if (tool === 'wake') {
+      this.notify(`[Vicar event] You planned this for now: ${text}`, { label: tr('Planned for now: {what}', { what: text }) });
+      if (!this.canReport()) this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
     let session = null;
-    const res = await this.runner.run(tool, args, {
-      turnKind: 'plan',
-      approved: true,
-      onStarted: (id) => (session = id),
-      // At a sign-in or another startup dialog: the task goes out after it.
-      onBlocked: (id) => args.prompt && this.runner.ctx.later?.add(id, args.prompt, { task: true }),
-    });
+    const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, onStarted: (id) => (session = id) });
     // "NOT sent": a cold cache or an unclear task; the agent has nothing to do.
     if (!res.ok || res.sent === false) return { ok: false, text: res.text, session };
-    const what = tr('Planned for now: {what}', { what: `${plan.command}: ${plan.what.slice(0, 200)}` });
-    if (command === 'run') this.notify(`[Vicar event] A command you planned runs now: ${plan.what.slice(0, 300)}\n${quoted(res.text.slice(-1500))}\nTell the user how it went.`, { label: what });
+    const what = tr('Planned for now: {what}', { what: `${tr(tool)}: ${plan.what.slice(0, 200)}` });
+    if (tool === 'run_command') this.notify(`[Vicar event] A command you planned runs now: ${plan.what.slice(0, 300)}\n${quoted(res.text.slice(-1500))}\nTell the user how it went.`, { label: what });
     else this.addEntry({ role: 'event', text: what });
     return { ok: true, text: res.text, session };
   }
@@ -620,20 +487,25 @@ export class Orchestrator extends EventEmitter {
     });
   }
 
-  // --- the `vicar` command ----------------------------------------------------
+  // --- its tools ----------------------------------------------------------------
 
-  /** `turn`: the one the command was started in. When that is over, it counts as outside any turn. */
-  runCliCommand(argv, stdin, turn = this.current) {
-    const live = turn === this.current ? turn : null;
-    return runCli(argv, stdin, {
-      runTool: (name, args) => this.runToolForTurn(live, name, args),
-      say: (text, cards) => {
-        for (const c of cards) this.tasks.setBrief(...splitCard(c));
-        return this.onSay(text, live);
-      },
-      ask: (question) => this.ask(question, live),
-      submit: (text) => (live ? this.onSubmit(text) : 'Nothing is waiting for a result right now.'),
-    });
+  /** A tool call of the agent, from its host. `turn` there is the one it was made in. */
+  onTool({ name, args, turn }) {
+    // One that an earlier turn left running does not get the rights of the message you sent since.
+    const live = this.current && this.brain.isTurn(turn) ? this.current : null;
+    if (name === 'ask_user') return this.askUser(args, live);
+    if (name === 'card') {
+      this.tasks.setBrief(String(args?.task ?? ''), (Array.isArray(args?.points) ? args.points : []).map(String).join(' | '));
+      return { ok: true, text: 'Shown.' };
+    }
+    return this.runToolForTurn(live, name, args);
+  }
+
+  askUser(args, turn) {
+    const line = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+    const question = { text: line(args?.question), why: line(args?.why), options: [...new Set((Array.isArray(args?.options) ? args.options : []).map(line).filter(Boolean))] };
+    const wrong = askProblem(question);
+    return wrong ? { ok: false, text: `Not asked: ${wrong}` } : this.ask(question, turn);
   }
 
   /** Tool calls from the agent belong to the turn they were made in. */
@@ -646,37 +518,14 @@ export class Orchestrator extends EventEmitter {
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     if (turn && res.sent === false) turn.unsent = true;
     // It has seen how that agent ended: a "finished" event about it can go.
-    if (res.ok && (name === 'read_session' || name === 'wait_for_session') && args?.session) {
+    if (res.ok && (name === 'read_thread' || name === 'wait_for_thread') && args?.thread) {
       try {
-        this.looked.set(this.fleet.resolve(String(args.session)).session.id, Date.now());
+        this.looked.set(this.fleet.resolve(String(args.thread)).session.id, Date.now());
       } catch {
         /* gone meanwhile */
       }
     }
     return res;
-  }
-
-  onSay(text, turn = this.current) {
-    if (turn?.item.kind === 'maintenance') return 'Not now: this was a maintenance message, so nothing is said.';
-    if (turn?.asked) return 'Not said: your question ends this turn.';
-    if (turn && this.currentEmit) {
-      this.currentEmit({ type: 'text', delta: text });
-      this.currentEmit({ type: 'break' });
-      this.brain.markSaid();
-      return 'Said.';
-    }
-    // The agent speaks up on its own, e.g. after the user answered a question in its terminal.
-    this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
-    this.emit('speech.say', { text });
-    return 'Said.';
-  }
-
-  onSubmit(text) {
-    if (!this.job) return 'Nothing is waiting for a result right now.';
-    const json = parseJsonLoose(text);
-    if (!json) return 'That was not valid JSON. Submit the JSON object again.';
-    this.job.result = json;
-    return 'Received.';
   }
 
   // --- confirmations --------------------------------------------------------
@@ -731,18 +580,17 @@ export class Orchestrator extends EventEmitter {
     const ids = files.map((a) => a.id);
     try {
       const st = await this.brain.ensure();
-      const machine = this.fleet.get(st.machineId);
-      const placed = await this.attachments.deliver(ids, { machine, dir: st.dir });
+      const placed = await this.attachments.deliver(ids, { machine: st.machine, dir: st.dir });
       return [
         '[Vicar] The user attached these files (open them to see what they show):',
         ...placed.map((p) => `- ${p.name} (attachment ${p.id}): ${p.path}`),
-        'To give one to an agent: vicar send <session> "<prompt>" --attach <attachment id>',
+        'To give one to an agent, pass its attachment id in attachments.',
       ].join('\n');
     } catch (err) {
       log.warn(`attachments for the orchestrator: ${err.message}`);
       return [
         `[Vicar] The user attached ${files.map((f) => f.name).join(', ')}, but Vicar could not copy them to you (${err.message}).`,
-        `You can still give them to an agent: vicar send <session> "<prompt>" --attach ${ids.join(',')}`,
+        `You can still give them to an agent, with these ids in attachments: ${ids.join(', ')}`,
       ].join('\n');
     }
   }
@@ -800,20 +648,28 @@ export class Orchestrator extends EventEmitter {
 
   publicState() {
     return {
-      busy: this.busy && this.current?.item.kind !== 'maintenance',
-      queued: this.queue.filter((q) => q.kind !== 'maintenance').length,
+      busy: this.busy,
+      queued: this.queue.length,
       brain: this.brainLabel(),
       brainError: this.brain.state ? null : this.brainError,
       brainStarting: this.brainStarting,
       brainSession: this.brain.sessionId(),
       brainKind: this.brain.state?.kind ?? null,
-      brainWaiting: this.brainWaiting,
       confirms: this.asking ? [{ id: this.asking.id, title: this.asking.title, detail: this.asking.detail }] : [],
       attachments: this.pending,
       question: this.question && { id: this.question.id, text: this.question.text, why: this.question.why, options: this.question.options },
       held: this.held && { id: this.held.id, text: this.held.text, files: this.held.attachments.length, since: this.held.since, tokens: this.held.tokens },
     };
   }
+}
+
+/** What is wrong with a question to the user, or null. It is heard, so it has to be short. */
+function askProblem({ text, why, options }) {
+  if (!text) return 'there is no question.';
+  if (!why) return 'say in why what depends on the answer. If nothing important does, decide it yourself and tell the user what you assumed.';
+  if (text.length > 300 || why.length > 200) return 'too long. One short question of at most 300 characters, and why of at most 200.';
+  if (options.length === 1 || options.length > 4 || options.some((o) => o.length > 80)) return 'give two to four options of at most 80 characters each, or none.';
+  return null;
 }
 
 /** What a confirmation is about, short enough to hear; what does not fit is said to be missing. */
@@ -836,23 +692,4 @@ function stoppable(promise, signal) {
 function shortError(msg) {
   const first = String(msg).split(/[.\n]/)[0];
   return first.length > 120 ? first.slice(0, 120) : first;
-}
-
-/** JSON from an agent: tolerate a code fence or text around the object. */
-export function parseJsonLoose(text) {
-  const t = String(text ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
-  try {
-    return JSON.parse(t);
-  } catch {
-    const start = t.indexOf('{');
-    const end = t.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(t.slice(start, end + 1));
-      } catch {
-        /* fall through */
-      }
-    }
-    return null;
-  }
 }

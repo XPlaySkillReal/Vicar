@@ -1,9 +1,7 @@
-// The model behind the Souffleur: Claude Code in print mode (`claude -p`),
-// signed in with your own account, on the machine the orchestrator runs on.
-// No tools, no settings, no MCP servers, no saved session: text in, JSON out.
-//
-// It cannot be the orchestrator agent itself (as for memory reflection):
-// `vicar send` runs in the middle of its turn, so it would wait for itself.
+// The model behind the Souffleur, the memory review and automatic titles:
+// Claude Code in print mode (`claude -p`), signed in with your own account, on
+// the machine the orchestrator runs on. No tools, no settings, no MCP servers,
+// no saved session: text in, JSON out.
 
 import { tr } from '../../web/js/i18n.js';
 
@@ -15,29 +13,18 @@ export class EngineError extends Error {
   }
 }
 
-/** @param {{host: () => object, model: () => string}} opts */
-export function claudeEngine({ host, model }) {
+/** @param {{machine: () => object, model: () => string}} opts */
+export function claudeEngine({ machine, model }) {
   return async function run({ system, input, schema, timeoutMs, effort = 'low', signal }) {
-    let h;
+    const stopped = new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new EngineError('cancelled', tr('Cancelled.'))), { once: true }));
+    let r;
     try {
-      h = host();
+      if (signal?.aborted) throw new EngineError('cancelled', tr('Cancelled.'));
+      const call = machine().call('think', { system, input: JSON.stringify(input), schema, model: model(), effort, timeoutMs }, { timeoutMs: (timeoutMs ?? 60000) + 10000 });
+      r = await (signal ? Promise.race([call, stopped]) : call);
     } catch (err) {
-      throw new EngineError('offline', err.message);
+      throw err instanceof EngineError ? err : new EngineError('offline', err.message);
     }
-    const args = [
-      '-p',
-      '--model', model(),
-      '--effort', effort,
-      '--tools', '',
-      '--strict-mcp-config',
-      '--setting-sources', '',
-      '--no-session-persistence',
-      '--system-prompt', system,
-      '--output-format', 'json',
-      '--json-schema', JSON.stringify(schema),
-    ];
-    // What you write goes over stdin, never into the process list.
-    const r = await h.exec('claude', args, { input: JSON.stringify(input), timeoutMs, signal });
     return parseResult(r);
   };
 }

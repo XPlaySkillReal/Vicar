@@ -8,7 +8,6 @@ import { tempDir } from './helpers.js';
 
 const dir = (process.env.VICAR_DATA_DIR = tempDir('vicar-notes-'));
 const { Notes, cleanTitle } = await import('../src/memory/notes.js');
-const { parseCli } = await import('../src/orchestrator/cli.js');
 const make = (name) => new Notes(path.join(dir, name));
 
 test('write, add, replace and delete; the old text stays in the trash', () => {
@@ -60,10 +59,4 @@ test('files written elsewhere count, and a hint names a title once', () => {
   assert.match(n.hint('the printer setup is broken'), /"Printer setup"/);
   assert.equal(n.hint('the printer setup again'), null);
   assert.match(n.hint('the printer setup', { fresh: true }), /Printer/);
-});
-
-test('the commands', () => {
-  assert.deepEqual(parseCli(['note', 'Backup', '-', '--replace'], 'text').args, { title: 'Backup', text: 'text', replace: true });
-  assert.deepEqual(parseCli(['recall', 'Backup', '--from', '2500']).args, { query: 'Backup', from: 2500 });
-  assert.equal(parseCli(['remember', 'fact', 'x']).args.kind, 'fact');
 });

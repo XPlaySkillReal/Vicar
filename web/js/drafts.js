@@ -44,7 +44,7 @@ export function dropDraft(id) {
 
 /** Drop drafts of sessions that are no longer there; a machine that is away keeps its own. */
 export function pruneDrafts(tree) {
-  const there = new Set(tree.flatMap((m) => (m.workspaces ?? []).flatMap((w) => w.panes.map((p) => p.id))));
+  const there = new Set(tree.flatMap((m) => m.threads.map((t) => t.id)));
   const online = new Set(tree.filter((m) => m.status === 'online').map((m) => m.id));
   for (const id of new Set([...texts.keys(), ...files.keys()])) {
     const session = id.replace(/^review:/, ''); // comments on its changes (review.js)

@@ -1,4 +1,4 @@
-// The orchestrator's own questions about a task (`vicar ask`): rarely, one at
+// The orchestrator's own questions about a task (ask_user): rarely, one at
 // a time, and nothing goes out before you answered.
 
 import test from 'node:test';
@@ -14,23 +14,25 @@ const { picksOption } = await import('../src/orchestrator/confirm.js');
 const { instructions } = await import('../src/orchestrator/prompt.js');
 const { setupPhones } = await import('../src/phone.js');
 
-const ASK = ['ask', 'Which shop do you mean?', '--option', 'The old one', '--option', 'The new one', '--why', 'Its data gets deleted.'];
+const ASK = ['ask_user', { question: 'Which shop do you mean?', options: ['The old one', 'The new one'], why: 'Its data gets deleted.' }];
+const send = (prompt) => ['send_message', { thread: 'local/t_1', prompt }];
 
 /** An orchestrator whose agent does what `script` says, turn by turn. */
 function setup(...script) {
-  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {}, voice: {} }) }, fleet: { setHidden() {}, get: () => null, list: () => [], sessions: () => [] }, tasks: { setBrief() {} } });
+  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {}, voice: {} }) }, fleet: { get: () => null, list: () => [], sessions: () => [], asks: () => [] }, tasks: { setBrief() {} } });
   const seen = { prompts: [], tools: [], results: [], events: [], spoken: [] };
   let turns = 1;
-  o.runner.run = async (name, args) => (seen.tools.push([name, args]), script.held ?? { ok: true, text: 'Sent.', ...(args.text === 'unclear' ? { sent: false } : {}) });
+  o.runner.run = async (name, args) => (seen.tools.push([name, args]), script.held ?? { ok: true, text: 'Sent.', ...(args.prompt === 'unclear' ? { sent: false } : {}) });
   Object.assign(o.brain, {
     ensure: async () => ({}),
     turnCount: () => turns,
     status: () => 'idle',
     sessionId: () => 'local/own',
     reset: async () => (turns = 0),
+    isTurn: () => true,
     turn: async ({ content }) => {
       seen.prompts.push(content);
-      for (const argv of script.shift() ?? []) seen.results.push(await o.runCliCommand(argv, undefined));
+      for (const [name, args] of script.shift() ?? []) seen.results.push(await o.onTool({ name, args, turn: 'r_1' }));
     },
   });
   for (const ev of ['question.ask', 'question.done']) o.on(ev, (q) => seen.events.push([ev, q.id]));
@@ -43,14 +45,14 @@ function setup(...script) {
 }
 
 test('a question holds the task back until you answer, and the answer comes with it', async () => {
-  const { o, seen, idle } = setup([ASK, ['send', 'local/w1:p1', 'clean up'], ['start', 'default', '/srv/shop'], ['say', 'By the way.']], [['send', 'local/w1:p1', 'clean up the new shop'], ['say', 'It is on it.']]);
+  const { o, seen, idle } = setup([ASK, send('clean up'), ['start_thread', { folder: '/srv/shop', prompt: 'x' }], ['list_tasks', {}]], [send('clean up the new shop')]);
   o.say('clean up the shop');
   await idle();
   assert.deepEqual(seen.results.map((r) => r.ok), [true, false, false, true]);
-  assert.deepEqual(seen.tools, [], 'nothing went out');
+  assert.deepEqual(seen.tools.map(([name]) => name), ['list_tasks'], 'nothing went out');
   const { question } = o.publicState();
   assert.deepEqual({ ...question, id: 0 }, { id: 0, text: 'Which shop do you mean?', why: 'Its data gets deleted.', options: ['The old one', 'The new one'] });
-  assert.equal(o.transcript.at(-1).text, 'Which shop do you mean?', 'and nothing is said after it');
+  assert.equal(o.transcript.at(-1).text, 'Which shop do you mean?');
   assert.deepEqual(seen.spoken, ['Which shop do you mean? The old one or The new one?']);
 
   assert.equal(o.answerQuestion('q_other', 1), false);
@@ -59,13 +61,13 @@ test('a question holds the task back until you answer, and the answer comes with
   assert.equal(o.answerQuestion(question.id, 1), false, 'a second tap does nothing');
   await idle();
   assert.match(seen.prompts[1], /You had asked the user: "Which shop do you mean\?" \(1\. The old one; 2\. The new one\)[\s\S]*User: The new one$/);
-  assert.deepEqual(seen.tools.map(([name]) => name), ['send_prompt']);
+  assert.deepEqual(seen.tools.map(([name]) => name), ['list_tasks', 'send_message']);
   assert.equal(o.publicState().question, null);
   assert.deepEqual(seen.events, [['question.ask', question.id], ['question.done', question.id]]);
 });
 
 test('questions stay rare: one at a time, and none about an answer', async () => {
-  const { o, seen, idle } = setup([ASK, ASK], [ASK], [['send', 'local/w1:p1', 'unclear'], ASK], [ASK]);
+  const { o, seen, idle } = setup([ASK, ASK], [ASK], [send('unclear'), ASK], [ASK]);
   o.say('clean up the shop');
   await idle();
   assert.match(seen.results[1].text, /already open/);
@@ -87,7 +89,7 @@ test('questions stay rare: one at a time, and none about an answer', async () =>
 });
 
 test('"yes" to a confirmation is not taken for the answer, nor the other way round', async () => {
-  const { o, idle } = setup([['ask', 'Delete it too?', '--option', 'Yes', '--option', 'No', '--why', 'It is gone then.']]);
+  const { o, idle } = setup([['ask_user', { question: 'Delete it too?', options: ['Yes', 'No'], why: 'It is gone then.' }]]);
   o.say('clean up');
   await idle();
   let approved = 'open';
@@ -128,7 +130,7 @@ test('the phone gets the question with its answers as buttons, once, and it goes
   const orchestrator = Object.assign(new EventEmitter(), { brain: { sessionId: () => null }, question: null });
   const sent = [];
   const cleared = [];
-  setupPhones({ r: { on() {} }, devices: new EventEmitter(), notifier: { send: (e) => sent.push(e), clear: (k) => cleared.push(k) }, questions: new EventEmitter(), orchestrator, hub: { broadcast() {} } });
+  setupPhones({ r: { on() {} }, devices: new EventEmitter(), notifier: { send: (e) => sent.push(e), clear: (k) => cleared.push(k) }, fleet: new EventEmitter(), orchestrator, hub: { broadcast() {} } });
   const q = { id: 'q_1', text: 'Which shop?', options: ['Old', 'New'], entry: 'e_1' };
   orchestrator.question = q;
   orchestrator.emit('question.ask', q);
@@ -141,7 +143,7 @@ test('the phone gets the question with its answers as buttons, once, and it goes
 });
 
 test('its instructions say when to ask, and when not', () => {
-  const text = instructions({ cli: '/b/vicar' });
+  const text = instructions({});
   assert.match(text, /only when both are true/);
   assert.match(text, /Never ask about details the agent finds out/);
 });

@@ -15,7 +15,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { DATA_DIR } from './config.js';
-import { runCapture } from './herdr/transports.js';
 import { httpError } from './http/http.js';
 import { shQuote, shWrap } from './shell.js';
 import { tr } from '../web/js/i18n.js';
@@ -261,17 +260,8 @@ export function placeScript(dir, name) {
 }
 
 async function putRemote(machine, dir, name, data) {
-  const out = await runOn(machine, placeScript(dir, name), data);
+  const out = await machine.exec(placeScript(dir, name), { input: data, timeoutMs: 120000 });
   const file = out.trim();
   if (!file.startsWith('/')) throw new Error(tr('Could not copy the file to {machine}.', { machine: machine.label }));
   return file;
-}
-
-/** Run a sh script on a machine Vicar reaches over SSH, with `input` on stdin. */
-function runOn(machine, script, input, timeoutMs = 120000) {
-  if (machine.kind === 'remote') return machine.exec(script, { input, timeoutMs });
-  const transport = machine.transport;
-  if (transport?.client) return transport.exec(shWrap(script), timeoutMs, input);
-  if (machine.kind === 'openssh' && transport?.def?.target) return runCapture('ssh', [...transport.baseArgs(), transport.def.target, shWrap(script)], timeoutMs, input);
-  return Promise.reject(new Error(tr('{machine} is not connected.', { machine: machine.label })));
 }

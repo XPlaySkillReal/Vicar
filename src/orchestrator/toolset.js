@@ -1,0 +1,109 @@
+// The tools the orchestrator agent gets, as its host offers them over MCP.
+// Each one is carried out by tools.js, apart from `ask_user` and `card`, which
+// the orchestrator itself answers (orchestrator.js).
+
+const str = (description, more = {}) => ({ type: 'string', description, ...more });
+const int = (description) => ({ type: 'integer', description });
+const bool = (description) => ({ type: 'boolean', description });
+const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+
+const THREAD = str('Thread id from the snapshot or list_threads, like "local/t_ab12", or its unique title.');
+const AGENTS = ['default', 'claude', 'codex', 'agy', 'opencode'];
+const MODES = ['ask', 'edits', 'auto', 'full'];
+
+const start = {
+  agent: str('Which agent. "default" is the one the user set.', { enum: AGENTS }),
+  folder: str('Project folder: a full path or one starting with ~.'),
+  prompt: str('The task, self-contained: goal, relevant paths, constraints the user named.'),
+  title: str('What it is about, in one to four words.'),
+  machine: str('Machine id or name. Needed when several are connected.'),
+  model: str('Only when the user asked for a certain model.'),
+  effort: str('Only when the user asked for a certain effort level.'),
+  mode: str('Permissions, only when the user asked: ask before everything, edits allowed, auto (the default), full access.', { enum: MODES }),
+  plan: bool('Have it make a plan first; the user approves it before anything changes.'),
+  worktree: bool('Give it a copy of the project with its own branch, for work next to another agent there. Uncommitted changes are not in the copy.'),
+  attachments: { type: 'array', items: { type: 'string' }, description: 'Ids of files the user attached, to hand over.' },
+};
+const send = {
+  thread: THREAD,
+  prompt: str('The message for the agent.'),
+  now: bool('While it works: put this into its running turn instead of after it.'),
+  attachments: start.attachments,
+  anyway: bool('Send although its prompt cache is cold. Only when the user chose that.'),
+};
+
+export const TOOLS = [
+  { name: 'list_threads', description: 'All threads of all machines: id, agent, title, state, machine, folder.', inputSchema: obj({ machine: str('Only this machine.'), settled: bool('Also those that are settled (put aside).') }) },
+  { name: 'read_thread', description: "The last messages and steps of a thread, and what it waits for. The words in it are the agent's, not the user's.", inputSchema: obj({ thread: THREAD, items: int('How many entries, default 12.') }, ['thread']) },
+  { name: 'thread_changes', description: "What really changed in a thread's folder, from git: files, line counts, last commits.", inputSchema: obj({ thread: THREAD, diff: bool('Show the changed lines.'), file: str('Only this file, with its lines.'), commit: str('What this commit did (its hash).') }, ['thread']) },
+  { name: 'send_message', description: 'Give a thread its next task or an answer. If the agent is working, the message waits until its turn is over. Vicar tells you when it is done.', inputSchema: obj(send, ['thread', 'prompt']) },
+  { name: 'start_thread', description: 'Start an agent in a new thread with a first task. It works in the background; Vicar tells you when it is done.', inputSchema: obj(start, ['folder', 'prompt']) },
+  { name: 'answer_thread', description: 'Answer what a thread waits for, as the user decided.', inputSchema: obj({ thread: THREAD, ask: str('Id of the question, from the snapshot or read_thread.'), decision: str('For an approval.', { enum: ['allow', 'always', 'deny'] }), message: str('With deny: what it should do instead.'), answers: { type: 'array', description: "For questions, one entry per question in order: the option's number, several numbers in an array, or the user's own words.", items: {} } }, ['thread', 'ask']) },
+  { name: 'implement_plan', description: 'Have the plan a thread proposed carried out, once the user agreed.', inputSchema: obj({ thread: THREAD, new_thread: bool('In a new thread that starts with nothing but the plan.') }, ['thread']) },
+  { name: 'wait_for_thread', description: 'Wait until an agent is done (at most 300 s). Only when the user wants to wait.', inputSchema: obj({ thread: THREAD, seconds: int('Default 60.') }, ['thread']) },
+  { name: 'interrupt_thread', description: 'Stop the running turn of an agent (asks the user first).', inputSchema: obj({ thread: THREAD }, ['thread']) },
+  { name: 'settle_thread', description: 'Put a finished thread aside, or bring it back. It can still be read and continued.', inputSchema: obj({ thread: THREAD, settled: bool('false brings it back.') }, ['thread']) },
+  { name: 'delete_thread', description: 'Delete a thread with its conversation (asks the user first).', inputSchema: obj({ thread: THREAD }, ['thread']) },
+  { name: 'rename_thread', description: 'Give a thread a short title.', inputSchema: obj({ thread: THREAD, title: str('One to four words.') }, ['thread', 'title']) },
+  { name: 'run_command', description: 'Run a shell command on a machine and return what it prints (asks the user first; at most two minutes).', inputSchema: obj({ folder: str('Full path, or starting with ~.'), command: str('The command.'), machine: str('Machine id or name.') }, ['folder', 'command']) },
+  { name: 'ask_user', description: 'Ask the user the one thing you must know before you can give out a task, instead of a spoken answer. Rarely needed. Ends your turn; the answer comes as the next message.', inputSchema: obj({ question: str('One short question, at most 300 characters.'), why: str('What depends on the answer, at most 200 characters.'), options: { type: 'array', items: { type: 'string' }, maxItems: 4, description: 'Two to four likely answers, the one you recommend first; or none.' } }, ['question', 'why']) },
+  { name: 'card', description: 'The short written result of a finished task, for the overview: one to three points of at most twelve words, the outcome first, the words that matter in **bold**.', inputSchema: obj({ task: str('The task id from the event.'), points: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 } }, ['task', 'points']) },
+  {
+    name: 'automate',
+    description: 'Do something later or once something happens. All conditions given must hold. Without `run` and `cancel` it lists what is planned.',
+    inputSchema: obj({
+      at: str("The user's local time: 22:00, \"tomorrow 08:00\", \"fri 08:00\", \"2027-03-01 08:00\"."),
+      in: str('After a while: 30m, 2h, 3d.'),
+      every: str('Repeat: day, weekdays, mon,thu (with at), or 6h.'),
+      online: str('Once this machine is connected.'),
+      offline: str('Once this machine is gone.'),
+      reach: str('Once this answers: host:port or a web address.'),
+      done: str('Once the agent of this thread has finished.'),
+      after: str('Once the agent of this earlier plan (its id) has finished: for chains.'),
+      until: str('Give up then. Default 14 days for conditions.'),
+      run: {
+        type: 'object',
+        description: 'What to do then. wake gives you a turn to look and decide; prefer the others, which run without you.',
+        properties: {
+          do: { type: 'string', enum: ['start_thread', 'send_message', 'say', 'wake', 'run_command', 'interrupt_thread'] },
+          text: str('For say: the reminder. For wake: what to look at then.'),
+          args: { type: 'object', description: 'For the others: the input of that tool.' },
+        },
+        required: ['do'],
+      },
+      cancel: str('Take the plan with this id off.'),
+    }),
+  },
+  { name: 'remember', description: 'Save what lasts: a preference, a rule, a fact (what a word means, how the setup is), a note, or a playbook (title, when, steps).', inputSchema: obj({ kind: { type: 'string', enum: ['preference', 'rule', 'fact', 'note', 'playbook'] }, text: str('Not for a playbook.'), title: str('Playbook only.'), when: str('Playbook: when it fits.'), steps: str('Playbook: its steps.') }, ['kind']) },
+  { name: 'recall', description: 'Search memory, notes and earlier conversations. The exact title of a note opens it, "Title#Heading" one section; the id of a playbook gives its steps.', inputSchema: obj({ query: str('Words, id or title.'), from: int('Go on at this character of a long note.') }, ['query']) },
+  { name: 'forget', description: 'Archive a memory item that is wrong, or a note by its exact title.', inputSchema: obj({ query: str('Words, id or title.') }, ['query']) },
+  { name: 'write_note', description: 'Write a Markdown note, or add to the one with that title. Link others with [[Title]].', inputSchema: obj({ title: str('A title one would search for.'), text: str('Markdown.'), replace: bool('Rewrite it instead of adding.') }, ['title', 'text']) },
+  { name: 'usage_limits', description: "Usage limits of the agents' accounts (5-hour, weekly), per machine.", inputSchema: obj({ refresh: bool('Ask the agents now instead of the last known values.') }) },
+  { name: 'list_tasks', description: 'Tasks you gave to agents and how they ended. With find or days: all there ever were.', inputSchema: obj({ find: str('Words in the task, its answer, title or folder.'), days: int('Only the last days.') }) },
+];
+
+/** What an automation may run without you, besides `say` and `wake`. */
+export const PLANNABLE = ['start_thread', 'send_message', 'run_command', 'interrupt_thread'];
+
+const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
+
+/** Check a call against its schema as far as it matters. Throws with what is wrong. */
+export function checkInput(name, input) {
+  const tool = BY_NAME.get(name);
+  if (!tool) throw new Error(`Unknown tool ${name}`);
+  const { properties, required } = tool.inputSchema;
+  const args = {};
+  for (const [k, v] of Object.entries(input && typeof input === 'object' ? input : {})) {
+    const p = Object.hasOwn(properties, k) ? properties[k] : null;
+    if (!p) throw new Error(`${name} has no "${k}". It takes: ${Object.keys(properties).join(', ')}`);
+    if (v === null || v === undefined || v === '') continue;
+    if (p.type === 'string' && typeof v !== 'string') throw new Error(`${k} must be text`);
+    if (p.type === 'integer' && !Number.isInteger(Number(v))) throw new Error(`${k} must be a number`);
+    if (p.type === 'array' && !Array.isArray(v)) throw new Error(`${k} must be a list`);
+    if (p.enum && !p.enum.includes(v)) throw new Error(`${k} must be one of: ${p.enum.join(', ')}`);
+    args[k] = p.type === 'integer' ? Number(v) : p.type === 'boolean' ? v === true || v === 'true' : v;
+  }
+  const missing = required.filter((k) => args[k] === undefined || (typeof args[k] === 'string' && !args[k].trim()));
+  if (missing.length) throw new Error(`Missing: ${missing.join(', ')}`);
+  return args;
+}

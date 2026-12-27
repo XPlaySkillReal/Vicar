@@ -83,13 +83,13 @@ test('the command: a password file, and no restore under a running Vicar', async
 
 test('a damaged file is put aside, and Vicar starts with the rest', async () => {
   const data = process.env.VICAR_DATA_DIR;
-  for (const n of ['settings.json', 'tasks.json', 'devices.json', 'plans.json', 'schedules.json', 'transcript.json', 'cache.json', 'unread.json', 'later.json', 'notify.json', 'memory/items.json', 'souffleur/prompts.json']) put(data, n, '{"cut of');
+  for (const n of ['settings.json', 'tasks.json', 'devices.json', 'plans.json', 'schedules.json', 'transcript.json', 'notify.json', 'memory/items.json', 'souffleur/prompts.json']) put(data, n, '{"cut of');
   put(data, 'memory/projects.json', '{}'); // JSON, but not what belongs there
   const { createApp } = await import('../src/app.js');
   await createApp();
-  assert.equal(damaged.length, 13);
+  assert.equal(damaged.length, 10);
   for (const d of damaged) assert.equal(fs.readFileSync(path.join(data, d.kept), 'utf8'), d.file.endsWith('projects.json') ? '{}' : '{"cut of');
   assert.deepEqual(readKept(path.join(data, 'none.json'), 7), 7);
   assert.equal(holdsList('x')({ x: [] }) && !holdsList('x')({}) && !holdsList('x')(null), true);
-  assert.equal(damaged.length, 13);
+  assert.equal(damaged.length, 10);
 });

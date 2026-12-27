@@ -7,7 +7,7 @@ The orchestrator should get better at working *for you*: your words for things, 
 | Tier | Examples | When the model sees it |
 |---|---|---|
 | **Preferences, rules and facts** | "Keep spoken answers short." "Use codex for database migrations." "'Shob' and 'Chop' mean the project shop." | At the start of a conversation, within a 2,400-character budget; changes as they happen; all of it again every 30 turns, because agents compact long conversations |
-| **Projects** | `shop: ~/projects/shop on build (usually claude)` | Learned automatically from session folders. The most used few at the start of a conversation, plus any you mention |
+| **Projects** | `shop: ~/projects/shop on build (usually claude)` | Learned automatically from the folders of your threads. The most used few at the start of a conversation, plus any you mention |
 | **Playbooks** | "Release the blog: tests, build, tag, push, tell me the URL." | One index line each at the start of a conversation; full steps via `recall` |
 | **Notes** | "The staging server is called stage-2." | When your words touch them, or via `recall` |
 | **Second brain** | "Backup server": how it is set up, why, how to restore | Only titles that fit your words, once per conversation; the text when it opens the note |

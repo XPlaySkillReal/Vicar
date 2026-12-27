@@ -1,51 +1,55 @@
-import { h, clear, icon, timeAgo } from '../dom.js';
+// The orchestrator: you talk or type, it hands the work to threads of its own
+// and reports. The threads it started show like subagents, and whatever any
+// agent asks can be answered right here.
+
+import { h, clear, icon, clockTime, timeAgo } from '../dom.js';
 import { post } from '../api.js';
-import { state, on, allSessions, sessionTitle, brainLabel, findSession } from '../store.js';
-import { QuestionCards } from './question-card.js';
-import { openUsage, usageOverview } from './usage.js';
-import { AttachTray, sentFiles } from './attach.js';
-import { souffleurStatus, toggleSouffleur } from './souffleur.js';
-import { cacheChip, tokensText } from './cache.js';
-import { saveSettings } from '../main.js';
 import { draftText, keepText } from '../drafts.js';
-import { openTasks, taskList } from './task-list.js';
-import { chainButton, planList } from './plan-list.js';
+import { saveSettings } from '../main.js';
+import { markdown } from '../markdown.js';
+import { menuItem, menuLine, popover } from '../menu.js';
+import { allThreads, brainLabel, findThread, folderName, on, state, threadTitle } from '../store.js';
 import { stepsLine } from '../steps.js';
-import { bindTalk } from '../talk.js';
+import { toastError } from '../toast.js';
+import { askCard } from './ask-card.js';
+import { sentFiles } from './attach.js';
+import { planRows } from './automations.js';
+import { Composer } from './composer.js';
+import { copyButton } from './items.js';
+import { agentBadge, tokensText } from './parts.js';
+import { souffleurStatus, toggleSouffleur } from './souffleur.js';
+import { endedTasks, openTasks, taskEl } from './task-list.js';
 import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
-  list_sessions: 'Looked at sessions',
-  list_machines: 'Checked machines',
-  read_session: 'Read session',
-  send_prompt: 'Sent prompt',
-  send_later: 'Planned a prompt',
-  start_agent: 'Started agent',
-  wait_for_session: 'Waited',
-  answer_session: 'Answered',
-  interrupt_session: 'Interrupted',
-  close_session: 'Closed session',
-  focus_session: 'Focused',
-  rename_session: 'Renamed',
-  run_command: 'Ran command',
+  list_threads: 'Looked at the threads',
+  read_thread: 'Read a thread',
+  thread_changes: 'Looked at the changes',
+  send_message: 'Sent a task',
+  start_thread: 'Started an agent',
+  answer_thread: 'Answered',
+  implement_plan: 'Had a plan implemented',
+  wait_for_thread: 'Waited',
+  interrupt_thread: 'Stopped an agent',
+  settle_thread: 'Put a thread aside',
+  delete_thread: 'Deleted a thread',
+  rename_thread: 'Renamed a thread',
+  run_command: 'Ran a command',
+  ask_user: 'Asked you',
+  card: 'Wrote a summary',
+  automate: 'Planned',
   remember: 'Remembered',
   recall: 'Recalled',
   forget: 'Forgot',
   write_note: 'Wrote a note',
-  plan: 'Planned',
+  usage_limits: 'Looked at the usage limits',
   list_tasks: 'Checked tasks',
-  usage_limits: 'Looked at usage limits',
 };
 
 function toolLabel(t) {
-  // Held back (a cold cache, or an unclear task): the orchestrator asks you first.
-  const held = ['send_prompt', 'send_later'].includes(t.name) && /^(The task was )?NOT sent/.test(t.result ?? '');
-  const base = held ? tr('Not sent yet') : tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
-  let target = t.input?.session ?? t.input?.name ?? t.input?.machine ?? null;
-  if (target) {
-    const s = findSession(String(target));
-    target = s ? sessionTitle(s) : String(target).split('/').pop();
-  }
+  const base = tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
+  const thread = t.input?.thread && findThread(String(t.input.thread));
+  const target = thread ? threadTitle(thread) : (t.input?.title ?? t.input?.machine ?? null);
   return target ? `${base}: ${target}` : base;
 }
 
@@ -53,513 +57,345 @@ export class OrchestratorView {
   constructor(ctx) {
     this.ctx = ctx;
     this.voice = ctx.voice;
-    this.unsubs = [];
-    this.entryEls = new Map();
+    this.entries = new Map();
     this.openSteps = new Set(); // replies whose steps you unfolded; survives redraws
+    this.asks = new Map(); // cards of open asks: id -> { item, el }
 
-    this.sub = h('div.sub');
-    const openTerminal = () => state.orchestrator.brainSession && ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
-    const item = (name, label, onclick) => h('button.more-item', { type: 'button', onclick: () => ((this.more.open = false), onclick()) }, icon(name), label);
-    this.more = h(
-      'details.orch-more',
-      h('summary.icon-btn', { title: tr('More'), 'aria-label': tr('More') }, icon('more')),
-      h(
-        'div.more-menu',
-        item('gauge', tr('All usage limits'), openUsage),
-        (this.termBtn = item('terminal', tr('Open its terminal'), openTerminal)),
-        (this.soufBtn = h('button.more-item', { type: 'button', onclick: toggleSouffleur })),
-      ),
+    this.sub = h('span.bar-sub');
+    this.bar = h(
+      'header.bar',
+      h('button.icon-btn.menu-btn', { type: 'button', onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
+      h('div.bar-what', h('h1.bar-title', 'Orchestrator'), this.sub),
+      h('span.grow'),
+      h('button.btn.small.ghost', { type: 'button', title: tr('Start a fresh conversation (memory stays)'), 'aria-label': tr('New conversation'), onclick: () => this.fresh() }, icon('plus'), h('span.hide-narrow', tr('New conversation'))),
+      h('button.icon-btn.details-btn', { type: 'button', title: tr('Details'), 'aria-label': tr('Details'), onclick: (ev) => popover(ev.currentTarget, () => this.details(), { cls: 'details-pop', align: 'end' }) }, icon('info')),
+      h('button.icon-btn', { type: 'button', title: tr('More'), 'aria-label': tr('More'), 'aria-haspopup': 'menu', onclick: (ev) => this.menu(ev.currentTarget) }, icon('more')),
     );
-    const topbar = h(
-      'header.topbar',
-      h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-      h('div.grow', h('div.orch-title', h('h1', 'Orchestrator'), (this.cacheBox = h('span'))), this.sub),
-      // Narrow screens: the side column opens over the conversation.
-      (this.sideBtn = h('button.btn.small.ghost.side-btn', { type: 'button', onclick: () => this.showSide(!this.sideOpen) })),
-      h(
-        'button.btn.small.ghost',
-        {
-          title: tr('Start a fresh conversation (memory stays)'),
-          'aria-label': tr('New conversation'),
-          onclick: async () => {
-            await post('/api/conversation/new');
-            state.transcript = [];
-            this.renderTranscript();
-          },
-        },
-        icon('plus'),
-        h('span.hide-narrow', tr('New conversation')),
-      ),
-      this.more,
-    );
-    // Right above the message box: what Vicar is doing, and the way to stop it.
-    this.nowText = h('span.grow');
-    this.nowDot = h('span.dot.working');
-    this.stopBtn = h('button.btn.small', { type: 'button', onclick: () => ctx.socket.send({ type: 'cancel' }) }, icon('stop'), tr('Stop'));
-    this.okBtn = h('button.btn.small.primary', { type: 'button', onclick: openTerminal }, icon('terminal'), tr('Open its terminal'));
-    this.nowBar = h('div.now-bar', { hidden: true }, h('div.now-inner', this.nowDot, this.nowText, this.okBtn, this.stopBtn));
+    this.list = h('div.items');
+    this.below = h('div.items');
+    this.status = h('div.live-status', { hidden: true, 'aria-live': 'polite' });
+    this.scroller = h('div.chat', { onscroll: () => (this.jump.hidden = this.atEnd()) }, h('div.chat-inner', this.list, this.below, this.status));
+    this.jump = h('button.jump', { type: 'button', hidden: true, onclick: () => this.toEnd(true) }, icon('chevron'), tr('Latest'));
 
-    this.list = h('div.transcript-inner');
-    this.confirmBox = h('div');
-    this.scroller = h('div.transcript', { 'aria-live': 'polite' }, this.list, this.confirmBox);
-
-    // dock
-    this.talk = h('button.talk', { 'aria-label': tr('Hold to talk') }, icon('mic'));
-    this.liveLine = h('div.live-line', { hidden: true });
-    this.hint = h('span.dock-hint');
-    this.input = h('textarea.input', {
-      rows: 1,
-      placeholder: tr('Type a task…'),
-      'aria-label': tr('Message the orchestrator'),
-      onkeydown: (ev) => {
-        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-          ev.preventDefault();
-          this.send();
-        }
+    this.handsfree = h('button.chip.toggle-chip', { type: 'button', onclick: () => this.toggleHandsfree() }, icon('mic'), h('span.chip-text', tr('Hands-free')));
+    this.speaker = h('button.icon-btn', { type: 'button', onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
+    this.hush = h('button.btn.small.ghost', { type: 'button', hidden: true, onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
+    this.composer = new Composer({
+      id: 'orchestrator',
+      to: 'orchestrator',
+      voice: ctx.voice,
+      placeholder: tr('What should your agents do?'),
+      label: tr('Message the orchestrator'),
+      tools: [this.speaker, this.handsfree, this.hush],
+      talk: () => ({ continuous: state.settings.voice.mode === 'handsfree' }),
+      onSend: async ({ text }) => {
+        this.voice.speaker.ensure();
+        this.voice.hush();
+        ctx.socket.send({ type: 'say', text: text.trim() });
       },
-      oninput: () => this.setText(this.input.value),
+      onStop: () => ctx.socket.send({ type: 'cancel' }),
     });
-    // Files wait on the server for your next message, typed or spoken.
-    this.tray = new AttachTray({ to: 'orchestrator', pasteTarget: this.input });
-    this.modeSeg = h('div.segmented');
-    this.speakerBtn = h('button.icon-btn', { onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
-    this.hushBtn = h('button.btn.small.ghost.hidden', { onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
-    const dock = h(
-      'div.dock',
-      h(
-        'div.dock-inner',
-        this.talk,
-        h(
-          'div.dock-right',
-          this.liveLine,
-          this.tray.el,
-          h('div.composer', this.tray.button, this.input, (this.sendBtn = h('button.btn.primary', { onclick: () => this.send(), 'aria-label': tr('Send') }, icon('send')))),
-          h('div.dock-tools', this.modeSeg, this.speakerBtn, this.hushBtn, this.hint),
-        ),
-      ),
-    );
+    this.composer.mic.classList.add('big');
+    this.hint = h('p.dock-hint');
+    this.side = h('aside.thread-side.details');
+    this.main = h('div.thread-main', this.scroller, h('div.composer-dock', this.jump, this.composer.el, this.hint));
+    this.composer.tray.bindDrop(this.main);
+    this.el = h('section.view.thread.orch', this.bar, h('div.thread-body', this.main, this.side));
 
-    this.side = h('aside.side-col', { 'aria-label': tr('Delegated tasks') });
-    // Narrow screens (phones) have no side column: who waits shows above the conversation.
-    this.strip = h('nav.attn-strip', { 'aria-label': tr('Needs you'), hidden: true });
-    const conv = h('div.conv-col', this.strip, this.scroller, this.nowBar, dock);
-    this.tray.bindDrop(conv);
-    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, (this.orch = h('div.orch', conv, this.side)));
-    bindTalk(this.talk, this.voice, () => ({ continuous: state.settings.voice.mode === 'handsfree' }));
-
-    this.unsubs.push(
+    this.unsubs = [
       on('transcript', (_v, d) => this.onTranscript(d)),
-      on(['orchestrator', 'settings'], () => {
-        this.renderState();
-        this.renderConfirms();
-      }),
-      on(['cache', 'orchestrator', 'fleet'], () => this.renderCache()),
-      on(['souffleur', 'settings'], () => this.renderSouffleur()),
-      on(['fleet', 'tasks', 'plans', 'questions', 'usage'], () => this.renderSide()),
-      on('questions', () => this.renderConfirms()),
-      on('voiceui', () => this.renderVoice()),
+      on(['orchestrator', 'settings', 'fleet', 'tasks'], () => this.renderBelow()),
+      on(['orchestrator', 'settings'], () => this.renderState()),
+      on(['fleet', 'tasks', 'plans', 'usage'], () => this.renderSide()),
+      on(['voiceui', 'voice', 'settings'], () => this.renderVoice()),
       on('voicedraft', () => this.takeDraft()),
-      on('voicelevel', (level) => this.talk.style.setProperty('--level', String(level))),
-      on(['settings', 'voice'], () => {
-        this.renderMode();
-        this.renderVoice();
-      }),
-    );
-    // The menu closes like any other: a click elsewhere, or Escape.
-    const away = (ev) => {
-      if (this.more.open && (ev.type === 'keydown' ? ev.key === 'Escape' : !this.more.contains(ev.target))) this.more.open = false;
-    };
-    for (const type of ['pointerdown', 'keydown']) {
-      document.addEventListener(type, away);
-      this.unsubs.push(() => document.removeEventListener(type, away));
-    }
+    ];
+    // Ages ("2 min ago") move on without any event.
+    this.clock = setInterval(() => this.renderSide(), 30_000);
     this.renderTranscript();
+    this.renderBelow();
     this.renderState();
-    this.renderCache();
-    this.renderSouffleur();
-    this.renderConfirms();
     this.renderSide();
-    this.renderMode();
     this.renderVoice();
-    // The side column shows ages ("2 min ago") that move on without any event.
-    const clock = setInterval(() => {
-      this.renderSide();
-      this.renderCache();
-    }, 30000);
-    this.unsubs.push(() => clearInterval(clock));
   }
 
   mounted() {
-    this.setText(draftText('orchestrator'));
-    this.scrollToEnd(true);
-    if (matchMedia('(pointer: fine)').matches) this.input.focus();
+    this.composer.set(draftText('orchestrator'));
     this.takeDraft();
+    this.toEnd();
+    this.composer.focus();
   }
 
   destroy() {
-    this.tray.dispose();
+    clearInterval(this.clock);
     this.unsubs.forEach((u) => u());
+    this.composer.destroy();
     if (this.voice.phase === 'listening' && !this.voice.continuous) this.voice.cancel();
   }
 
-  /** Only where the side column has no room of its own. */
-  showSide(open) {
-    this.sideOpen = open;
-    this.orch.classList.toggle('show-side', open);
-    this.sideBtn.setAttribute('aria-expanded', String(open));
-    this.sideBtn.classList.toggle('on', open);
+  async fresh() {
+    try {
+      await post('/api/conversation/new');
+      state.transcript = [];
+      this.renderTranscript();
+    } catch (err) {
+      toastError(err);
+    }
   }
 
-  /** The box grows with its text, so a longer message can be read before it goes. */
-  setText(text) {
-    if (this.input.value !== text) this.input.value = text;
-    keepText('orchestrator', text);
-    if (!text.trim()) this.spoken = false;
-    this.input.style.height = '';
-    if (text) this.input.style.height = `${Math.min(180, this.input.scrollHeight + 2)}px`;
-    this.renderVoice();
+  menu(anchor) {
+    const s = souffleurStatus();
+    popover(
+      anchor,
+      (close) => [
+        state.orchestrator.brainSession ? menuItem({ label: tr('Everything it did, as a thread'), icon: 'panel', run: () => (close(), this.ctx.navigate(`#/t/${encodeURIComponent(state.orchestrator.brainSession)}`)) }) : null,
+        menuItem({ label: s.on ? tr('Souffleur on') : tr('Souffleur off'), note: s.title, icon: 'quill', on: s.on, run: () => (close(), toggleSouffleur()) }),
+        menuLine(),
+        menuItem({ label: tr('Settings'), icon: 'settings', run: () => (close(), this.ctx.openSettings('orchestrator')) }),
+      ],
+      { align: 'end' },
+    );
   }
+
+  // --- voice ---------------------------------------------------------------------------
 
   /** What you said goes into the box; you send it. */
   takeDraft() {
     const said = state.voicedraft;
     if (!said) return;
     state.voicedraft = '';
-    this.spoken = true;
-    this.setText([this.input.value.trim(), said].filter(Boolean).join(' '));
-    this.input.scrollTop = this.input.scrollHeight;
+    this.composer.set([this.composer.text.trim(), said].filter(Boolean).join(' '), { end: true });
     // Enter sends, and Space still talks. Not on a phone: nothing should pop up there.
-    if (matchMedia('(pointer: fine)').matches) this.sendBtn.focus();
+    if (matchMedia('(pointer: fine)').matches) this.composer.go.focus();
   }
 
-  async send() {
-    const text = this.input.value.trim();
-    if (!text && !this.tray.hasFiles()) return;
-    this.voice.speaker.ensure();
-    this.voice.hush();
-    this.setText('');
-    // The files are on the server once uploaded; the message takes them along.
-    await this.tray.settled();
-    this.tray.dropFailed();
-    if (!text && !this.tray.hasFiles()) return;
-    this.ctx.socket.send({ type: 'say', text });
-  }
-
-  renderMode() {
-    const mode = state.settings.voice.mode;
-    const set = async (m) => {
-      if (this.voice.phase === 'listening') this.voice.cancel();
-      await saveSettings({ voice: { mode: m } });
-    };
-    clear(
-      this.modeSeg,
-      h('button', { class: mode === 'ptt' ? 'on' : '', onclick: () => set('ptt') }, tr('Push to talk')),
-      h('button', { class: mode === 'handsfree' ? 'on' : '', onclick: () => set('handsfree') }, tr('Hands-free')),
-    );
+  async toggleHandsfree() {
+    if (this.voice.phase === 'listening') this.voice.cancel();
+    await saveSettings({ voice: { mode: state.settings.voice.mode === 'handsfree' ? 'ptt' : 'handsfree' } }).catch(toastError);
   }
 
   renderVoice() {
     const v = state.voiceui ?? {};
-    const handsfree = state.settings.voice.mode === 'handsfree';
-    this.talk.classList.toggle('listening', v.phase === 'listening');
-    this.talk.classList.toggle('busy', v.phase === 'finishing');
-    this.talk.setAttribute(
-      'aria-label',
-      v.phase === 'listening' ? tr('Stop listening') : handsfree ? tr('Start listening') : tr('Hold to talk, or tap to start'),
-    );
-    clear(this.talk, icon(v.phase === 'listening' && handsfree ? 'stop' : 'mic'));
-    let line;
-    let hint = '';
-    if (v.phase === 'listening') line = v.live || (handsfree ? tr('Listening. Just talk; tap to stop.') : tr('Listening…'));
-    else if (v.phase === 'finishing') line = v.live || tr('Got it…');
-    else {
-      const ready = this.spoken && this.input.value.trim();
-      const stt = state.voice?.stt;
-      hint = ready ? tr('Check your message, then send it.') : stt?.installed || state.settings.voice.stt.engine === 'browser'
-        ? handsfree
-          ? tr('Tap the microphone and talk. Vicar answers when you pause.')
-          : tr(matchMedia('(pointer: coarse)').matches ? 'Hold the microphone while you talk.' : 'Hold the microphone (or Space) while you talk.')
-        : tr('No speech model yet (Settings → Voice): the browser listens.');
-    }
-    this.liveLine.textContent = line ?? '';
-    this.liveLine.hidden = !line;
-    this.hint.textContent = hint;
-    this.hint.title = hint;
-    clear(this.speakerBtn, icon(v.speakerOn ? 'speaker' : 'mute'));
-    this.speakerBtn.classList.toggle('on', Boolean(v.speakerOn));
-    this.speakerBtn.title = v.speakerOn ? tr('Voice replies on') : tr('Voice replies off');
-    this.speakerBtn.setAttribute('aria-label', this.speakerBtn.title);
-    this.hushBtn.classList.toggle('hidden', !v.speaking);
-  }
-
-  /** Whether Claude sessions get improved prompts; a tap switches it. */
-  renderSouffleur() {
-    const s = souffleurStatus();
-    this.soufBtn.classList.toggle('warn', s.warn);
-    this.soufBtn.title = `${s.text}. ${s.title}`;
-    this.soufBtn.setAttribute('aria-pressed', String(s.on));
-    clear(this.soufBtn, icon('quill'), s.on ? tr('Souffleur on') : tr('Souffleur off'));
+    const free = state.settings.voice.mode === 'handsfree';
+    this.handsfree.classList.toggle('on', free);
+    this.handsfree.setAttribute('aria-pressed', String(free));
+    this.handsfree.title = tr('It keeps listening and answers when you pause');
+    clear(this.speaker, icon(v.speakerOn ? 'speaker' : 'mute'));
+    this.speaker.classList.toggle('on', Boolean(v.speakerOn));
+    this.speaker.title = v.speakerOn ? tr('Voice replies on') : tr('Voice replies off');
+    this.speaker.setAttribute('aria-label', this.speaker.title);
+    this.hush.hidden = !v.speaking;
+    const model = state.voice?.stt?.installed || state.settings.voice.stt.engine === 'browser';
+    this.hint.textContent = !model ? tr('No speech model yet (Settings → Voice): the browser listens.') : free ? tr('Tap the microphone and talk. Vicar answers when you pause.') : matchMedia('(pointer: coarse)').matches ? tr('Hold the microphone while you talk.') : tr('Hold the microphone (or Space) while you talk.');
   }
 
   renderState() {
     const o = state.orchestrator;
-    this.termBtn.classList.toggle('hidden', !o.brainSession);
     this.sub.textContent = brainLabel() ?? tr('No agent yet');
-    this.renderNow();
+    this.composer.setWorking(Boolean(o.busy));
+    this.renderStatus();
   }
 
-  /** What Vicar is doing, or that it is stuck at a prompt of its own. */
-  renderNow() {
+  /** What it is doing right now. */
+  renderStatus() {
     const o = state.orchestrator;
-    this.nowBar.hidden = !o.busy && !o.brainWaiting;
-    if (this.nowBar.hidden) return;
-    const last = o.busy ? state.transcript.findLast((e) => e.role === 'assistant') : null;
-    const step = last?.tools?.findLast((t) => t.state === 'running');
-    const text = o.brainWaiting ? tr('Waiting for your OK in its terminal') : [tr('Vicar is working'), step ? toolLabel(step) : null].filter(Boolean).join(' · ');
-    this.nowText.textContent = [text, o.queued ? tr('{n} more waiting', { n: o.queued }) : null].filter(Boolean).join(' · ');
-    this.nowDot.className = `dot ${o.brainWaiting ? 'blocked' : 'working'}`;
-    this.okBtn.classList.toggle('hidden', !o.brainWaiting || !o.brainSession);
-    this.stopBtn.classList.toggle('hidden', !o.busy);
+    this.status.hidden = !o.busy && !o.brainError;
+    if (this.status.hidden) return;
+    if (!o.busy) return void clear(this.status, icon('alert'), h('span', o.brainError), h('button.link', { type: 'button', onclick: () => this.ctx.openSettings('orchestrator') }, tr('Settings')));
+    const step = state.transcript.findLast((e) => e.role === 'assistant')?.tools?.findLast((t) => t.state === 'running');
+    clear(this.status, h('span.spin'), h('span', [step ? toolLabel(step) : tr('Thinking…'), o.queued ? tr('{n} more waiting', { n: o.queued }) : null].filter(Boolean).join(' · ')));
   }
 
-  renderCache() {
-    const id = state.orchestrator.brainSession;
-    clear(this.cacheBox, id ? cacheChip(id) : null);
+  // --- the conversation --------------------------------------------------------------------
+
+  atEnd() {
+    const s = this.scroller;
+    return s.scrollHeight - s.scrollTop - s.clientHeight < 120;
+  }
+
+  toEnd(smooth = false) {
+    requestAnimationFrame(() => this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: smooth ? 'smooth' : 'instant' }));
+  }
+
+  renderTranscript() {
+    this.entries.clear();
+    const list = state.transcript.filter((e) => e.role !== 'system' || e.state === 'error' || e.text);
+    clear(this.list, list.length ? list.map((e) => this.entry(e)) : this.welcome());
+    this.toEnd();
+  }
+
+  welcome() {
+    const s = state.fleet.summary ?? {};
+    const ask = (t) => h('button.suggest', { type: 'button', onclick: () => (this.composer.set(t), this.composer.input.focus()) }, t);
+    return h(
+      'div.welcome',
+      h('h2', tr('What should your agents do?')),
+      h('p', s.agents ? [s.working ? tr('{n} working', { n: s.working }) : null, s.blocked ? tr('{n} waiting for you', { n: s.blocked }) : null].filter(Boolean).join(', ') : null, ' ', tr('Talk to Vicar. It starts the right agent, keeps track, and tells you when something is done or needs you.')),
+      h('div.suggests', ask(tr("What's everyone working on?")), ask(tr('Start Claude in ~/projects/shop and have it fix the failing tests.')), ask(tr('Who needs my input right now?'))),
+    );
+  }
+
+  entry(e) {
+    let el;
+    if (e.role === 'user') el = h('div.me', sentFiles(e.attachments), e.text ? h('div.bubble', h('div.said', e.text)) : null, h('div.me-acts', h('span.faint', { title: clockTime(e.ts) }, e.source === 'voice' ? `${tr('spoken')} · ${timeAgo(e.ts)}` : timeAgo(e.ts)), e.text ? copyButton(e.text) : null));
+    else if (e.role === 'event') el = h('div.divider', h('span', e.text));
+    else if (e.role === 'system') el = e.state === 'error' ? h('div.notice.error', icon('alert'), h('div', e.text)) : h('div.divider', h('span', e.text));
+    else this.fill((el = h('div.orch-reply')), e);
+    this.entries.set(e.id, el);
+    return el;
+  }
+
+  fill(el, e) {
+    const tools = e.tools ?? [];
+    clear(
+      el,
+      tools.length ? this.steps(e.id, tools) : null,
+      e.text ? h(`div.md.answer${e.state === 'streaming' ? '.streaming' : ''}`, markdown(e.text), e.state === 'streaming' ? null : h('div.answer-acts', copyButton(e.text), h('span.faint', { title: clockTime(e.ts) }, timeAgo(e.ts)))) : null,
+      e.state === 'cancelled' ? h('div.divider', h('span', tr('stopped'))) : null,
+      e.error ? h('div.notice.error', icon('alert'), h('div', e.error)) : null,
+    );
+  }
+
+  /** One line for all steps of a reply; unfolded, each with its result. */
+  steps(id, tools) {
+    return h(
+      'details.worked',
+      { open: this.openSteps.has(id), ontoggle: (ev) => ev.target === ev.currentTarget && (ev.target.open ? this.openSteps.add(id) : this.openSteps.delete(id)) },
+      h('summary', h('span', stepsLine(tools, toolLabel)), icon('chevron')),
+      h('div.fold-body.steps', tools.map((t) => h(`details.step${t.state === 'error' ? '.failed' : ''}`, h('summary', h('span.step-icon', icon('wrench')), h('span.step-title', toolLabel(t)), t.state === 'error' ? h('span.tag.bad', tr('failed')) : null, t.state === 'running' ? h('span.spin') : icon('chevron')), h('div.fold-body', Object.keys(t.input ?? {}).length ? h('pre.out.cmd', JSON.stringify(t.input, null, 2)) : null, t.result ? h('pre.out', t.result) : null)))),
+    );
+  }
+
+  onTranscript(d) {
+    this.renderStatus();
+    if (!d) return this.renderTranscript();
+    const near = this.atEnd();
+    if (d.op === 'add') {
+      if (d.entry.role === 'system' && !d.entry.text) return;
+      if (!this.entries.size) clear(this.list);
+      this.list.append(this.entry(d.entry));
+      // A tab left open for days should not keep every entry ever shown.
+      while (this.entries.size > 300) {
+        const [id, el] = this.entries.entries().next().value;
+        el.remove();
+        this.entries.delete(id);
+      }
+    } else if (d.entry) {
+      const el = this.entries.get(d.id);
+      if (el) this.fill(el, d.entry);
+    }
+    if (near || d.op === 'add') this.toEnd();
+  }
+
+  // --- below it: the threads at work and everything that waits for you -------------------------
+
+  renderBelow() {
+    const near = this.atEnd();
+    const { held, question, confirms = [], brainSession } = state.orchestrator;
+    const open = openTasks(state.tasks);
+    const cards = new Map();
+    for (const t of allThreads({ own: true })) {
+      if (t.role && t.id !== brainSession) continue;
+      for (const item of t.asks) {
+        const old = this.asks.get(item.id);
+        cards.set(item.id, old ?? { el: this.askFor(t, item) });
+      }
+    }
+    this.asks = cards;
+    const sig = JSON.stringify([held, question, confirms, open.map((t) => [t.id, t.state, findThread(t.sessionId)?.todos, findThread(t.sessionId)?.title]), [...cards.keys()]]);
+    if (sig === this.belowSig) return;
+    this.belowSig = sig;
+    clear(
+      this.below,
+      open.length ? this.running(open) : null,
+      [...cards.values()].map((c) => c.el),
+      question ? this.questionCard(question) : null,
+      held ? this.heldCard(held) : null,
+      confirms.map((c) => this.confirmCard(c)),
+    );
+    if (near) this.toEnd();
+  }
+
+  running(tasks) {
+    return h(
+      'div.agents-box',
+      h('div.agents-head', icon('conductor'), h('strong', tr(tasks.length === 1 ? '1 agent at work for you' : '{n} agents at work for you', { n: tasks.length }))),
+      tasks.map((t) => {
+        const thread = findThread(t.sessionId);
+        const now = thread?.todos?.now ?? thread?.agents[0]?.title ?? t.text;
+        return h('button.agent-row', { type: 'button', onclick: () => this.open(t.sessionId) }, t.state === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (t.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? folderName(thread.cwd) : ''), icon('chevron'));
+      }),
+    );
+  }
+
+  open(id) {
+    this.ctx.navigate(`#/t/${encodeURIComponent(id)}`);
+  }
+
+  /** What an agent asks, answered without leaving. */
+  askFor(t, item) {
+    const card = askCard(item, (reply) => post(`/api/threads/${encodeURIComponent(t.id)}/answer`, { ask: item.id, reply }).then(() => true, (err) => (toastError(err), false)));
+    return h('div.ask-from', t.role ? null : h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, agentBadge(t.agent), threadTitle(t), h('span.faint', folderName(t.cwd))), card);
+  }
+
+  /** It cannot give out a task before it knows this. Typing or talking answers, too. */
+  questionCard(q) {
+    const answer = (option) => this.ctx.socket.send({ type: 'answer', id: q.id, option });
+    return h(
+      'section.card.ask-card',
+      { 'aria-label': tr('Vicar asks you something') },
+      h('div.card-head', h('span.tag.blue', tr('Question'))),
+      h('div.ask-title', q.text),
+      q.why ? h('p.faint', q.why) : null,
+      h('div.card-acts', q.options.map((o, i) => h('button.btn', { type: 'button', onclick: () => answer(i) }, o)), h('button.btn.ghost', { type: 'button', onclick: () => answer(null) }, tr('Decide yourself')), h('span.faint.card-hint', tr('Or answer in your own words.'))),
+    );
   }
 
   /** Your message waits: the orchestrator's cache is cold. */
   heldCard(m) {
     const choose = (choice) => this.ctx.socket.send({ type: 'held', id: m.id, choice });
     return h(
-      'div.confirm-card',
-      { role: 'alertdialog', 'aria-label': tr('The cache is cold') },
-      h('div.t', tr('The cache is cold. Send it anyway?')),
-      h('div', tr('The orchestrator would read the whole conversation (about {n} tokens) in again, which uses more of your limit. A new session starts small; memory stays.', { n: tokensText(m.tokens) })),
-      h('pre', m.text || tr('{n} attached files', { n: m.files })),
+      'section.card.ask-card',
+      { 'aria-label': tr('The cache is cold') },
+      h('div.ask-title', tr('The cache is cold. Send it anyway?')),
+      h('p.faint', tr('The orchestrator would read the whole conversation (about {n} tokens) in again, which uses more of your limit. A new conversation starts small; memory stays.', { n: tokensText(m.tokens) })),
+      h('pre.out', m.text || tr('{n} attached files', { n: m.files })),
       h(
-        'div.row.held-row',
-        h('button.btn.primary', { onclick: () => choose('new') }, icon('plus'), tr('In a new session')),
-        h('button.btn', { onclick: () => choose('send') }, icon('send'), tr('Send anyway')),
-        h(
-          'button.btn.ghost',
-          {
-            onclick: () => {
-              // Back into the box, to change or keep it.
-              this.setText([m.text, this.input.value].filter(Boolean).join('\n'));
-              choose('discard');
-              this.input.focus();
-            },
-          },
-          tr('Do not send'),
-        ),
+        'div.card-acts',
+        h('button.btn.primary', { type: 'button', onclick: () => choose('new') }, tr('In a new conversation')),
+        h('button.btn', { type: 'button', onclick: () => choose('send') }, tr('Send anyway')),
+        h('button.btn.ghost', { type: 'button', onclick: () => (this.composer.set([m.text, this.composer.text].filter(Boolean).join('\n')), choose('discard'), this.composer.input.focus()) }, tr('Do not send')),
       ),
     );
   }
 
-  /** It cannot give out a task before it knows this. Typing or talking answers, too. */
-  askCard(q) {
-    const answer = (option) => this.ctx.socket.send({ type: 'answer', id: q.id, option });
+  confirmCard(c) {
+    const answer = (approve) => this.ctx.socket.send({ type: 'confirm', id: c.id, approve });
     return h(
-      'div.confirm-card',
-      { role: 'group', 'aria-label': tr('Vicar asks you something') },
-      h('div.t', q.text),
-      h('div.faint', q.why),
-      h(
-        'div.row.held-row.ask-row',
-        q.options.map((o, i) => h('button.btn', { type: 'button', onclick: () => answer(i) }, o)),
-        h('button.btn.ghost', { type: 'button', onclick: () => answer(null) }, tr('Decide yourself')),
-      ),
-      h('div.faint.ask-hint', tr('Or answer in your own words.')),
+      'section.card.ask-card',
+      { role: 'alertdialog', 'aria-label': c.title },
+      h('div.card-head', h('span.tag.amber', tr('Needs your OK')), h('strong.grow', `${c.title}?`)),
+      c.detail ? h('pre.out', c.detail) : null,
+      h('div.card-acts', h('button.btn.primary', { type: 'button', onclick: () => answer(true) }, tr('Yes, do it')), h('button.btn', { type: 'button', onclick: () => answer(false) }, tr('No')), h('span.faint.card-hint', tr('or say “yes” / “no”'))),
     );
   }
 
-  // ---- transcript ----
-  renderTranscript() {
-    this.entryEls.clear();
-    const entries = state.transcript.filter((e) => e.role !== 'system' || e.state === 'error' || e.text);
-    if (!entries.length) clear(this.list, this.welcome());
-    else clear(this.list, entries.map((e) => this.entryEl(e)));
-    this.scrollToEnd(true);
-  }
+  // --- next to it ------------------------------------------------------------------------------
 
-  welcome() {
-    const s = state.fleet.summary ?? {};
-    const count = (n, one, many) => tr(n === 1 ? one : many, { n });
-    const status = s.agents
-      ? [
-          tr('{agents} on {machines}', { agents: count(s.agents, '1 agent', '{n} agents'), machines: count(s.online, '1 machine', '{n} machines') }),
-          s.working ? tr('{n} working', { n: s.working }) : null,
-          s.blocked ? tr('{n} waiting for you', { n: s.blocked }) : null,
-        ].filter(Boolean).join(', ') + '.'
-      : tr('No agents are running yet.');
-    const ask = (t) => h('li', h('button.btn', { type: 'button', onclick: () => (this.setText(t), this.input.focus()) }, `“${t}”`));
-    return h(
-      'div.welcome',
-      h('h2', tr('What should your agents do?')),
-      h('p', status, tr(' Talk to Vicar, and it delegates to the right session, keeps track, and tells you when something is done or needs you.')),
-      h(
-        'ul',
-        ask(tr("What's everyone working on?")),
-        ask(tr('Start Claude in ~/projects/shop and have it fix the failing tests.')),
-        ask(tr('Tell the codex agent to commit its work, then summarize the diff.')),
-        ask(tr('Who needs my input right now?')),
-      ),
-      h('p.faint', { style: { fontSize: '13px' } }, tr('To look at a session yourself, pick it on the left. Your messages there go straight to that agent.')),
-    );
-  }
-
-  entryEl(e) {
-    let el;
-    if (e.role === 'user') {
-      el = h('div.entry.user', h('div.who', e.source === 'voice' ? tr('You said') : tr('You'), h('span.when', timeAgo(e.ts))), e.text ? h('div.text', e.text) : null, sentFiles(e.attachments));
-    } else if (e.role === 'event') {
-      el = h('div.entry.event', e.text);
-    } else if (e.role === 'system') {
-      el = h('div.entry.system' + (e.state === 'error' ? '.error' : ''), e.text);
-    } else {
-      el = h('div.entry.assistant');
-      this.fillAssistant(el, e);
-    }
-    this.entryEls.set(e.id, el);
-    return el;
-  }
-
-  fillAssistant(el, e) {
-    el.classList.toggle('streaming', e.state === 'streaming');
-    const tools = e.tools ?? [];
-    const showText = e.text || (e.state === 'streaming' && !tools.length ? '' : null);
-    clear(
-      el,
-      h('div.who', 'Vicar', h('span.when', timeAgo(e.ts)), e.state === 'cancelled' ? h('span.badge', tr('stopped')) : null),
-      tools.length ? this.steps(e.id, tools) : null,
-      showText !== null ? h('div.text', e.text ?? '') : null,
-      e.error ? h('div.error', e.error) : null,
-    );
-  }
-
-  /** One line for all steps of a reply; unfolded, each with its result as a tooltip. */
-  steps(id, tools) {
-    const status = tools.some((t) => t.state === 'running') ? 'running' : tools.some((t) => t.state === 'error') ? 'error' : 'ok';
-    const line = [h('span.dot'), h('span.steps-text', stepsLine(tools, toolLabel))];
-    if (tools.length === 1) return h(`div.reply-steps.${status}`, { title: tools[0].result || JSON.stringify(tools[0].input ?? {}) }, line);
-    return h(
-      `details.reply-steps.${status}`,
-      { open: this.openSteps.has(id), ontoggle: (ev) => (ev.target.open ? this.openSteps.add(id) : this.openSteps.delete(id)) },
-      h('summary', line, icon('chevron')),
-      h('ol', tools.map((t) => h(`li.${t.state}`, { title: t.result || JSON.stringify(t.input ?? {}) }, h('span.dot'), toolLabel(t)))),
-    );
-  }
-
-  onTranscript(d) {
-    this.renderNow();
-    if (!d) return this.renderTranscript();
-    const near = this.isNearEnd();
-    if (d.op === 'add') {
-      if (this.list.querySelector('.welcome')) clear(this.list);
-      if (d.entry.role === 'system' && !d.entry.text) return;
-      this.list.append(this.entryEl(d.entry));
-      // A tab left open for days should not keep every entry ever shown.
-      while (this.entryEls.size > 300) {
-        const [id, el] = this.entryEls.entries().next().value;
-        el.remove();
-        this.entryEls.delete(id);
-      }
-    } else if (d.op === 'delta') {
-      const el = this.entryEls.get(d.id);
-      const text = el?.querySelector('.text');
-      if (text && d.entry) text.textContent = d.entry.text;
-      else if (el && d.entry) this.fillAssistant(el, d.entry);
-    } else if (d.entry) {
-      const el = this.entryEls.get(d.id);
-      if (el) this.fillAssistant(el, d.entry);
-    }
-    if (near || d.op === 'add') this.scrollToEnd();
-  }
-
-  isNearEnd() {
-    const s = this.scroller;
-    return s.scrollHeight - s.scrollTop - s.clientHeight < 120;
-  }
-
-  scrollToEnd(instant = false) {
-    requestAnimationFrame(() => this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: instant ? 'instant' : 'smooth' }));
-  }
-
-  renderConfirms() {
-    const own = (state.questions ?? []).filter((q) => q.orchestrator);
-    this.ownCards ??= new QuestionCards();
-    this.ownCards.redraw(own, () => this.drawConfirms(own));
-  }
-
-  drawConfirms(own) {
-    const cs = state.orchestrator.confirms ?? [];
-    const openOwn = () => state.orchestrator.brainSession && this.ctx.navigate(`#/s/${encodeURIComponent(state.orchestrator.brainSession)}`);
-    const { held, question } = state.orchestrator;
-    clear(
-      this.confirmBox,
-      question ? this.askCard(question) : null,
-      held ? this.heldCard(held) : null,
-      own.map((q) => h('div.confirm-card', this.ownCards.card(q, { showLabel: false, open: openOwn }))),
-      cs.map((c) =>
-        h(
-          'div.confirm-card',
-          { role: 'alertdialog', 'aria-label': c.title },
-          h('div.t', c.title + '?'),
-          c.detail ? h('pre', c.detail) : null,
-          h(
-            'div.row',
-            h('button.btn.primary', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: true }) }, icon('check'), tr('Yes, do it')),
-            h('button.btn', { onclick: () => this.ctx.socket.send({ type: 'confirm', id: c.id, approve: false }) }, tr('No')),
-            h('span.faint', { style: { fontSize: '13px' } }, tr('or say “yes” / “no”')),
-          ),
-        ),
-      ),
-    );
-    if (cs.length || own.length || held || question) this.scrollToEnd();
-  }
-
-  // ---- right column: attention + tasks ----
   renderSide() {
-    this.sideCards ??= new QuestionCards();
-    this.sideCards.redraw((state.questions ?? []).filter((q) => !q.orchestrator), () => this.drawSide());
+    clear(this.side, this.details());
   }
 
-  drawSide() {
-    const blocked = allSessions().filter((s) => s.status === 'blocked');
-    const asks = new Map((state.questions ?? []).filter((q) => !q.orchestrator).map((q) => [q.sessionId, q]));
-    const open = (id) => this.ctx.navigate(`#/s/${encodeURIComponent(id)}`);
-    this.strip.hidden = !blocked.length;
-    clear(
-      this.strip,
-      blocked.length ? h('span.attn-strip-label', tr('Needs you')) : null,
-      blocked.map((s) => h('button.attn-chip', { type: 'button', onclick: () => open(s.id), title: `${s.machine.label} · ${s.workspace.label}` }, h('span.dot.blocked'), sessionTitle(s))),
-    );
-    const running = openTasks(state.tasks).length;
-    this.sideBtn.setAttribute('aria-label', tr('Delegated tasks'));
-    this.sideBtn.title = tr('Delegated tasks');
-    clear(this.sideBtn, icon('tasks'), h('span.hide-narrow', tr('Tasks')), running ? h('span.count', String(running)) : null);
-    clear(
-      this.side,
-      blocked.length ? h('div.panel-title', tr('Needs you')) : null,
-      blocked.length
-        ? h(
-            'div.attention',
-            blocked.map((s) =>
-              asks.has(s.id)
-                ? this.sideCards.card({ ...asks.get(s.id), label: sessionTitle(s) }, { compact: true, open: () => open(s.id) })
-                : h(
-                    'button.attn',
-                    { onclick: () => open(s.id) },
-                    h('div.row', h('span.dot.blocked'), h('strong', sessionTitle(s))),
-                    h('span.faint', { style: { fontSize: '12px' } }, `${s.machine.label} · ${s.workspace.label}`),
-                  ),
-            ),
-          )
-        : null,
-      taskList({ open, redraw: () => this.renderSide() }),
-      h('div', h('div.panel-title', tr('Planned')), planList(), chainButton()),
-      h('div.panel-title.row.side-limits', h('span.grow', tr('Usage limits')), h('button.btn.small.ghost', { type: 'button', onclick: () => openUsage() }, tr('Details'))),
-      usageOverview({ compact: true }),
+  details() {
+    const ended = endedTasks(state.tasks);
+    const open = (id) => this.open(id);
+    return h(
+      'div.det',
+      ended.length || !state.plans.length ? h('div.det-block', h('div.det-title', tr('Finished tasks')), ended.length ? [ended.slice(0, 8).map((t) => taskEl(t, open)), h('button.link', { type: 'button', onclick: () => post('/api/tasks/dismiss-finished').catch(toastError) }, tr('Clear the list'))] : h('p.det-note', tr('Tasks you give through Vicar show up here once they are done.'))) : null,
+      state.plans.length ? h('div.det-block', h('div.det-title', tr('Planned')), planRows()) : null,
     );
   }
 }
+
+/** Text that did not get through, back in the box after signing in again. */
+export const keepUnsent = (texts) => keepText('orchestrator', [...texts, draftText('orchestrator')].filter(Boolean).join('\n'));

@@ -4,8 +4,8 @@
 
 import { h, clear, icon, debounce, clockTime, duration } from '../dom.js';
 import { get, del } from '../api.js';
-import { findSession, tildify } from '../store.js';
-import { markdown } from '../chat-view.js';
+import { findThread, tildify } from '../store.js';
+import { markdown } from '../markdown.js';
 import { dialog } from '../dialog.js';
 import { toastError } from '../toast.js';
 import { tr } from '../i18n.js';
@@ -27,12 +27,11 @@ export class HistoryView {
     this.list = h('div.hist-list');
     this.foot = h('div.row.hist-foot');
     this.el = h(
-      'section.main',
-      { style: { flex: 1, minHeight: 0 } },
+      'section.view',
       h(
-        'header.topbar',
+        'header.bar',
         h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-        h('div.grow', h('h1', tr('History')), h('div.sub', tr('What your agents did, what was said, and what Vicar ran for it.'))),
+        h('div.grow', h('h1.bar-title', tr('History')), h('div.sub', tr('What your agents did, what was said, and what Vicar ran for it.'))),
       ),
       h('div.page', h('div.page-inner', h('div.hist-bar', this.seg, this.search, this.pick), this.list, this.foot)),
     );
@@ -79,23 +78,23 @@ export class HistoryView {
   }
 
   task(t) {
-    const there = findSession(t.session)?.agent && ['sent', 'working', 'blocked', 'done'].includes(t.state);
+    const there = findThread(t.session);
     const long = t.text.length > 280 || t.text.split('\n').length > 3;
     return h(
       'article.hist',
       h('div.row', h('strong.grow', t.label ?? t.session), h('span.status-text', { class: t.state === 'done' ? 'done' : '' }, tr(t.state)), h('span.faint', clockTime(t.at))),
       long ? h('details.hist-long', h('summary', t.text.split('\n')[0].slice(0, 280)), h('div.hist-text', t.text)) : h('div.hist-text', t.text),
-      t.result ? h('details.task-result', h('summary', tr('Answer')), h('div.task-answer.cv-text', markdown(t.result))) : null,
+      t.result ? h('details.task-result', h('summary', tr('Answer')), h('div.md', markdown(t.result))) : null,
       h(
         'div.row.faint.hist-meta',
         h('span.grow', [t.machine, tildify(t.cwd), t.endedAt ? tr('took {time}', { time: duration(t.endedAt - t.at) }) : null].filter(Boolean).join(' · ')),
-        there ? h('button.btn.small.ghost', { type: 'button', onclick: () => this.ctx.navigate(`#/s/${encodeURIComponent(t.session)}`) }, tr('Open session')) : null,
+        there ? h('button.btn.small.ghost', { type: 'button', onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(t.session)}`) }, tr('Open thread')) : null,
       ),
     );
   }
 
   talk(e) {
-    return h('article.hist', h('div.row', h('strong.grow', tr(WHO[e.role])), h('span.faint', clockTime(e.at))), e.role === 'assistant' ? h('div.cv-text', markdown(e.text)) : h('div.hist-text', e.text));
+    return h('article.hist', h('div.row', h('strong.grow', tr(WHO[e.role])), h('span.faint', clockTime(e.at))), e.role === 'assistant' ? h('div.md', markdown(e.text)) : h('div.hist-text', e.text));
   }
 
   ran(r) {

@@ -1,0 +1,239 @@
+// One server with Vicar's app (host/) on it: keeps the connection, the threads
+// as the host reports them, and what is known of its agents.
+//
+// Events: 'status'            the connection
+//         'change'            the threads
+//         'thread-status'     { thread, from, to }: working, blocked, done, idle
+//         'ask'               { thread, item }: an agent needs you
+//         'ended'             { thread, state, reply, error, code }
+//         'items' 'tool'      passed on as they come
+//         'limits'            usage limits of its accounts
+
+import { EventEmitter } from 'node:events';
+import { HostClient, HostError } from './host-client.js';
+import { installHost } from './install.js';
+import { createTransport } from './transports.js';
+import { logger } from '../log.js';
+import { tr } from '../../web/js/i18n.js';
+
+const log = logger('machine');
+const RETRY_MS = [1000, 2000, 5000, 10000, 30000, 60000];
+const PING_MS = 30000;
+
+/** A thread's state in the words the rest of Vicar uses. */
+export const statusOf = (t) => (t.status === 'waiting' ? 'blocked' : t.status === 'working' ? 'working' : t.unread ? 'done' : 'idle');
+
+/** Methods that answer with the thread as it is now. */
+const GIVES_THREAD = new Set(['thread.create', 'thread.adopt', 'thread.get', 'thread.update', 'thread.implement']);
+
+export class Machine extends EventEmitter {
+  constructor(def, { resolveKey, transport } = {}) {
+    super();
+    this.def = def;
+    this.id = def.id;
+    this.label = def.label;
+    this.kind = def.kind;
+    this.makeTransport = transport ?? (() => createTransport(def, { resolveKey }));
+    this.all = new Map(); // thread id -> summary; kept while the connection is away
+    this.status = 'idle';
+    this.error = null;
+    this.errorCode = null;
+    this.info = {};
+    this.limits = [];
+    this.toolkits = new Map(); // name -> tools
+    this.watching = new Map(); // thread id -> how many watch it
+  }
+
+  /** Its own threads, without those that work on another machine (remotes.js). */
+  get threads() {
+    return new Map([...this.all].filter(([, t]) => !t.via));
+  }
+
+  get home() {
+    return this.info.home ?? null;
+  }
+
+  setStatus(status, error = null, code = null) {
+    const changed = this.status !== status || this.error !== error;
+    Object.assign(this, { status, error, errorCode: code });
+    if (changed) this.emit('status', this.publicState());
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.loop();
+  }
+
+  stop() {
+    this.running = false;
+    this.wake?.();
+    this.teardown();
+    this.setStatus('idle');
+  }
+
+  /** Try again now. */
+  kick() {
+    if (this.status === 'online') return;
+    this.tries = 0;
+    this.wake?.();
+  }
+
+  teardown() {
+    clearInterval(this.pinger);
+    this.client?.close();
+    this.client = null;
+    this.transport?.close();
+    this.transport = null;
+  }
+
+  async loop() {
+    this.tries = 0;
+    while (this.running) {
+      this.setStatus('connecting', this.error, this.errorCode);
+      try {
+        await this.connect();
+        this.tries = 0;
+        await new Promise((r) => (this.client.closed ? r() : this.client.once('close', r)));
+        if (this.running) this.setStatus('offline', tr('The connection was lost.'));
+      } catch (err) {
+        if (!this.running) break;
+        log.debug(`${this.label}: ${err.message}`);
+        if (err.fingerprint) this.seenHostKey = err.fingerprint;
+        this.setStatus(err.code === 'NO_HOST' ? 'missing' : 'error', err.message, err.code ?? null);
+      }
+      if (!this.running) break;
+      this.teardown();
+      const ms = RETRY_MS[Math.min(this.tries++, RETRY_MS.length - 1)];
+      await new Promise((r) => {
+        const timer = setTimeout(r, ms);
+        timer.unref?.();
+        this.wake = () => (clearTimeout(timer), r());
+      });
+    }
+    this.teardown();
+  }
+
+  async connect() {
+    const transport = (this.transport = this.makeTransport());
+    transport.on?.('close', () => this.client?.close());
+    await transport.connect();
+    this.seenHostKey = transport.seenHostKey ?? null;
+    const client = new HostClient(await transport.open());
+    if (!this.running || this.transport !== transport) return client.close();
+    this.client = client;
+    client.on('thread', (t) => this.onThread(t));
+    client.on('gone', ({ thread }) => {
+      const t = this.all.get(thread);
+      this.all.delete(thread);
+      if (t) this.emit('gone', { thread: t });
+      this.emit('change');
+    });
+    client.on('ask', ({ thread, item }) => this.emit('ask', { thread: this.all.get(thread) ?? { id: thread }, item }));
+    client.on('ended', (e) => this.emit('ended', { ...e, thread: this.all.get(e.thread) ?? { id: e.thread } }));
+    client.on('items', (d) => this.emit('items', d));
+    client.on('tool', (c) => this.emit('tool', c));
+    client.on('limits', (l) => this.setLimits(l));
+    client.on('agents', () => {
+      this.agentList = null;
+      this.emit('change');
+    });
+    await client.call('subscribe');
+    const { threads, limits, ...info } = await client.call('hello');
+    this.info = info;
+    const now = new Map(threads.map((t) => [t.id, t]));
+    for (const id of this.all.keys()) if (!now.has(id)) this.all.delete(id);
+    for (const t of threads) this.onThread(t, { quiet: !this.greeted });
+    this.greeted = true;
+    this.setLimits(limits);
+    for (const [name, tools] of this.toolkits) await client.call('tools.offer', { name, tools });
+    for (const id of this.watching.keys()) await client.call('thread.watch', { thread: id, limit: 1 }).catch(() => {});
+    this.pinger = setInterval(() => client.call('thread.unwatch', { thread: '' }, { timeoutMs: 20000 }).catch((err) => err.code === 'timeout' && client.close()), PING_MS);
+    this.pinger.unref?.();
+    this.setStatus('online');
+    this.emit('change');
+  }
+
+  onThread(t, { quiet = false } = {}) {
+    const old = this.all.get(t.id);
+    this.all.set(t.id, t);
+    const [from, to] = [old && statusOf(old), statusOf(t)];
+    if (from !== to && old && !quiet) this.emit('thread-status', { thread: t, from, to });
+    this.emit('change');
+  }
+
+  setLimits(limits) {
+    this.limits = limits ?? [];
+    this.emit('limits');
+  }
+
+  async call(method, params, opts) {
+    if (!this.client || this.client.closed) throw new HostError('offline', tr('{machine} is not connected.', { machine: this.label }));
+    const res = await this.client.call(method, params, opts);
+    // Known here at once, not only with its next event: whoever asked may go on with it right away.
+    if (GIVES_THREAD.has(method) && res?.id && res.agent) this.onThread(res);
+    return res;
+  }
+
+  /** The agents over there: installed, signed in, their models. */
+  async agents({ refresh = false } = {}) {
+    if (refresh || !this.agentList || Date.now() - this.agentsAt > 60_000) {
+      this.agentsAt = Date.now();
+      this.agentList = this.call('agents.list', { refresh }, { timeoutMs: 60_000 });
+      this.agentList.catch(() => (this.agentList = null));
+    }
+    return this.agentList;
+  }
+
+  /** Tools for the agents of threads with this toolkit; offered again after every reconnect. */
+  offerTools(name, tools) {
+    this.toolkits.set(name, tools);
+    if (this.status === 'online') this.call('tools.offer', { name, tools }).catch((err) => log.warn(err.message));
+  }
+
+  /** Get the items of a thread as they come ('items'), until unwatched as often. */
+  async watch(id, params = {}) {
+    const res = await this.call('thread.watch', { thread: id, ...params });
+    this.watching.set(id, (this.watching.get(id) ?? 0) + 1);
+    return res;
+  }
+
+  unwatch(id) {
+    const n = (this.watching.get(id) ?? 0) - 1;
+    if (n > 0) return void this.watching.set(id, n);
+    if (this.watching.delete(id)) this.call('thread.unwatch', { thread: id }).catch(() => {});
+  }
+
+  /** Run a sh script on that machine; resolves what it printed, rejects with `exitCode`. */
+  async exec(script, { input, timeoutMs = 15000 } = {}) {
+    if (!this.transport?.exec) throw new HostError('offline', tr('{machine} is not connected.', { machine: this.label }));
+    return this.transport.exec(script, timeoutMs, input);
+  }
+
+  /** Put Vicar's app on that server, or the current version of it. */
+  async install(onStep = () => {}) {
+    const transport = this.makeTransport();
+    try {
+      await transport.connect();
+      await installHost(transport, onStep);
+    } finally {
+      transport.close();
+    }
+    this.client?.close(); // the old one ended
+    this.kick();
+  }
+
+  publicState() {
+    return {
+      id: this.id,
+      label: this.label,
+      kind: this.kind,
+      status: this.status,
+      error: this.error,
+      errorCode: this.errorCode,
+      version: this.info.version ?? null,
+      home: this.home,
+      seenHostKey: this.seenHostKey ?? null,
+    };
+  }
+}

@@ -4,11 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { Readable } from 'node:stream';
+import { Duplex, Readable } from 'node:stream';
 import { tempDir } from './helpers.js';
 
 const dir = tempDir('vicar-robust-');
@@ -17,27 +16,25 @@ process.env.HOME = path.join(dir, 'home');
 fs.mkdirSync(process.env.HOME);
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 const { Attachments } = await import('../src/attachments.js');
-const { readChanges } = await import('../src/herdr/changes.js');
-const { herdrRequest } = await import('../src/herdr/rpc.js');
-const { Later } = await import('../src/herdr/later.js');
+const { readChanges } = await import('../src/fleet/changes.js');
+const { HostClient } = await import('../src/fleet/host-client.js');
+const { LocalTransport } = await import('../src/fleet/transports.js');
 const { Notifier } = await import('../src/notify.js');
 const { Devices } = await import('../src/devices.js');
 const { Schedules } = await import('../src/schedules.js');
 const { Tasks } = await import('../src/orchestrator/tasks.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { Audit } = await import('../src/orchestrator/audit.js');
-const { ToolBridge } = await import('../src/orchestrator/bridge.js');
 const { confirmationAnswer } = await import('../src/orchestrator/confirm.js');
 const { ToolRunner } = await import('../src/orchestrator/tools.js');
 const { quoted } = await import('../src/orchestrator/prompt.js');
-const { cmdQuote } = await import('../src/orchestrator/hosts.js');
-const { parseCli } = await import('../src/orchestrator/cli.js');
+const { checkInput } = await import('../src/orchestrator/toolset.js');
 const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
 const { VoicePipeline } = await import('../src/voice/pipeline.js');
 const { hasSecret, opposed, matches } = await import('../src/memory/gate.js');
 const { Notes } = await import('../src/memory/notes.js');
 const { Memory } = await import('../src/memory/memory.js');
-const { markdownBlocks } = await import('../web/js/chat-parse.js');
+const { markdownBlocks } = await import('../web/js/markdown.js');
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 // --- repositories and machines ------------------------------------------------
@@ -53,7 +50,7 @@ test('a repository whose attachments folder is a link: nothing behind it is touc
   fs.symlinkSync(victim, path.join(repo, '.vicar', 'attachments'));
   const a = new Attachments({ dir: path.join(dir, 'store') });
   const meta = await a.receive(Readable.from([Buffer.from('hello')]), { name: 'note.txt', type: 'text/plain' });
-  const [placed] = await a.deliver([meta.id], { machine: { kind: 'local' }, dir: repo });
+  const [placed] = await a.deliver([meta.id], { machine: { kind: 'local', exec: (script, { input, timeoutMs } = {}) => new LocalTransport().exec(script, timeoutMs, input) }, dir: repo });
   assert.ok(placed.path.startsWith(process.env.HOME), 'it goes to a folder of Vicar’s own');
   assert.deepEqual(fs.readdirSync(victim), ['thesis.txt']);
 });
@@ -70,19 +67,23 @@ test('looking at changes runs no program the repository names', async () => {
   const proof = path.join(dir, 'ran');
   for (const key of ['filter.evil.clean', 'filter.evil.process', 'diff.evil.textconv', 'diff.evil.command', 'core.fsmonitor']) git('config', key, `touch ${proof}; cat`);
   fs.writeFileSync(path.join(repo, 'a.txt'), 'two two\n');
-  await readChanges({ def: { kind: 'local' } }, repo).catch(() => {});
+  await readChanges({ def: { kind: 'local' }, exec: (script, { input, timeoutMs } = {}) => new LocalTransport().exec(script, timeoutMs, input) }, repo).catch(() => {});
   assert.equal(fs.existsSync(proof), false);
 });
 
-test('a machine that answers nonsense gives an error, not a crash', async () => {
-  for (const [k, line] of ['null', '5', '{"id":1}', 'not json'].entries()) {
-    const file = path.join(dir, `bad${k}.sock`);
-    const server = net.createServer((s) => (s.on('error', () => {}), s.end(`${line}\n`)));
-    await new Promise((r) => server.listen(file, r));
-    const connect = async () => net.connect(file);
-    await Promise.race([herdrRequest(connect, 'ping', {}).catch(() => {}), tick(1000)]);
-    server.close();
-  }
+test('a machine that sends nonsense gives an error, not a crash', async () => {
+  const stream = new Duplex({ read() {}, write: (_c, _e, done) => done() });
+  const client = new HostClient(stream);
+  client.on('thread', (t) => t.id.length);
+  const pending = client.call('hello', {}, { timeoutMs: 200 });
+  for (const line of ['null', '5', '[]', 'not json', '{"id":7}', '{"event":"error"}', '{"event":"error","data":{}}', '{"event":"close","data":{}}', '{"event":"thread"}', '{"event":"thread","data":{}}']) stream.push(`${line}\n`);
+  await assert.rejects(pending, { code: 'timeout' });
+  assert.ok(!client.closed);
+  const next = client.call('hello');
+  stream.push('{"id":2,"result":"still there"}\n');
+  assert.equal(await next, 'still there');
+  client.close();
+  await assert.rejects(client.call('hello'), { code: 'closed' });
 });
 
 // --- the orchestrator -----------------------------------------------------------
@@ -90,45 +91,47 @@ test('a machine that answers nonsense gives an error, not a crash', async () => 
 test('what needs your OK depends on who started the turn', () => {
   const user = { kind: 'user' };
   const event = { kind: 'event' };
-  assert.equal(decide('run_command', {}, user), 'confirm');
-  assert.equal(decide('start_agent', {}, user), null);
-  assert.equal(decide('start_agent', { args: ['--dangerously-skip-permissions'] }, user), 'confirm');
-  assert.equal(decide('plan', { command: 'start', tool: 'start_agent', args: { args: ['--yolo'] } }, user), 'confirm');
-  assert.equal(decide('answer_session', { option: 1 }, user), null);
-  assert.equal(decide('answer_session', { option: 1 }, event), 'confirm');
-  assert.equal(decide('answer_session', { option: 1 }, { ...user, askedBefore: () => false }), 'confirm');
+  for (const tool of ['run_command', 'delete_thread', 'interrupt_thread']) assert.equal(decide(tool, {}, user), 'confirm');
+  assert.equal(decide('start_thread', {}, user), null);
+  assert.equal(decide('start_thread', { mode: 'full' }, user), 'confirm');
+  assert.equal(decide('automate', { run: { do: 'start_thread', args: { mode: 'full' } } }, user), 'confirm');
+  assert.equal(decide('answer_thread', {}, user), null);
+  assert.equal(decide('answer_thread', {}, event), 'confirm');
+  assert.equal(decide('answer_thread', {}, { ...user, askedBefore: () => false }), 'confirm');
   assert.equal(decide('forget', {}, user), null);
   assert.ok(decide('forget', {}, event).refuse);
-  assert.ok(decide('read_session', {}, { kind: 'maintenance' }).refuse);
+  assert.ok(decide('write_note', { replace: true }, event).refuse);
+  assert.equal(decide('write_note', {}, event), null);
 
   // An event may go on with the agent it is about, and with nothing else.
   const about = { ...event, reports: (s) => s === 'api' };
-  for (const tool of ['send_prompt', 'send_later']) {
-    assert.equal(decide(tool, { session: 'api' }, about), null);
-    assert.equal(decide(tool, { session: 'shop' }, about), 'confirm');
-    assert.equal(decide(tool, { session: 'api' }, {}), 'confirm', 'outside any turn');
-    assert.equal(decide(tool, { session: 'shop' }, user), null);
+  for (const tool of ['send_message', 'implement_plan']) {
+    assert.equal(decide(tool, { thread: 'api' }, about), null);
+    assert.equal(decide(tool, { thread: 'shop' }, about), 'confirm');
+    assert.equal(decide(tool, { thread: 'api' }, {}), 'confirm', 'outside any turn');
+    assert.equal(decide(tool, { thread: 'shop' }, user), null);
   }
-  assert.equal(decide('start_agent', {}, event), 'confirm');
-  assert.equal(decide('plan', { command: 'start', tool: 'start_agent', args: {} }, event), 'confirm');
-  assert.equal(decide('plan', { command: 'start', tool: 'start_agent', args: {} }, user), null);
-  assert.equal(decide('plan', { command: 'say' }, event), null);
-  assert.equal(decide('plan', { command: 'say', reach: 'router:80' }, event), 'confirm');
-  assert.equal(decide('plan', { cancel: 'p_1' }, event), null);
+  assert.equal(decide('start_thread', {}, event), 'confirm');
+  const start = { run: { do: 'start_thread', args: {} } };
+  assert.equal(decide('automate', start, event), 'confirm');
+  assert.equal(decide('automate', start, user), null);
+  assert.equal(decide('automate', { run: { do: 'say', text: 'x' } }, event), null);
+  assert.equal(decide('automate', { run: { do: 'say', text: 'x' }, reach: 'router:80' }, event), 'confirm');
+  assert.equal(decide('automate', { cancel: 'p_1' }, event), null);
 });
 
 test('a task from an event turn: only for the one agent that reported, and no answer is not a no', async () => {
   const sent = [];
   let answer = null;
   const asked = [];
-  const session = (id) => ({ id, paneId: id, agent: 'codex', machine: 'dev', status: 'idle' });
+  const session = (id) => ({ id, agent: 'codex', machine: 'dev', status: 'idle' });
   const runner = new ToolRunner({
     settings: { get: () => ({ orchestrator: { confirmDangerous: true } }) },
-    fleet: { resolve: (id) => ({ session: session(id), machine: { call: async (_m, p) => void sent.push(p.target) } }) },
+    fleet: { resolve: (id) => ({ session: session(id), thread: { id, status: 'idle' }, machine: { call: async (_m, p) => (sent.push(p.thread), { turn: 'r1' }) } }) },
     tasks: { create: () => ({ id: 't1' }) },
     confirm: async (a) => (asked.push(a), answer),
   });
-  const send = (id, sessions) => runner.run('send_prompt', { session: id, text: 'go on' }, { turnKind: 'event', sessions });
+  const send = (id, sessions) => runner.run('send_message', { thread: id, prompt: 'go on' }, { turnKind: 'event', sessions });
   assert.equal((await send('a', ['a'])).ok, true);
   assert.deepEqual([sent, asked], [['a'], []]);
   assert.match((await send('b', ['a'])).text, /have not answered/);
@@ -156,9 +159,9 @@ test('the audit log keeps what ran, never a secret', () => {
 
 test('a no that says more is passed on; confirmations are asked one after the other', async () => {
   assert.equal(confirmationAnswer('No, please don’t', 'en'), 'no');
-  assert.equal(confirmationAnswer('No, close the docs session instead', 'en'), 'instead');
+  assert.equal(confirmationAnswer('No, delete the docs thread instead', 'en'), 'instead');
   assert.equal(confirmationAnswer('Nein, erst die Tests', 'de'), 'instead');
-  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { setHidden() {}, get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
+  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { asks: () => [], get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
   o.pump = () => {};
   const asked = [];
   const said = [];
@@ -176,56 +179,25 @@ test('a no that says more is passed on; confirmations are asked one after the ot
   assert.equal(o.queue.at(-1).text, 'No, run the tests first');
 });
 
-test('a cut-off command and odd arguments', async () => {
-  const bridge = new ToolBridge({ cli: async () => ({ ok: true, text: '' }) });
-  const port = await bridge.httpPort();
-  const token = bridge.issueToken();
-  await new Promise((r) => {
-    const s = net.connect(port, '127.0.0.1', () => {
-      s.write(`POST /cli HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\nContent-Length: 1000\r\n\r\narg=hel`);
-      setTimeout(() => s.destroy(), 50);
-    });
-    s.on('close', () => setTimeout(r, 50));
-  });
-  assert.equal((await fetch(`http://127.0.0.1:${port}/cli`, { method: 'POST' })).status > 399, true, 'still there');
-  bridge.stop();
-  const { args } = parseCli(['start', 'claude', '/srv/shop', '--args', `-c 'a b' --x="1 2"`]).args;
-  assert.deepEqual(args, ['-c', 'a b', '--x=1 2']);
-  assert.throws(() => parseCli(['start', 'claude', '/srv/shop', '--args', `-c 'a b`]), /quote/);
-  assert.equal(cmdQuote('a').replace(/\^/g, ''), '"a"');
-  assert.equal(cmdQuote('say "x" & del').replace(/\^+/g, ''), '"say \\"x\\" & del"');
-  assert.doesNotMatch(cmdQuote('a&b\nc'), /[^^]&|\n/);
+test('odd arguments of a tool say what is wrong', () => {
+  assert.deepEqual(checkInput('read_thread', { thread: 'local/t1', items: '5' }), { thread: 'local/t1', items: 5 });
+  for (const [input, why] of [
+    [null, /Missing: thread/], [{ thread: '  ' }, /Missing: thread/], [{ thread: 5 }, /must be text/],
+    [{ thread: 'a', items: 'many' }, /must be a number/], [{ thread: 'a', session: 'b' }, /has no "session"/], [{ thread: 'a', constructor: 'b' }, /has no "constructor"/],
+  ]) assert.throws(() => checkInput('read_thread', input), why, JSON.stringify(input));
+  assert.throws(() => checkInput('toString', {}), /Unknown tool/);
+  assert.throws(() => checkInput('start_thread', { folder: '/srv', prompt: 'x', mode: 'root' }), /must be one of/);
 });
 
 test('a prompt that did not arrive leaves the tasks as they were', () => {
   const tasks = new Tasks(path.join(dir, 'tasks.json'));
-  const first = tasks.create({ sessionId: 's', sessionLabel: 'x', text: 'one' });
+  tasks.create({ sessionId: 's', sessionLabel: 'x', text: 'one' });
   const second = tasks.create({ sessionId: 's', sessionLabel: 'x', text: 'two' });
-  assert.equal(first.state, 'superseded');
   tasks.drop(second.id);
   assert.deepEqual(tasks.items.map((t) => [t.text, t.state]), [['one', 'sent']]);
 });
 
-// --- later, scheduled, notified ---------------------------------------------------
-
-test('a message held since a restart does not hold up the next one', async () => {
-  const file = path.join(dir, 'later.json');
-  const fleet = Object.assign(new EventEmitter(), { session: { id: 'local/w1:p1', status: 'idle' }, resolve: () => ({ session: fleet.session }) });
-  const sent = [];
-  const make = () => new Later({ fleet, file, send: async (_s, text) => sent.push(text) });
-  fleet.session.status = 'working';
-  const before = make();
-  before.add('local/w1:p1', 'old');
-  before.close();
-  const later = make();
-  later.add('local/w1:p1', 'new');
-  await tick(5);
-  fleet.session.status = 'done';
-  fleet.emit('agent-status', { session: fleet.session, from: 'working', to: 'done' });
-  await tick(20);
-  assert.deepEqual(sent, ['new']);
-  later.close();
-});
+// --- scheduled, notified ----------------------------------------------------------
 
 test('a time the clocks jump over runs right after; starts that fail later count as failures', async () => {
   let now = new Date('2026-03-29T00:30:00Z'); // 01:30 in Berlin, half an hour before the jump

@@ -1,22 +1,21 @@
 import { h, clear, icon, timeAgo, clockTime } from '../dom.js';
 import { get, post, put, del } from '../api.js';
-import { state, set, on, inApp } from '../store.js';
+import { agentName, agentsOf, state, set, on, inApp } from '../store.js';
+import { agentBadge } from './parts.js';
+import { effortLabel, MODES } from './pickers.js';
 import { browserNotify, setBrowserNotify } from '../browser-notify.js';
 import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
 import { copy } from '../clipboard.js';
 import { ownZone } from '../clock.js';
-import { askSchedule, dayName } from './new-session.js';
 import { addRemote, removeRemote, testRemote } from './remote-machine.js';
-import { chainButton, planList } from './plan-list.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
 
 const SECTIONS = [
   ['machines', 'Machines'],
   ['orchestrator', 'Orchestrator'],
-  ['sessions', 'New sessions'],
-  ['schedules', 'Scheduled tasks'],
+  ['sessions', 'Agents'],
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
   ['phone', 'Phone app'],
@@ -25,6 +24,9 @@ const SECTIONS = [
 ];
 
 const THEMES = [
+  ['neutral', 'Neutral', 'Black and white, light or dark like your device'],
+  ['neutral-dark', 'Neutral dark', 'Black, blue accent'],
+  ['neutral-light', 'Neutral light', 'White, blue accent'],
   ['vestry', 'Vestry', 'Warm dark, brass accent'],
   ['parchment', 'Parchment', 'Warm light, oxblood accent'],
   ['nocturne', 'Nocturne', 'Deep navy, teal accent'],
@@ -39,7 +41,6 @@ const USES = {
   machines: ['fleet', 'machines'],
   orchestrator: ['settings', 'orchestrator'],
   sessions: ['settings'],
-  schedules: ['schedules', 'plans'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices'],
@@ -55,7 +56,18 @@ function machineAddress(def) {
   if (def.kind === 'remote') return def.address;
   if (def.kind === 'ssh') return `${def.username}@${def.host}${def.port !== 22 ? `:${def.port}` : ''}`;
   if (def.kind === 'openssh') return `ssh ${def.target}`;
-  return def.socketPath || `${tr('local herdr')}${def.session ? ` (${tr('session {name}', { name: def.session })})` : ''}`;
+  return '';
+}
+
+/** A select of [value, label, disabled?]; a value that is not among them is added. */
+const select = (id, value, options, onchange, label = null) =>
+  h('select.input', { id, 'aria-label': label, onchange: (ev) => onchange(ev.target.value) }, options.map(([v, text, disabled]) => h('option', { value: v, selected: v === value, disabled: Boolean(disabled) }, text)));
+
+function modelChoices(agents, agent, current) {
+  const list = (agents.find((a) => a.id === agent)?.models ?? []).map((m) => [m.id, m.label]);
+  if (!list.some(([id]) => id === '')) list.unshift(['', tr('The agent’s default')]);
+  if (current && !list.some(([id]) => id === current)) list.push([current, current]);
+  return list;
 }
 
 let open = null;
@@ -89,7 +101,8 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'schedules', 'plans', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      on('machineInstall', (_v, msg) => this.onInstall(msg)),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showProgress('model', p)),
       on('ttsInstall', (p) => this.showProgress('tts', p)),
@@ -154,8 +167,9 @@ class SettingsModal {
           { style: { minWidth: 0, overflowWrap: 'anywhere' } },
           h('div', h('strong', def.label), ' ', h('span.faint', machineAddress(def))),
           def.kind === 'remote' ? h('div.faint', { style: { fontSize: '12px' } }, tr('Its agents run on this server and work there over SSH.')) : null,
-          m?.version ? h('div.faint', { style: { fontSize: '12px' } }, `herdr ${m.version}`) : null,
-          m?.error ? h('div.err', m.error) : null,
+          def.kind === 'remote' ? null : h('div.agent-chips', (m?.status === 'online' ? this.agentsAt(def.id).agents : []).filter((a) => a.installed).map((a) => h(`span.agent-chip${a.signedIn === false ? '.off' : ''}`, { title: a.signedIn === false ? tr('Not signed in. In a terminal on that machine: {command}', { command: a.login }) : (a.version ?? '') }, agentBadge(a.id), a.label, a.signedIn === false ? h('span.faint', tr('not signed in')) : null))),
+          m?.error && m.status !== 'missing' ? h('div.err', m.error) : null,
+          this.installPanel(def, m),
           untrusted
             ? h(
                 'div.callout.warn',
@@ -189,12 +203,44 @@ class SettingsModal {
       );
     };
     return [
-      h('p.muted', { style: { marginTop: 0 } }, tr('Vicar connects to herdr on each machine and shows every agent session running there. Connection details are stored encrypted with your password.')),
+      h('p.muted', { style: { marginTop: 0 } }, tr('On each machine a small app of Vicar runs the agents and keeps their threads, also while Vicar is away. Connection details are stored encrypted with your password.')),
       local ? card({ id: 'local', label: local.label, kind: 'local' }, local) : null,
       state.machines.map((def) => card(def, live.get(def.id))),
       state.fleet.tree.filter((m) => m.kind === 'remote').map((m) => card(m, m)),
-      h('div.row', { style: { marginTop: '16px' } }, h('button.btn.primary', { onclick: () => this.machineDialog() }, icon('plus'), tr('Add machine')), h('button.btn', { onclick: () => addRemote() }, icon('plus'), tr('Add machine without herdr'))),
+      h('div.row', { style: { marginTop: '16px' } }, h('button.btn.primary', { onclick: () => this.machineDialog() }, icon('plus'), tr('Add machine')), h('button.btn', { onclick: () => addRemote() }, icon('plus'), tr('Add machine without installing anything'))),
     ];
+  }
+
+  /** Vicar's app on that machine: put it there, or bring it up to date. */
+  installPanel(def, m) {
+    if (!m || def.kind === 'remote') return null;
+    const now = this.installs[def.id];
+    if (now?.step) return h('div.callout', { style: { margin: '8px 0 0' } }, h('span.spin'), ' ', now.step);
+    const missing = m.status === 'missing';
+    if (!missing && !m.outdated && !now?.error) return null;
+    return h(
+      `div.callout${now?.error ? '.bad' : ''}`,
+      { style: { margin: '8px 0 0' } },
+      now?.error ?? (missing ? tr('Vicar’s app is not on this machine yet. It goes into the home folder of that user and needs Node.js, which is fetched if there is none.') : tr('The app there is older than this Vicar. Threads that are working go on after the update.')),
+      h('div', { style: { marginTop: '8px' } }, h('button.btn.small.primary', { type: 'button', onclick: () => this.install(def.id) }, missing ? tr('Install') : tr('Update'))),
+    );
+  }
+
+  async install(id) {
+    this.installs[id] = { step: tr('Starting…') };
+    this.render();
+    try {
+      await post(`/api/machines/${encodeURIComponent(id)}/install`);
+    } catch (err) {
+      this.installs[id] = { error: err.message };
+      this.render();
+    }
+  }
+
+  onInstall({ machine, step, done, error }) {
+    this.installs[machine] = done ? null : error ? { error } : { step };
+    if (done) toast(tr('The machine is ready.'), { timeout: 4000 });
+    if (this.section === 'machines') this.renderSoon();
   }
 
   async trust(id, fingerprint) {
@@ -208,7 +254,7 @@ class SettingsModal {
   }
 
   async removeMachine(def) {
-    dialog(tr('Remove machine'), h('p', tr('Remove {name}? Its sessions disappear from Vicar; nothing changes on the machine.', { name: def.label })), {
+    dialog(tr('Remove machine'), h('p', tr('Remove {name}? Its threads disappear from Vicar; nothing changes on the machine.', { name: def.label })), {
       submit: tr('Remove'),
       danger: true,
       onSubmit: async () => {
@@ -226,8 +272,6 @@ class SettingsModal {
       port: h('input.input', { value: m.port ?? 22, type: 'number', min: 1, max: 65535 }),
       username: h('input.input', { value: m.username ?? '', placeholder: tr('user'), autocomplete: 'off' }),
       target: h('input.input', { value: m.target ?? '', placeholder: tr('user@host or a Host from ~/.ssh/config') }),
-      session: h('input.input', { value: m.session ?? '', placeholder: tr('default') }),
-      socketPath: h('input.input', { value: m.socketPath ?? '', placeholder: tr('found automatically') }),
       privateKey: h('textarea.input.mono', { rows: 5, placeholder: existing?.auth?.hasPrivateKey ? tr('Stored. Paste a new key to replace it.') : '-----BEGIN OPENSSH PRIVATE KEY-----', style: { fontSize: '12px' } }),
       passphrase: h('input.input', { type: 'password', placeholder: existing?.auth?.hasPassphrase ? tr('Stored. Type to replace.') : tr('only if the key has one'), autocomplete: 'new-password' }),
       password: h('input.input', { type: 'password', placeholder: existing?.auth?.hasPassword ? tr('Stored. Type to replace.') : '', autocomplete: 'new-password' }),
@@ -247,8 +291,6 @@ class SettingsModal {
       port: Number(f.port.value) || 22,
       username: f.username.value,
       target: f.target.value,
-      session: f.session.value,
-      socketPath: f.socketPath.value,
       trustFingerprint,
       auth: { type: authType, privateKey: f.privateKey.value, passphrase: f.passphrase.value, password: f.password.value },
     });
@@ -314,7 +356,6 @@ class SettingsModal {
         [
           ['ssh', tr('SSH')],
           ['openssh', tr('System ssh')],
-          ['local', tr('This server')],
         ].map(([id, label]) =>
           h(
             'button',
@@ -344,33 +385,19 @@ class SettingsModal {
             choice('password', tr('A password'), tr('Works, but keys are safer.'), h('div', { style: { marginTop: '8px' }, onclick: (e) => e.stopPropagation() }, f.password)),
           ),
         ];
-      } else if (kind === 'openssh') {
+      } else {
         fields = [
-          h('div.callout', tr('Uses the ssh command and ~/.ssh/config of the user running Vicar, like '), h('code', 'herdr --remote'), tr('. Keys and host checks are handled by OpenSSH.')),
+          h('div.callout', tr('Uses the ssh command and ~/.ssh/config of the user running Vicar. Keys and host checks are handled by OpenSSH.')),
           h('div.field', h('label', tr('SSH target')), f.target),
           h('div.field', { style: { maxWidth: '140px' } }, h('label', tr('Port (optional)')), f.port),
-          h('button.btn.small', { type: 'button', onclick: () => importHerdr() }, tr('Pick from herdr machines')),
         ];
-      } else {
-        fields = [h('div.callout', tr('Another herdr instance on this server, for example a named session.')), h('div.field', h('label', tr('Socket path (optional)')), f.socketPath)];
       }
       clear(
         body,
         h('div.field', h('label', tr('Name')), f.label),
         h('div.field', h('label', tr('How to connect')), kindSeg),
         fields,
-        h('div.field', { style: { maxWidth: '260px', marginTop: '12px' } }, h('label', tr('herdr session (optional)')), f.session, h('span.hint', tr('Leave empty for the default session.'))),
       );
-    };
-
-    const importHerdr = async () => {
-      const list = await get('/api/herdr/saved-machines');
-      if (!list.length) return toast(tr('herdr has no saved machines on this server.'));
-      const pick = list[0];
-      f.target.value = pick.target;
-      if (!f.label.value) f.label.value = pick.label;
-      if (pick.session) f.session.value = pick.session;
-      toast(list.length > 1 ? tr('Filled in {name}. {n} more are saved in herdr.', { name: pick.label, n: list.length - 1 }) : tr('Filled in {name}.', { name: pick.label }));
     };
 
     const test = async () => {
@@ -378,7 +405,7 @@ class SettingsModal {
       try {
         const r = await post('/api/machines/test', collect());
         if (r.ok) {
-          clear(result, h('div.callout', h('strong', tr('Connected. ')), tr('herdr {version}, agent sessions: {n}.', { version: r.version ?? '', n: r.agents })));
+          clear(result, h('div.callout', h('strong', tr('Connected. ')), r.missing ? tr('Vicar’s app is not there yet. Save the machine, then install it with one click.') : tr('Vicar’s app {version} runs there, threads: {n}.', { version: r.version ?? '', n: r.threads })));
           if (r.hostKey) trustFingerprint = r.hostKey;
         } else if (r.code === 'HOSTKEY_UNTRUSTED' && r.fingerprint) {
           clear(
@@ -451,285 +478,77 @@ class SettingsModal {
   render_orchestrator() {
     const o = state.settings.orchestrator;
     const srv = state.orchestrator ?? {};
-    const save = (patch) => saveSettings({ orchestrator: patch }).catch((err) => toastError(err));
-    const input = (value, onchange, props = {}) => h('input.input', { value: value ?? '', onchange: (ev) => onchange(ev.target.value), ...props });
-    const select = (value, options, onchange) =>
-      h('select.input', { onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label, disabled]) => h('option', { value: v, selected: v === value, disabled: Boolean(disabled) }, label)));
-
+    const save = (patch) => saveSettings({ orchestrator: patch }).catch(toastError);
     const machineId = o.machine || 'local';
-    const info = this.agentInfo?.machineId === machineId ? this.agentInfo : null;
-    if (!info && !this.agentLoading) this.loadAgents(machineId);
-    const machines = info?.machines ?? this.agentInfo?.machines ?? [{ id: 'local', label: tr('this computer'), local: true, online: true, usable: true }];
-    const machineLabel = machines.find((m) => m.id === machineId)?.label ?? machineId;
-    const kinds = info?.kinds ?? [];
+    const { agents, loading } = this.agentsAt(machineId);
     const agent = o.agent || 'auto';
-    // Agents worth listing: installed or in use there, plus the one picked.
-    const shown = kinds.filter((k) => k.installed || k.used || k.kind === agent);
-
-    const badge = (k) => {
-      if (k.installed === false) return h('span.badge', tr('not installed'));
-      if (k.signedIn === false) return h('span.badge.warn', tr('not signed in'));
-      if (k.used) return h('span.badge.ok', k.used === 1 ? tr('1 session there') : tr('{n} sessions there', { n: k.used }));
-      if (k.signedIn) return h('span.badge.ok', tr('signed in'));
-      return h('span.badge.ok', tr('installed'));
-    };
-    const choice = (on, onclick, title, desc, extra) =>
-      h(
-        'button.choice' + (on ? '.on' : ''),
-        { type: 'button', onclick },
-        h('input', { type: 'radio', checked: on, tabindex: -1, 'aria-hidden': 'true' }),
-        h('div.grow', h('div.t', title, extra ? h('span', { style: { marginLeft: '8px' } }, extra) : null), desc ? h('div.d', desc) : null),
-      );
-
-    const running = srv.brain && !srv.brainError;
-    const autoDesc = !info
-      ? tr('Checking which agents are installed…')
-      : agent === 'auto' && running
-        ? tr('Now: {brain}.', { brain: srv.brain })
-        : tr('The agent this machine already uses most, otherwise the first one installed.');
-
-    const statusLine = srv.brainStarting
-      ? h('div.callout', tr('Starting the orchestrator agent…'))
-      : srv.brainError
-        ? h('div.callout.warn', srv.brainError)
-        : running
-          ? h(
-              'div.callout.ok',
-              h('span', tr('Running: {brain}, in the herdr workspace "Vicar". ', { brain: srv.brain })),
-              srv.brainSession ? h('a', { href: `#/s/${encodeURIComponent(srv.brainSession)}`, onclick: () => this.close() }, tr('Open its terminal')) : null,
-            )
-          : null;
-
+    const usable = agents.filter((a) => a.installed);
+    const now = agent === 'auto' ? (srv.brainKind ?? usable.find((a) => a.signedIn !== false)?.id) : agent;
+    const status = srv.brainStarting ? h('div.callout', tr('Starting the orchestrator agent…')) : srv.brainError ? h('div.callout.warn', srv.brainError) : srv.brain ? h('div.callout.ok', tr('Running: {brain}.', { brain: srv.brain })) : null;
     return [
-      h(
-        'div.section',
-        h('h2', tr('Who thinks')),
-        h(
-          'p',
-          tr('The orchestrator is a coding agent of your choice, running in its own herdr session and signed in with your own account. Vicar types what you say into it and it answers through the `vicar` command. No API key, no adapter: any agent herdr knows works.'),
-        ),
-      ),
-      statusLine,
+      h('div.section', h('p', tr('The orchestrator is a coding agent of your choice, signed in with your own account. It has no hands of its own: it can only start and steer threads, remember things and plan. No API key.'))),
+      status,
       h(
         'div.grid2',
-        h(
-          'div.field',
-          h('label', tr('Runs on')),
-          select(
-            machineId,
-            machines.map((m) => [
-              m.id,
-              m.local ? `${m.label} (${tr('where Vicar runs')})` : `${m.label}${m.usable ? (m.online ? '' : ' (offline)') : ` (${tr('needs Vicar’s SSH')})`}`,
-              !m.usable,
-            ]),
-            (v) => {
-              this.agentInfo = null;
-              save({ machine: v });
-            },
-          ),
-          h('span.hint', tr('A server works if Vicar connects to it with its own SSH; the agent there needs curl to reach Vicar.')),
-        ),
-        h('div.field', h('label', ' '), h('button.btn', { type: 'button', onclick: () => this.loadAgents(machineId, true) }, icon('refresh'), this.agentLoading ? tr('Checking…') : tr('Check again'))),
+        h('div.field', h('label', { for: 'or-machine' }, tr('Runs on')), select('or-machine', machineId, state.fleet.tree.filter((m) => m.kind !== 'remote').map((m) => [m.id, m.status === 'online' ? m.label : `${m.label} (${tr('offline')})`]), (v) => save({ machine: v }))),
+        h('div.field', h('label', { for: 'or-agent' }, tr('Agent')), select('or-agent', agent, [['auto', tr('Automatic')], ...agents.map((a) => [a.id, a.installed ? (a.signedIn === false ? `${a.label} (${tr('not signed in')})` : a.label) : `${a.label} (${tr('not installed')})`, !a.installed])], (v) => save({ agent: v }))),
+        now ? h('div.field', h('label', { for: 'or-model' }, tr('Model for {agent}', { agent: agentName(now) })), select('or-model', o.models?.[now] ?? '', modelChoices(agents, now, o.models?.[now]), (v) => save({ models: { [now]: v } })), h('span.hint', tr('A small, quick model is enough: the work is done by the agents it starts.'))) : null,
+        h('div.field', h('label', { for: 'or-lang' }, tr('Reply language')), h('input.input#or-lang', { value: o.language ?? '', placeholder: 'English', onchange: (ev) => save({ language: ev.target.value }) }), h('span.hint', tr('Pick a voice that speaks it, too.'))),
       ),
-      info?.error ? h('div.callout.bad', info.error) : null,
-      h(
-        'div.choice-list',
-        choice(agent === 'auto', () => save({ agent: 'auto' }), tr('Automatic'), autoDesc, h('span.badge.accent', tr('recommended'))),
-        shown.map((k) => choice(agent === k.kind, () => save({ agent: k.kind }), k.label, k.signedIn === false && k.login ? tr('Sign in on {machine} first: {command}', { machine: machineLabel, command: k.login }) : null, badge(k))),
-      ),
-      info && !shown.length ? h('p.hint', tr('No coding agent found on {machine}. Install one there (Claude Code, Codex, OpenCode, pi, …) and sign in.', { machine: machineLabel })) : null,
-      state.boot?.presets?.harnesses?.[agent === 'auto' ? srv.brainKind : agent]?.free
-        ? h('div.callout.warn', tr('This agent runs every command without asking, and can read your files and reach the network. What other agents write could mislead it. Claude Code asks for everything except Vicar’s own command.'))
-        : null,
-      this.modelField(machineId, agent === 'auto' ? srv.brainKind : agent, kinds, o, save),
-      h(
-        'details.more',
-        h('summary', tr('Another agent')),
-        h(
-          'div.field',
-          { style: { maxWidth: '360px' } },
-          h('label', tr('herdr agent kind')),
-          select(
-            agent,
-            [['auto', tr('Automatic')], ...kinds.map((k) => [k.kind, `${k.label}${k.installed === false ? ` (${tr('not found')})` : ''}`])],
-            (v) => save({ agent: v }),
-          ),
-          h('span.hint', tr('Every agent herdr recognises. Vicar starts it with `herdr agent start`.')),
-        ),
-      ),
-      h('div.section', { style: { marginTop: '24px' } }),
-      h(
-        'div.grid2',
-        h('div.field', h('label', tr('Extra start options')), input(o.args, (v) => save({ args: v.trim() }), { placeholder: tr('e.g. --verbose') }), h('span.hint', tr('Added to the agent’s command line. Changing them restarts it.'))),
-        h('div.field', h('label', tr('Reply language')), input(o.language, (v) => save({ language: v }), { placeholder: 'English' }), h('span.hint', tr('Pick a voice that speaks it, too.'))),
-      ),
-      h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (closing sessions, answering prompts, running commands)')),
-      h(
-        'div.row',
-        { style: { marginTop: '16px' } },
-        h(
-          'button.btn',
-          {
-            type: 'button',
-            onclick: () =>
-              post('/api/conversation/new', {})
-                .then(() => toast(tr('The next message starts a fresh orchestrator agent.'), { timeout: 2500 }))
-                .catch((err) => toastError(err)),
-          },
-          icon('refresh'),
-          tr('Restart the orchestrator agent'),
-        ),
-        h('span.hint', tr('Closes its session; the next message starts it fresh (memory is kept).')),
-      ),
+      loading ? h('p.hint', tr('Checking which agents are installed…')) : usable.length ? null : h('div.callout.warn', tr('No coding agent found there. Install one (Claude Code, Codex, Antigravity or OpenCode) and sign in.')),
+      h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (deleting threads, allowing what agents ask for, running commands)')),
+      h('div.row', { style: { marginTop: '16px' } }, h('button.btn', { type: 'button', onclick: () => post('/api/conversation/new', {}).then(() => toast(tr('The next message starts a new conversation.'), { timeout: 2500 }), toastError) }, icon('refresh'), tr('New conversation')), h('span.hint', tr('Memory is kept.'))),
     ];
   }
 
-  /** Which model the orchestrator agent uses: its default, one it lists, or any name. */
-  modelField(machineId, kind, kinds, o, save) {
-    if (!kind) return h('p.hint', tr('Pick an agent above to choose its model.'));
-    const label = kinds.find((k) => k.kind === kind)?.label ?? kind;
-    if (kinds.length && kinds.find((k) => k.kind === kind)?.model === false) {
-      return h('p.hint', tr('{agent} picks its model itself: set it in its own settings, or with the extra start options below.', { agent: label }));
-    }
-    const key = `${machineId}:${kind}`;
-    const info = this.modelInfo?.key === key ? this.modelInfo : null;
-    if (!info && this.modelLoading !== key) this.loadModels(machineId, kind);
-    const current = String(o.models?.[kind] ?? '');
-    const models = info?.models ?? [];
-    const listed = models.some((m) => m.id === current);
-    const typing = this.modelTyping === key || (current && info && !listed);
-    const pick = (v) => {
-      if (v === '\u0000other') {
-        this.modelTyping = key;
-        this.renderSoon();
-        return;
-      }
-      this.modelTyping = null;
-      save({ models: { [kind]: v } });
-    };
-    const options = [
-      ['', tr('The agent’s default')],
-      ...models.map((m) => [m.id, m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id]),
-      ...(current && !listed ? [[current, current]] : []),
-      ['\u0000other', tr('Another model…')],
-    ];
-    return h(
-      'div.grid2',
-      h(
-        'div.field',
-        h('label', tr('Model for {agent}', { agent: label })),
-        h('select.input', { onchange: (ev) => pick(ev.target.value) }, options.map(([v, text]) => h('option', { value: v, selected: v === current && !(typing && v === '') }, text))),
-        typing
-          ? h('input.input', {
-              value: current,
-              placeholder: info?.hint ?? tr('model name'),
-              style: { marginTop: '8px' },
-              onchange: (ev) => save({ models: { [kind]: ev.target.value.trim() } }),
-            })
-          : null,
-        h('span.hint', info?.error ? tr('Could not list the models: {error}', { error: info.error }) : tr('Changing it restarts the orchestrator agent (memory is kept).')),
-      ),
-      info?.canList
-        ? h('div.field', h('label', ' '), h('button.btn', { type: 'button', onclick: () => this.loadModels(machineId, kind, true) }, icon('refresh'), this.modelLoading === key ? tr('Checking…') : tr('List models again')))
-        : null,
-    );
-  }
-
-  async loadModels(machineId, kind, refresh = false) {
-    const key = `${machineId}:${kind}`;
-    this.modelLoading = key;
-    if (refresh) this.renderSoon();
-    try {
-      const res = await get(`/api/orchestrator/models?machine=${encodeURIComponent(machineId)}&kind=${encodeURIComponent(kind)}${refresh ? '&refresh=1' : ''}`);
-      this.modelInfo = { key, ...res };
-    } catch (err) {
-      this.modelInfo = { key, models: [], error: err.message };
-    } finally {
-      if (this.modelLoading === key) this.modelLoading = null;
-      if (this.section === 'orchestrator') this.renderSoon();
-    }
-  }
-
-  // ------------------------------------------------------------ new sessions
-  /** Which agent, model and effort level a session gets when you name none. */
+  // ------------------------------------------------------------ agents
+  /** Which agent, model and effort a thread gets when nobody names one. */
   render_sessions() {
-    const cfg = state.settings.sessions ?? { agent: '', models: {}, efforts: {} };
+    const cfg = state.settings.sessions;
     const machineId = state.settings.orchestrator.machine || 'local';
-    const info = this.agentInfo?.machineId === machineId ? this.agentInfo : null;
-    if (!info && !this.agentLoading) this.loadAgents(machineId);
-    const kinds = info?.kinds ?? [];
-    const save = (patch) => saveSettings({ sessions: patch }).then(() => this.renderSoon()).catch((err) => toastError(err));
-    const here = (k) => k.installed || k.used || k.kind === cfg.agent || cfg.models[k.kind] || cfg.efforts[k.kind];
-    const head = h(
-      'div.section',
-      h('h2', tr('New sessions')),
-      h('p', tr('What the orchestrator starts when you do not say which agent, model or effort level you want. What you name always wins.')),
-    );
-    if (!info) return [head, h('p.hint', tr('Checking which agents are installed…'))];
-    const row = (k) => {
-      const list = `models-${k.kind}`;
-      const models = h('datalist', { id: list }, k.suggest.map((m) => h('option', { value: m.id })));
-      let asked = false;
-      const load = async () => {
-        if (asked || !k.canList || !k.installed) return;
-        asked = true;
-        const res = await get(`/api/orchestrator/models?machine=${encodeURIComponent(machineId)}&kind=${encodeURIComponent(k.kind)}`).catch(() => null);
-        if (res) clear(models, res.models.map((m) => h('option', { value: m.id }, m.label && m.label !== m.id ? m.label : null)));
-      };
-      const model = h('input.input', {
-        value: cfg.models[k.kind] ?? '',
-        list,
-        placeholder: k.hint ? `${tr('The agent’s default')} (${k.hint})` : tr('The agent’s default'),
-        'aria-label': tr('Model for {agent}', { agent: k.label }),
-        onfocus: load,
-        onchange: (ev) => save({ models: { [k.kind]: ev.target.value.trim() } }),
-      });
-      const level = cfg.efforts[k.kind] ?? '';
-      const noModel = k.effortNeedsModel && !cfg.models[k.kind];
-      const effort = k.efforts.length
-        ? h(
-            'select.input',
-            { 'aria-label': tr('Effort level for {agent}', { agent: k.label }), disabled: noModel, title: noModel ? tr('Pick a model first.') : null, onchange: (ev) => save({ efforts: { [k.kind]: ev.target.value } }) },
-            [['', tr('Default level')], ...k.efforts.map((e) => [e, e])].map(([v, text]) => h('option', { value: v, selected: v === level }, text)),
-          )
-        : h('span.hint', tr('Level is part of the model name'));
-      return h('div.agent-row', h('strong', k.label), model, effort, models);
+    const { agents, loading } = this.agentsAt(machineId);
+    const save = (patch) => saveSettings({ sessions: patch }).then(() => this.renderSoon(), toastError);
+    const row = (a) => {
+      const model = cfg.models[a.id] ?? '';
+      const efforts = a.models.find((m) => m.id === model)?.efforts ?? [];
+      return h(
+        'div.agent-setting',
+        h('div.agent-setting-name', agentBadge(a.id), h('div', h('strong', a.label), h('div.faint', !a.installed ? tr('not installed') : a.signedIn === false ? tr('not signed in') : (a.version ?? '')))),
+        a.installed && a.signedIn !== false
+          ? [
+              select(`md-${a.id}`, model, modelChoices(agents, a.id, model), (v) => save({ models: { [a.id]: v }, efforts: { [a.id]: '' } }), tr('Model for {agent}', { agent: a.label })),
+              efforts.length ? select(`ef-${a.id}`, cfg.efforts[a.id] ?? '', [['', tr('Default')], ...efforts.map((e) => [e, effortLabel(e)])], (v) => save({ efforts: { [a.id]: v } }), tr('Effort level for {agent}', { agent: a.label })) : h('span'),
+            ]
+          : h('code.agent-login', a.installed ? a.login : ''),
+      );
     };
-    const others = kinds.filter((k) => !here(k));
     return [
-      head,
-      info.error ? h('div.callout.bad', info.error) : null,
+      h('div.section', h('p', tr('What a new thread starts with when neither you nor the orchestrator says otherwise.'))),
       h(
-        'div.field',
-        { style: { maxWidth: '360px' } },
-        h('label', { for: 'default-agent' }, tr('Default agent')),
-        h(
-          'select.input#default-agent',
-          { onchange: (ev) => save({ agent: ev.target.value }) },
-          [['', tr('The one the machine uses most')], ...kinds.map((k) => [k.kind, k.installed ? k.label : `${k.label} (${tr('not found')})`])].map(([v, text]) => h('option', { value: v, selected: v === cfg.agent }, text)),
-        ),
+        'div.grid2',
+        h('div.field', h('label', { for: 'default-agent' }, tr('Default agent')), select('default-agent', cfg.agent, [['', tr('The one the machine uses most')], ...agents.map((a) => [a.id, a.label])], (v) => save({ agent: v }))),
+        h('div.field', h('label', { for: 'default-mode' }, tr('What it may do by itself')), select('default-mode', cfg.mode, Object.entries(MODES).map(([id, m]) => [id, tr(m.label)]), (v) => save({ mode: v })), h('span.hint', tr(MODES[cfg.mode]?.note ?? ''))),
       ),
-      h('label.switch', h('input', { type: 'checkbox', checked: Boolean(cfg.continueAfterLimit), onchange: (ev) => save({ continueAfterLimit: ev.target.checked }) }), tr('After a usage limit resets, tell agents that stopped at it to continue')),
-      h('p.hint', tr('Without you, so it uses your next limit, too. Off: a stopped session offers it with a button.')),
-      h('div.label', tr('Model and effort level per agent')),
-      kinds.filter(here).map(row),
-      others.length ? h('details.more', h('summary', tr('Other agents')), others.map(row)) : null,
-      h('p.hint', tr('Which levels work depends on the model. Sessions that already run keep theirs.')),
+      h('div.row', h('h2.grow', tr('Agents on {machine}', { machine: state.fleet.tree.find((m) => m.id === machineId)?.label ?? machineId })), h('button.btn.small.ghost', { type: 'button', disabled: loading, onclick: () => this.agentsAt(machineId, true) }, icon('refresh'), loading ? tr('Checking…') : tr('Check again'))),
+      agents.map(row),
+      loading && !agents.length ? h('p.hint', tr('Checking which agents are installed…')) : null,
+      h('label.switch', { style: { marginTop: '16px' } }, h('input', { type: 'checkbox', checked: Boolean(cfg.continueAfterLimit), onchange: (ev) => save({ continueAfterLimit: ev.target.checked }) }), tr('After a usage limit resets, tell agents that stopped at it to continue')),
+      h('p.hint', tr('Without you, so it uses your next limit, too. Off: each thread that stopped offers it.')),
     ];
   }
 
-  async loadAgents(machineId, refresh = false) {
-    this.agentLoading = true;
-    if (refresh) this.renderSoon();
-    try {
-      const res = await get(`/api/orchestrator/options?machine=${encodeURIComponent(machineId)}${refresh ? '&refresh=1' : ''}`);
-      this.agentInfo = { machineId, ...res };
-    } catch (err) {
-      this.agentInfo = { machineId, machines: this.agentInfo?.machines, kinds: [], error: err.message };
-    } finally {
-      this.agentLoading = false;
-      if (this.section === 'orchestrator' || this.section === 'sessions') this.renderSoon();
+  /** The agents of a machine as last asked; what is not known yet comes with the next drawing. */
+  agentsAt(machineId, refresh = false) {
+    const known = (this.agentInfo ??= new Map());
+    const hit = known.get(machineId);
+    if (!hit || refresh) {
+      known.set(machineId, { agents: hit?.agents ?? [], loading: true });
+      agentsOf(machineId, { refresh })
+        .then((agents) => known.set(machineId, { agents, loading: false }), (err) => (known.set(machineId, { agents: [], loading: false }), toastError(err)))
+        .then(() => ['machines', 'orchestrator', 'sessions'].includes(this.section) && this.renderSoon());
+      if (refresh) this.renderSoon();
     }
+    return known.get(machineId);
   }
 
   // ------------------------------------------------------------ voice
@@ -956,7 +775,7 @@ class SettingsModal {
           h('span.faint', tr('Downloaded: ')),
           stt.installedModels.map((l) =>
             h(
-              'span.chip',
+              'span.lang-chip',
               langNames[l] ?? l,
               others.includes(l)
                 ? h(
@@ -1053,37 +872,6 @@ class SettingsModal {
     const shown = this.installs[kind];
     if (p && shown?.el.isConnected) shown.update(p);
     else this.renderSoon();
-  }
-
-  // ------------------------------------------------------------ scheduled tasks
-  render_schedules() {
-    const list = state.schedules ?? [];
-    const act = (fn) => async (ev) => {
-      ev.currentTarget.disabled = true;
-      await fn().catch(toastError);
-      this.render();
-    };
-    const STATES = { started: 'Started', skipped: 'Skipped', failed: 'Failed' };
-    return [
-      h('div.section', h('p', tr('Vicar gives an agent a task at a set time, for example every morning: run the tests and report. You hear the result like that of any other task.')), h('p', tr('At most one run a day for each. A run is skipped while the last one still works or waits for you, when its usage limit is nearly used up, or when Vicar was off at the time. Three failures in a row pause it.'))),
-      list.map((s) =>
-        h(
-          'div.machine-card.sched',
-          h('div.row', h('strong.grow', `${s.time} · ${s.days.length === 7 ? tr('every day') : [...s.days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => dayName(d)).join(', ')}`), h('label.switch', h('input', { type: 'checkbox', checked: s.enabled, onchange: act(() => put(`/api/schedules/${s.id}`, { enabled: !s.enabled })) }), tr('On'))),
-          h('div.sched-what', s.prompt),
-          h('div.faint', [s.cwd, state.fleet.tree.find((m) => m.id === s.machine)?.label].filter(Boolean).join(' · ')),
-          s.last ? h(s.last.state === 'started' ? 'div.faint' : 'div.err', [tr('Last: {state}, {when}', { state: tr(STATES[s.last.state]), when: clockTime(s.last.at) }), s.last.text].filter(Boolean).join(' · ')) : null,
-          h(
-            'div.row',
-            h('button.btn.small', { type: 'button', disabled: s.running, onclick: act(() => post(`/api/schedules/${s.id}/run`)) }, tr('Run now')),
-            h('button.btn.small', { type: 'button', onclick: () => askSchedule(s) }, tr('Edit')),
-            h('button.btn.small', { type: 'button', onclick: () => dialog(tr('Delete this scheduled task?'), h('p', s.prompt.slice(0, 200)), { submit: tr('Delete'), danger: true, onSubmit: () => del(`/api/schedules/${s.id}`) }) }, tr('Delete')),
-          ),
-        ),
-      ),
-      h('button.btn.primary', { type: 'button', onclick: () => askSchedule() }, icon('plus'), tr('New scheduled task')),
-      h('div.section', h('h2', tr('Planned')), h('p', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')), state.plans.length ? planList() : h('p.faint', tr('Nothing is planned.')), chainButton()),
-    ];
   }
 
   // ------------------------------------------------------------ notifications

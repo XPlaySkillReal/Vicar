@@ -5,14 +5,15 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import WebSocket from 'ws';
-import { cleanUp, herdrWorld, startVicar, until, PASSWORD } from './app-helpers.js';
+import { cleanUp, fakeWorld, startVicar, until, PASSWORD } from './app-helpers.js';
 
 const { clientKey, clientOf, hostAllowed } = await import('../src/http/http.js');
 const { sessionCookie } = await import('../src/auth.js');
-const world = herdrWorld();
+let world;
 let v;
 
 before(async () => {
+  world = await fakeWorld();
   v = await startVicar(world);
   await v.signIn();
 });
@@ -45,7 +46,7 @@ const phone = async () => {
 };
 
 test('broken requests are answered or dropped, and Vicar goes on', async () => {
-  for (const path of ['/%', '/%c0%af', '/api/%ff', '//', '/api/sessions/%E0%A4%A/prompt']) await raw(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+  for (const path of ['/%', '/%c0%af', '/api/%ff', '//', '/api/threads/%E0%A4%A/send']) await raw(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
   await raw('GET // HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
   await raw('GET /api/status HTTP/1.1\r\nHost: x\r\nCookie: vicar_session=%E0%A4%A\r\nConnection: close\r\n\r\n');
   await alive();
@@ -54,21 +55,20 @@ test('broken requests are answered or dropped, and Vicar goes on', async () => {
 
 test('messages of a page that make no sense do not take Vicar down', async () => {
   const ws = await socket({ cookie: v.cookie() });
-  for (const m of ['null', '5', '[]', '{', '{"type":"watch","session":5}', '{"type":"watch","session":{}}', '{"type":"seen"}', '{"type":"term.open","session":[],"cols":"x"}', '{"type":"held"}', '{"type":"confirm"}']) ws.send(m);
+  for (const m of ['null', '5', '[]', '{', '{"type":"watch","id":5}', '{"type":"watch","id":{}}', '{"type":"seen"}', '{"type":"unwatch","id":[]}', '{"type":"held"}', '{"type":"confirm"}']) ws.send(m);
   ws.send(Buffer.from([1, 2, 3]));
   await new Promise((r) => setTimeout(r, 200));
   await alive();
   ws.close();
 });
 
-test('an answer without the question it is for, as an old page sends it, presses nothing', async () => {
-  world.screens.set('w1:p1', ['Bash command', '', '  rm -rf build', '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel'].join('\n'));
-  world.status('w1:p1', 'blocked');
-  const q = await until(async () => (await v.api('GET', '/api/bootstrap')).body.questions[0]);
-  assert.ok(q.id);
-  const res = await v.api('POST', '/api/questions/answer', { session: q.sessionId, option: 0 });
-  assert.ok(res.status >= 400);
-  assert.deepEqual(world.calls.filter(([m]) => m === 'agent.send_keys'), []);
+test('an answer without the question it is for allows nothing', async () => {
+  const session = await world.thread({ text: 'approve' });
+  const [ask] = await until(() => world.get(session).asks.size && world.get(session).summary().asks);
+  await until(async () => JSON.stringify((await v.api('GET', '/api/bootstrap')).body.fleet).includes(ask.id));
+  for (const id of [undefined, 'q_old']) assert.ok((await v.api('POST', '/api/questions/answer', { session, option: 0, id })).status >= 400);
+  assert.equal(world.get(session).summary().asks.length, 1);
+  assert.equal((await v.api('POST', '/api/questions/answer', { session, option: 0, id: ask.id })).status, 200);
 });
 
 test('a phone cannot pair another one; unpaired, its open connection ends', async () => {

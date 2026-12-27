@@ -1,0 +1,538 @@
+// One conversation with one coding agent: its turns, its items (messages, tool
+// calls, plans, questions, subagents), what waits in its queue and its state.
+// The agent itself is behind a driver (agents/*.js), which reports here what
+// happens in the same words for every kind of agent. Everything that lasts is
+// on disk before it counts, so a thread outlives its agent process, this host
+// and Vicar.
+
+import { EventEmitter } from 'node:events';
+import { branchOf, changedFiles, snapshot } from './git.js';
+import { clip, log, newId } from './util.js';
+
+const MAX_TEXT = 400_000;
+const MAX_OUTPUT = 30_000;
+const FLUSH_MS = 40; // text is passed on in small bundles
+const MAX_QUEUE = 20;
+const MAX_RESUMES = 2;
+const LIVE_ITEMS = new Set(['running', 'pending']);
+
+export const CONTINUE_TEXT = 'Continue where you left off. Your last turn was cut short because the app that runs you was restarted. Check what is already done before you repeat a step.';
+export const LIMIT_TEXT = 'Continue where you left off. Your last turn stopped at the usage limit, which has reset now.';
+export const PLAN_PREFIX = 'PLEASE IMPLEMENT THIS PLAN:\n';
+
+/** What may be changed on a thread from outside. */
+const EDITABLE = ['title', 'model', 'effort', 'mode', 'plan', 'settled', 'autoContinue', 'fast', 'system', 'systemKey'];
+
+export class Thread extends EventEmitter {
+  /**
+   * @param {object} o
+   * @param {object} o.meta     what thread.json holds
+   * @param {import('./store.js').Store} o.store
+   * @param {(thread: Thread) => object} o.driver  makes the agent's driver
+   * @param {(record: object) => void} [o.usage]   notes what a turn used
+   */
+  constructor({ meta, store, driver, usage = () => {} }) {
+    super();
+    this.meta = { mode: 'auto', plan: false, queue: [], model: '', effort: '', titleBy: 'prompt', ...meta };
+    this.store = store;
+    this.makeDriver = driver;
+    this.noteUsage = usage;
+    this.driver = null;
+    this.turn = null;
+    this.asks = new Map(); // item id -> resolve
+    this.deltas = new Map(); // item id -> { field, text }
+    this.commands = [];
+    this.wasOpen = Boolean(this.meta.turnOpen || this.meta.tasks?.length);
+    if (this.wasOpen) this.closeStale();
+  }
+
+  get id() {
+    return this.meta.id;
+  }
+
+  get items() {
+    return (this.loaded ??= this.store.loadItems(this.id));
+  }
+
+  /** Nobody looks at it and nothing runs: its conversation need not stay in memory. */
+  unload() {
+    if (!this.turn && !this.asks.size && !this.driver) this.loaded = null;
+  }
+
+  // --- what others see --------------------------------------------------------
+
+  get status() {
+    if (this.asks.size) return 'waiting';
+    return this.turn ? 'working' : 'idle';
+  }
+
+  summary() {
+    const { turnOpen, resumes, system, tasks, ...meta } = this.meta;
+    const open = [...this.asks.keys()].map((id) => this.items.get(id)).filter(Boolean);
+    return {
+      ...meta,
+      status: this.status,
+      unread: this.status === 'idle' && (meta.doneAt ?? 0) > (meta.seenAt ?? 0),
+      asks: open,
+      agents: this.runningAgents().map((i) => ({ id: i.id, title: i.title, kind: i.kind, last: i.last, startedAt: i.at })),
+      turnAt: this.turn?.at ?? null,
+      turnTasks: tasks ?? [],
+      running: Boolean(this.driver),
+    };
+  }
+
+  runningAgents() {
+    return this.loaded || this.driver ? [...this.items.values()].filter((i) => i.type === 'subagent' && i.status === 'running') : [];
+  }
+
+  /** The last `limit` items on one level (`parent`: inside that subagent), oldest first. */
+  read({ parent = null, limit = 200, before = null } = {}) {
+    const level = [...this.items.values()].filter((i) => (i.parent ?? null) === parent);
+    const end = before ? Math.max(0, level.findIndex((i) => i.id === before)) : level.length;
+    const start = Math.max(0, end - Math.min(Math.max(limit, 1), 1000));
+    return { items: level.slice(start, end), more: start > 0 };
+  }
+
+  changed() {
+    this.meta.updated = Date.now();
+    this.store.saveMeta(this.meta);
+    this.emit('summary');
+  }
+
+  // --- items ------------------------------------------------------------------
+
+  /** Add an item, or change the one with this id. */
+  item(patch) {
+    this.flushDelta(patch.id);
+    const old = this.items.get(patch.id);
+    const item = { ...(old ?? { at: Date.now(), turn: this.turn?.id ?? null }), ...patch };
+    if (typeof item.text === 'string') item.text = clip(item.text, MAX_TEXT);
+    if (typeof item.output === 'string') item.output = clip(item.output, MAX_OUTPUT);
+    if (old && LIVE_ITEMS.has(old.status) && !LIVE_ITEMS.has(item.status)) item.ms ??= Date.now() - old.at;
+    for (const k of Object.keys(item)) if (item[k] === undefined) delete item[k];
+    this.items.set(item.id, item);
+    if (!item.streaming) this.store.append(this.id, [item]);
+    this.emit('items', [item]);
+    if (item.type === 'subagent' && old?.status !== item.status) this.changed();
+    return item;
+  }
+
+  /** More text for an item that is being written. */
+  delta(id, field, text) {
+    if (!text || !this.items.has(id)) return;
+    const d = this.deltas.get(id);
+    if (d && d.field !== field) this.flushDelta(id);
+    const now = this.deltas.get(id);
+    if (now) now.text += text;
+    else this.deltas.set(id, { field, text });
+    this.flushTimer ??= setTimeout(() => {
+      this.flushTimer = null;
+      for (const key of [...this.deltas.keys()]) this.flushDelta(key);
+    }, FLUSH_MS);
+  }
+
+  flushDelta(id) {
+    const d = this.deltas.get(id);
+    if (!d) return;
+    this.deltas.delete(id);
+    const item = this.items.get(id);
+    if (!item) return;
+    const max = d.field === 'output' ? MAX_OUTPUT : MAX_TEXT;
+    const have = item[d.field] ?? '';
+    if (have.length >= max) return;
+    item[d.field] = have + d.text;
+    this.emit('delta', { id, field: d.field, text: d.text });
+  }
+
+  notice(text, { level = 'info', ...more } = {}) {
+    return this.item({ id: newId('n_'), type: 'notice', level, text, ...more });
+  }
+
+  // --- turns ------------------------------------------------------------------
+
+  /**
+   * Something for the agent. While it works, it waits in the queue, or goes
+   * into the running turn (`steer`) where the agent can take that.
+   * @returns {{ queued?: string, turn?: string, steered?: boolean }}
+   */
+  async send(msg, { steer = false } = {}) {
+    const text = String(msg.text ?? '');
+    if (!text.trim()) throw new Error('Empty message');
+    const m = { id: newId('u_'), text, at: Date.now(), ...pick(msg, ['source', 'files', 'show', 'implements', 'taskId']) };
+    if (this.meta.settled) this.meta.settled = false;
+    if (this.turn && steer && this.driver?.steer && !this.asks.size) {
+      const { turn } = this;
+      try {
+        await this.driver.steer(m);
+        if (m.taskId) turn.tasks.push(m.taskId);
+        this.item({ type: 'user', steered: true, ...m, turn: turn.id });
+        this.changed();
+        return { steered: true };
+      } catch (err) {
+        // Its turn was just starting or ending: the message is the next one then.
+        log.info(`${this.id}: ${err.message}`);
+      }
+    }
+    if (this.turn || this.limited()) {
+      if (this.meta.queue.length >= MAX_QUEUE) throw new Error('Too many messages are waiting already');
+      this.meta.queue.push(m);
+      this.changed();
+      this.wakeAtLimit();
+      return { queued: m.id };
+    }
+    return { turn: this.begin(m) };
+  }
+
+  limited() {
+    return (this.meta.limitedUntil ?? 0) > Date.now();
+  }
+
+  /** After the reset of a usage limit the queue goes on by itself. */
+  wakeAtLimit() {
+    clearTimeout(this.limitTimer);
+    if (!this.limited()) return;
+    this.limitTimer = setTimeout(() => {
+      this.meta.limitedUntil = null;
+      this.changed();
+      this.drain();
+    }, Math.min(this.meta.limitedUntil - Date.now() + 5000, 2 ** 31 - 1));
+    this.limitTimer.unref?.();
+  }
+
+  openTurn(m = {}) {
+    // Tasks that wait for a subagent in the background go on in this turn.
+    const tasks = [...(this.meta.tasks ?? []), ...(m.taskId ? [m.taskId] : [])];
+    this.turn = { id: newId('r_', 8), at: Date.now(), source: m.source ?? null, tasks, sent: false };
+    Object.assign(this.meta, { turnOpen: true, error: null, lastTurnAt: this.turn.at, tasks });
+    return this.turn;
+  }
+
+  begin(m) {
+    const turn = this.openTurn(m);
+    this.item({ type: 'user', ...m });
+    if (this.meta.titleBy === 'prompt' && !this.meta.title) {
+      this.meta.title = titleFrom(m.show ?? m.text);
+      this.emit('untitled', m.show ?? m.text);
+    }
+    this.changed();
+    this.launch(turn, m).catch((err) => this.turn === turn && this.turnEnded({ state: 'error', error: err.message, code: err.code }));
+    return turn.id;
+  }
+
+  async launch(turn, m) {
+    turn.before = this.meta.via ? null : await snapshot(this.meta.cwd);
+    if (this.turn !== turn) return; // stopped meanwhile
+    this.driver ??= this.makeDriver(this);
+    turn.sent = true;
+    await this.driver.send(m);
+  }
+
+  /** The agent started working without a message of yours, e.g. when a background task ended. */
+  turnStarted() {
+    if (this.turn) return;
+    const turn = this.openTurn();
+    turn.sent = true;
+    if (!this.meta.via) snapshot(this.meta.cwd).then((s) => (turn.before = s), () => {});
+    this.changed();
+  }
+
+  /** @param {{ state: 'done'|'interrupted'|'error', error?: string, code?: string, until?: number }} end */
+  async turnEnded({ state = 'done', error = null, code = null, until = null } = {}) {
+    const { turn } = this;
+    if (!turn) return;
+    this.turn = null;
+    this.closeItems(state === 'done' ? 'done' : 'stopped');
+    for (const id of [...this.asks.keys()]) this.withdraw(id);
+    const now = Date.now();
+    // With subagents still at work in the background the answer is only an
+    // interim one: the agent goes on by itself when they are done.
+    const more = state === 'done' && Boolean(this.driver) && this.runningAgents().length > 0;
+    if (!more) this.meta.tasks = [];
+    Object.assign(this.meta, { turnOpen: false, doneAt: now, lastState: state, error: state === 'error' ? (error ?? 'The agent stopped with an error') : null });
+    if (state === 'done') this.meta.resumes = 0;
+    if (state === 'error') this.notice(this.meta.error, { level: 'error', code, turn: turn.id });
+    if (code === 'limit') {
+      this.meta.limitedUntil = until > now ? until : now + 15 * 60_000;
+      if (this.meta.autoContinue && !this.meta.queue.some((q) => q.source === 'limit')) this.meta.queue.unshift({ id: newId('u_'), text: LIMIT_TEXT, source: 'limit', at: now });
+      this.wakeAtLimit();
+    }
+    this.item({ id: `${turn.id}-end`, type: 'turn', turn: turn.id, state, ms: now - turn.at });
+    this.changed();
+    this.emit('ended', { state, turn: turn.id, source: turn.source, tasks: more ? [] : turn.tasks, error: this.meta.error, code, more });
+    this.noteChanges(turn).catch((err) => log.debug(`${this.id}: ${err.message}`));
+    // Stopped by you or by an error: what waits stays until you send it or a turn ends well.
+    if (state === 'done') this.drain();
+  }
+
+  async noteChanges(turn) {
+    if (!turn.before) return;
+    const [after, branch] = [await snapshot(this.meta.cwd), await branchOf(this.meta.cwd)];
+    if (branch !== (this.meta.branch ?? null)) {
+      this.meta.branch = branch;
+      this.changed();
+    }
+    if (!after || after.tree === turn.before.tree || after.root !== turn.before.root) return;
+    const files = await changedFiles(after.root, turn.before.tree, after.tree);
+    if (files.length) this.item({ id: `${turn.id}-files`, type: 'changes', turn: turn.id, root: after.root, from: turn.before.tree, to: after.tree, files: files.slice(0, 500), count: files.length });
+  }
+
+  /** The next message from the queue, if the agent is free. */
+  drain({ id = null } = {}) {
+    if (this.turn || (this.limited() && !id)) return false;
+    const at = id ? this.meta.queue.findIndex((q) => q.id === id) : 0;
+    const [m] = at < 0 ? [] : this.meta.queue.splice(at, 1);
+    if (!m) return false;
+    if (id) this.meta.limitedUntil = null;
+    this.begin({ ...m, at: Date.now() });
+    return true;
+  }
+
+  /** Send a waiting message now: into the running turn, or as the next one. */
+  async sendQueued(id) {
+    if (!this.turn) return this.drain({ id });
+    const m = this.meta.queue.find((q) => q.id === id);
+    if (!m) return false;
+    if (!this.driver?.steer) throw new Error('This agent takes a message only between its turns');
+    this.meta.queue = this.meta.queue.filter((q) => q !== m);
+    await this.send(m, { steer: true });
+    this.changed();
+    return true;
+  }
+
+  unqueue(id) {
+    const before = this.meta.queue.length;
+    this.meta.queue = this.meta.queue.filter((q) => q.id !== id);
+    if (this.meta.queue.length === before) return false;
+    this.changed();
+    return true;
+  }
+
+  async interrupt() {
+    if (!this.turn) return false;
+    const { turn } = this;
+    for (const id of [...this.asks.keys()]) this.withdraw(id);
+    if (this.driver && turn.sent) await this.driver.interrupt().catch((err) => log.warn(`${this.id}: stopping failed: ${err.message}`));
+    else await this.turnEnded({ state: 'interrupted' });
+    // An agent that does not answer to that is ended; its session goes on with the next message.
+    setTimeout(() => {
+      if (this.turn !== turn) return;
+      this.closeDriver();
+      this.turnEnded({ state: 'interrupted' });
+    }, 8000).unref?.();
+    return true;
+  }
+
+  // --- plans ------------------------------------------------------------------
+
+  /** The agent's proposed plan. It stops there; you decide in the thread. */
+  proposePlan(text, more = {}) {
+    for (const i of this.items.values()) if (i.type === 'plan' && i.state === 'open') this.item({ id: i.id, state: 'replaced' });
+    return this.item({ id: newId('p_'), type: 'plan', text, state: 'open', ...more });
+  }
+
+  planText(id) {
+    const plan = this.items.get(id);
+    if (plan?.type !== 'plan') throw new Error('That plan is gone');
+    if (plan.state !== 'open') throw new Error('That plan is no longer open');
+    return plan;
+  }
+
+  async implement(id, taskId) {
+    const plan = this.planText(id);
+    this.update({ plan: false });
+    this.item({ id, state: 'implemented' }); // at once: a second tap must not start it again
+    try {
+      return await this.send({ text: PLAN_PREFIX + plan.text, implements: id, taskId });
+    } catch (err) {
+      this.item({ id, state: 'open' });
+      throw err;
+    }
+  }
+
+  // --- questions and approvals --------------------------------------------------
+
+  /** Ask you something; resolves with your answer, or null when it was taken back. */
+  ask(item, signal = null) {
+    const id = item.id ?? newId('q_');
+    this.item({ type: 'ask', state: 'open', ...item, id });
+    return new Promise((resolve) => {
+      this.asks.set(id, resolve);
+      if (signal?.aborted) this.withdraw(id);
+      else signal?.addEventListener('abort', () => this.withdraw(id), { once: true });
+      this.changed();
+      if (this.asks.has(id)) this.emit('ask', this.items.get(id));
+    });
+  }
+
+  /**
+   * @param {object} reply  approval: { decision: 'allow'|'always'|'deny', message? }
+   *                        question: { answers: { [question]: string | string[] } }
+   */
+  answer(id, reply) {
+    const resolve = this.asks.get(id);
+    if (!resolve) throw Object.assign(new Error('This question is no longer open'), { code: 'gone' });
+    const item = this.items.get(id);
+    const clean = item.kind === 'approval' ? checkDecision(item, reply) : checkAnswers(item, reply);
+    this.asks.delete(id);
+    this.item({ id, state: 'answered', reply: clean });
+    this.changed();
+    resolve(clean);
+  }
+
+  withdraw(id) {
+    const resolve = this.asks.get(id);
+    if (!resolve) return;
+    this.asks.delete(id);
+    this.item({ id, state: 'withdrawn' });
+    this.changed();
+    resolve(null);
+  }
+
+  // --- what the driver tells ------------------------------------------------------
+
+  session(id) {
+    if (!id || this.meta.session === id) return;
+    this.meta.session = id;
+    this.changed();
+  }
+
+  context(used, max) {
+    if (!used || (this.meta.context?.used === used && this.meta.context?.max === max)) return;
+    this.meta.context = { used, max: max || this.meta.context?.max || null };
+    this.emit('summary');
+  }
+
+  used(record) {
+    const u = (this.meta.usage ??= { tokens: 0, cost: 0 });
+    u.tokens += (record.input ?? 0) + (record.output ?? 0) + (record.cacheRead ?? 0) + (record.cacheWrite ?? 0);
+    u.cost += record.cost ?? 0;
+    this.noteUsage({ at: Date.now(), thread: this.id, agent: this.meta.agent, cwd: this.meta.cwd, ...record });
+  }
+
+  /** Until when the provider keeps this conversation in its prompt cache. */
+  cachedFor(ms) {
+    this.meta.cache = { until: Date.now() + ms };
+  }
+
+  titled(title) {
+    if (this.meta.titleBy === 'user' || !title?.trim()) return;
+    Object.assign(this.meta, { title: title.trim().slice(0, 80), titleBy: 'agent' });
+    this.changed();
+  }
+
+  todos(list) {
+    this.meta.todos = list.length ? { done: list.filter((t) => t.status === 'done').length, total: list.length, now: list.find((t) => t.status === 'running')?.text ?? null } : null;
+    this.item({ id: `${this.turn?.id ?? 'r'}-todos`, type: 'todos', list });
+    this.changed();
+  }
+
+  /** The agent's process is gone. */
+  exited(error = null) {
+    this.driver = null;
+    this.closeItems('stopped');
+    if (this.turn) this.turnEnded(error ? { state: 'error', error } : { state: 'interrupted' });
+    else this.release();
+    this.emit('summary');
+  }
+
+  /** The agent will not go on by itself any more: tasks that waited for that are over. */
+  release() {
+    const { tasks } = this.meta;
+    if (this.turn || !tasks?.length) return;
+    this.meta.tasks = [];
+    this.changed();
+    this.emit('ended', { state: 'done', turn: null, source: null, tasks, error: null, code: null, more: false });
+  }
+
+  // --- changes from outside ---------------------------------------------------------
+
+  update(patch) {
+    const p = pick(patch, EDITABLE);
+    if (typeof p.title === 'string') Object.assign(p, { title: p.title.trim().slice(0, 80), titleBy: 'user' });
+    if (p.title === '') throw new Error('A thread needs a title');
+    Object.assign(this.meta, p);
+    this.changed();
+    // Its instructions are given when it starts: the next message starts it anew.
+    if ('system' in p && !this.turn) this.closeDriver();
+    const live = pick(p, ['model', 'effort', 'mode', 'plan', 'fast']);
+    if (Object.keys(live).length) Promise.resolve(this.driver?.configure?.(live)).catch((err) => this.notice(err.message, { level: 'warn' }));
+  }
+
+  seen() {
+    if ((this.meta.doneAt ?? 0) <= (this.meta.seenAt ?? 0)) return;
+    this.meta.seenAt = Date.now();
+    this.changed();
+  }
+
+  closeDriver() {
+    const { driver } = this;
+    this.driver = null;
+    driver?.close();
+    this.closeItems('stopped');
+    this.release();
+  }
+
+  /** End everything; the conversation stays on disk. */
+  stop() {
+    clearTimeout(this.limitTimer);
+    clearTimeout(this.flushTimer);
+    this.closeDriver();
+  }
+
+  /** Items that were being written or ran when it ended. */
+  closeItems(status) {
+    for (const i of this.items.values()) {
+      const background = i.background && this.driver;
+      if (i.streaming || (LIVE_ITEMS.has(i.status) && !background)) this.item({ id: i.id, streaming: undefined, ...(LIVE_ITEMS.has(i.status) ? { status } : {}) });
+    }
+  }
+
+  // --- after a restart of the host ----------------------------------------------------
+
+  closeStale() {
+    this.meta.turnOpen = false;
+    this.closeItems('stopped');
+    for (const i of this.items.values()) if (i.type === 'ask' && i.state === 'open') this.item({ id: i.id, state: 'withdrawn' });
+    this.store.saveMeta(this.meta);
+  }
+
+  /** A turn the restart cut off goes on, unless that is what keeps failing. */
+  resume() {
+    if (this.wasOpen && this.meta.session) {
+      this.meta.resumes = (this.meta.resumes ?? 0) + 1;
+      if (this.meta.resumes <= MAX_RESUMES) return void this.begin({ id: newId('u_'), text: CONTINUE_TEXT, source: 'restart', at: Date.now() });
+      this.notice('This turn was cut off by several restarts in a row. Send a message to go on.', { level: 'warn' });
+    }
+    if (this.wasOpen) {
+      Object.assign(this.meta, { tasks: [], lastState: 'interrupted' });
+      this.changed();
+    }
+    this.wakeAtLimit();
+  }
+}
+
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
+
+/** The first line of a prompt, short enough for the list. */
+export function titleFrom(text) {
+  const line = String(text ?? '').replace(/^\s*(?:[/$@][\w:.-]+\s+)?/, '').split('\n').find((l) => l.trim())?.replace(/^[#>*\-\s]+/, '').trim() ?? '';
+  return line.length > 60 ? `${line.slice(0, 58).replace(/\s+\S*$/, '')} …` : line || 'New thread';
+}
+
+function checkDecision(item, reply) {
+  const decision = reply?.decision;
+  if (!['allow', 'always', 'deny'].includes(decision) || (decision === 'always' && !item.always)) throw new Error('Allow or deny?');
+  const message = String(reply.message ?? '').trim().slice(0, 10000);
+  return { decision, ...(message ? { message } : {}) };
+}
+
+function checkAnswers(item, reply) {
+  const answers = {};
+  for (const q of item.questions ?? []) {
+    const a = reply?.answers?.[q.question];
+    const list = (Array.isArray(a) ? a : [a]).filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 10000));
+    if (!list.length) throw new Error(`An answer is missing: ${q.question}`);
+    answers[q.question] = q.multi ? list : list[0];
+  }
+  return { answers };
+}

@@ -1,6 +1,44 @@
 /* Themes. Every color in the app comes from these variables. */
 
+/* Neutral is the default: black and white, light or dark like the device. */
 :root,
+[data-theme='neutral'],
+[data-theme='neutral-dark'],
+[data-theme='neutral-light'] {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #050506);
+  --bg-raised: light-dark(#ffffff, #0f0f11);
+  --bg-sunken: light-dark(#f7f7f8, #000000);
+  --bg-hover: light-dark(#ededef, #1c1c1f);
+  --line: light-dark(#e4e4e7, #222225);
+  --line-strong: light-dark(#d2d2d7, #313136);
+  --text: light-dark(#161618, #ededee);
+  --text-soft: light-dark(#55555c, #a9a9b0);
+  --text-faint: light-dark(#6e6e76, #85858d);
+  --accent: light-dark(#2456e6, #5b88ff);
+  --accent-ink: light-dark(#ffffff, #05102e);
+  --accent-soft: light-dark(#e9eefd, #14203f);
+  --danger: light-dark(#c4302b, #f0716a);
+  --ok: light-dark(#157a4a, #3ecf8e);
+  --st-working: light-dark(#5b6cff, #8ea0ff);
+  --st-blocked: light-dark(#a15c00, #f0b13c);
+  --st-done: light-dark(#157a4a, #3ecf8e);
+  --st-idle: light-dark(#a0a0a8, #5d5d66);
+  --st-unknown: light-dark(#c4c9d3, #44444b);
+  --term-bg: light-dark(#f7f7f8, #0a0a0c);
+  --term-text: light-dark(#26262a, #d6d6da);
+  --shadow: 0 16px 40px light-dark(rgba(20, 20, 30, 0.14), rgba(0, 0, 0, 0.6));
+  --font-display: var(--font-ui, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+}
+
+[data-theme='neutral-dark'] {
+  color-scheme: dark;
+}
+
+[data-theme='neutral-light'] {
+  color-scheme: light;
+}
+
 [data-theme='vestry'] {
   color-scheme: dark;
   --bg: #15130f;

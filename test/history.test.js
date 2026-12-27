@@ -18,18 +18,17 @@ test('a task is kept whole, also over a restart, and found by its words', () => 
   const history = new History(at);
   const tasks = new Tasks(path.join(dir, 'tasks.json'), { history, where: () => ({ cwd: '/srv/shop', machine: 'box' }) });
   const long = `Fix the cart ${'x'.repeat(900)} END`;
-  const t = tasks.create({ sessionId: 's1', sessionLabel: 'claude', text: long });
-  tasks.onAgentStatus('s1', 'working');
+  const t = tasks.create({ sessionId: 'local/t_s1', sessionLabel: 'claude', text: long });
+  tasks.onStatus([t.id], 'working');
   // Vicar restarts while it works.
   const later = new History(at);
   const again = new Tasks(path.join(dir, 'tasks.json'), { history: later });
-  again.onAgentStatus('s1', 'done');
-  again.setResult(t.id, `All green ${'y'.repeat(3000)} OK`);
+  again.ended([t.id], 'done', `All green ${'y'.repeat(3000)} OK`);
   const [found] = new History(at).find({ query: 'SHOP green' }).items;
   assert.deepEqual([found.id, found.state, found.text, found.cwd, found.result.endsWith(' OK')], [t.id, 'done', long, '/srv/shop', true]);
   assert.equal(again.items[0].text.length < 500, true);
   assert.equal(later.find({ query: 'shop purple' }).items.length, 0);
-  const u = again.create({ sessionId: 's2', sessionLabel: 'codex', text: 'never sent' });
+  const u = again.create({ sessionId: 'local/t_s2', sessionLabel: 'codex', text: 'never sent' });
   again.drop(u.id);
   assert.equal(later.find({ query: 'never' }).items.length, 0);
 });
@@ -59,9 +58,9 @@ test('the audit is read back newest first, over both files, by outcome', () => {
   a.note({ turn: 'user', tool: 'old', input: {}, outcome: 'ok' });
   fs.renameSync(file, `${file}.1`);
   a.note({ turn: 'user', tool: 'run_command', input: { command: 'make' }, outcome: 'ok', confirmed: 'yes' });
-  a.note({ turn: 'event', tool: 'close_session', input: {}, outcome: 'declined' });
-  assert.deepEqual(a.find().items.map((r) => r.tool), ['close_session', 'run_command', 'old']);
-  assert.deepEqual(a.find({ outcome: 'asked' }).items.map((r) => r.tool), ['close_session', 'run_command']);
+  a.note({ turn: 'event', tool: 'delete_thread', input: {}, outcome: 'declined' });
+  assert.deepEqual(a.find().items.map((r) => r.tool), ['delete_thread', 'run_command', 'old']);
+  assert.deepEqual(a.find({ outcome: 'asked' }).items.map((r) => r.tool), ['delete_thread', 'run_command']);
   assert.deepEqual(a.find({ query: 'MAKE' }).items.map((r) => r.tool), ['run_command']);
   assert.deepEqual([a.find({ limit: 1 }).items.length, a.find({ limit: 1 }).more], [1, true]);
   assert.deepEqual(new Audit(null).find(), { items: [], more: false });

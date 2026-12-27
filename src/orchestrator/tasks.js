@@ -1,5 +1,5 @@
 // Lightweight task ledger: every prompt Vicar hands to an agent becomes a task
-// whose state follows that agent's herdr status (working -> done/blocked/idle).
+// whose state follows the turn it was given in.
 
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
@@ -16,6 +16,15 @@ export class Tasks {
     this.where = where;
     this.items = readKept(file, [], Array.isArray);
     this.listeners = new Set();
+    // Of the time before threads: nobody will say any more how these ended.
+    const old = this.items.filter((t) => OPEN.includes(t.state) && !/\/t_/.test(t.sessionId ?? ''));
+    for (const t of old) Object.assign(t, { state: 'stopped', endedAt: Date.now() });
+    if (old.length) this.save();
+  }
+
+  /** Those of a machine that are not over yet, as far as Vicar knows. */
+  open(machineId) {
+    return this.items.filter((t) => OPEN.includes(t.state) && t.sessionId.startsWith(`${machineId}/`));
   }
 
   onChange(fn) {
@@ -29,12 +38,6 @@ export class Tasks {
   }
 
   create({ sessionId, sessionLabel, text }) {
-    // A new prompt to the same session supersedes the previous open task.
-    const before = this.items.filter((t) => t.sessionId === sessionId && (t.state === 'sent' || t.state === 'working')).map((t) => [t, t.state]);
-    for (const [t] of before) {
-      t.state = 'superseded';
-      this.history?.task({ ...t, endedAt: Date.now() });
-    }
     const task = {
       id: 't_' + randomToken(6),
       sessionId,
@@ -45,7 +48,6 @@ export class Tasks {
       updatedAt: Date.now(),
     };
     this.items.push(task);
-    this.replaced = { id: task.id, before };
     this.history?.task(task, { text, ...this.where(sessionId) });
     this.save();
     return task;
@@ -57,31 +59,35 @@ export class Tasks {
     this.items = this.items.filter((t) => t.id !== id);
     if (this.items.length === before) return;
     this.history?.dropTask(id);
-    if (this.replaced?.id === id) {
-      for (const [t, state] of this.replaced.before) {
-        if (t.state !== 'superseded') continue;
-        t.state = state;
-        this.history?.task(t);
-      }
-    }
     this.save();
   }
 
-  /** Apply an agent status transition. Returns the task it completed/blocked, if any. */
-  onAgentStatus(sessionId, to) {
-    const task = [...this.items].reverse().find((t) => t.sessionId === sessionId && OPEN.includes(t.state));
-    if (!task) return null;
-    const before = task.state;
-    if (to === 'working') task.state = 'working';
-    else if (to === 'blocked') task.state = 'blocked';
-    else if ((to === 'done' || to === 'idle') && before !== 'sent') task.state = 'done';
-    else return null;
-    if (task.state === 'done') task.endedAt = Date.now();
-    if (task.state === before) return null;
-    task.updatedAt = Date.now();
+  /** It runs in another thread than the one it was made for. */
+  moved(id, sessionId) {
+    const task = this.items.find((t) => t.id === id);
+    if (!task) return;
+    task.sessionId = sessionId;
     this.save();
-    if (task.state === 'done') this.history?.task(task);
-    return task;
+  }
+
+  /** The turn these tasks belong to works, or waits for an answer. */
+  onStatus(ids, to) {
+    const now = this.items.filter((t) => ids.includes(t.id) && OPEN.includes(t.state) && t.state !== to);
+    for (const t of now) Object.assign(t, { state: to, updatedAt: Date.now() });
+    if (now.length) this.save();
+  }
+
+  /** Their turn is over: 'done', 'interrupted' or 'error'. Gives the last of them. */
+  ended(ids, state, reply = '') {
+    const over = this.items.filter((t) => ids.includes(t.id) && OPEN.includes(t.state));
+    for (const t of over) {
+      Object.assign(t, { state: state === 'done' ? 'done' : state === 'error' ? 'failed' : 'stopped', updatedAt: Date.now(), endedAt: Date.now() });
+      this.history?.task(t);
+    }
+    const last = over.at(-1) ?? null;
+    if (last && reply) this.setResult(last.id, reply);
+    else if (over.length) this.save();
+    return last;
   }
 
   /** What the agent answered at the end. */

@@ -1,24 +1,22 @@
 import { ownZone } from './clock.js';
-import { h, clear, icon, debounce } from './dom.js';
+import { h, clear } from './dom.js';
 import { get, post, put, Socket } from './api.js';
-import { state, set, emit, on, glyph, sessionTitle, STATUS_LABEL, shownStatus, agentName, allSessions, brainLabel, findSession, tildify, folderName, inApp } from './store.js';
+import { allThreads, emit, findThread, inApp, set, state, threadTitle } from './store.js';
 import { Voice } from './voice.js';
 import { toast } from './toast.js';
-import { OrchestratorView } from './views/orchestrator.js';
-import { SessionView } from './views/session.js';
-import { OverviewView } from './views/overview.js';
+import { AutomationsView } from './views/automations.js';
 import { HistoryView } from './views/history.js';
-import { askChain } from './views/chain.js';
-import { groupSessions, matches, nextNeeding, sessionFields } from './find.js';
+import { MemoryView } from './views/memory.js';
+import { NewThreadView } from './views/new-thread.js';
+import { OrchestratorView } from './views/orchestrator.js';
+import { openSettings } from './views/settings.js';
+import { Sidebar } from './views/sidebar.js';
+import { SouffleurView } from './views/souffleur.js';
+import { ThreadView } from './views/thread.js';
+import { UsageView } from './views/usage.js';
+import { nextNeeding } from './find.js';
 import { notifyBrowser } from './browser-notify.js';
 import { openSwitcher } from './switcher.js';
-import { askNewSession } from './views/new-session.js';
-import { askCloseSession } from './views/close-session.js';
-import { renameButton } from './views/rename-session.js';
-import { MemoryView } from './views/memory.js';
-import { SouffleurView, souffleurStatus, toggleSouffleur } from './views/souffleur.js';
-import { openUsage } from './views/usage.js';
-import { openSettings } from './views/settings.js';
 import { draftText, keepText, pruneDrafts } from './drafts.js';
 import { getLanguage, setLanguage, tr } from './i18n.js';
 
@@ -125,8 +123,8 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'questions', 'later', 'schedules', 'plans', 'overlaps', 'usage', 'cache', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
-  applyTheme(boot.settings.ui?.theme ?? 'vestry');
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'schedules', 'plans', 'overlaps', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  applyTheme(boot.settings.ui?.theme ?? 'neutral');
 }
 
 const loadBoot = async () => applyBoot(await get(`/api/bootstrap?zone=${encodeURIComponent(ownZone())}`));
@@ -147,12 +145,11 @@ async function enterApp() {
       set('socket', s);
       if (s === 'open') {
         socket.send({ type: 'audio', enabled: voice.speaker.enabled });
-        if (state.view.kind === 'session') emit('rewatch');
+        emit('rewatch');
         // Catch up on anything missed while disconnected.
         if (state.wasClosed) refresh();
       } else {
         state.wasClosed = true;
-        emit('unwatched');
       }
     },
   });
@@ -166,7 +163,7 @@ async function enterApp() {
       kicker: tr('Machines locked'),
       level: 'warn',
       timeout: 0,
-      action: { label: tr('Unlock'), run: () => (shell.app.classList.add('drawer'), shell.locked.querySelector('input')?.focus()) },
+      action: { label: tr('Unlock'), run: () => (shell.app.classList.add('drawer'), shell.sidebar.locked.querySelector('input')?.focus()) },
     });
   }
   if (state.boot.damaged?.length) {
@@ -174,14 +171,6 @@ async function enterApp() {
       level: 'warn',
       timeout: 0,
       action: { label: tr('Got it'), run: () => post('/api/damaged/seen').catch(() => {}) },
-    });
-  }
-  const kept = state.later.filter((i) => i.held);
-  if (kept.length) {
-    toast(tr('Vicar restarted. Messages still waiting for your OK: {n}', { n: kept.length }), {
-      level: 'warn',
-      timeout: 0,
-      action: { label: tr('Open'), run: () => navigate(`#/s/${encodeURIComponent(kept[0].sessionId)}`) },
     });
   }
   window.addEventListener('hashchange', route);
@@ -203,6 +192,8 @@ function handleMessage(msg) {
   switch (msg.type) {
     case 'fleet':
       set('fleet', { tree: msg.tree, summary: msg.summary });
+      pruneDrafts(msg.tree);
+      tellAsks();
       break;
     case 'vault':
       // Opened (or locked) elsewhere: the machines come with the rest.
@@ -256,9 +247,6 @@ function handleMessage(msg) {
     case 'tasks':
       set('tasks', msg.tasks);
       break;
-    case 'questions':
-      set('questions', msg.questions);
-      break;
     case 'plans':
       set('plans', msg.plans);
       break;
@@ -268,19 +256,13 @@ function handleMessage(msg) {
     case 'schedules':
       set('schedules', msg.schedules);
       break;
-    case 'later':
-      set('later', msg.later);
-      break;
-    case 'cache':
-      set('cache', msg.cache);
-      break;
     case 'usage':
       set('usage', msg.usage);
       break;
     case 'settings':
       if (msg.settings.language !== getLanguage()) return location.reload();
       set('settings', msg.settings);
-      applyTheme(msg.settings.ui?.theme ?? 'vestry');
+      applyTheme(msg.settings.ui?.theme ?? 'neutral');
       break;
     case 'voice':
       set('voice', msg.voice);
@@ -299,16 +281,15 @@ function handleMessage(msg) {
     case 'notice':
       toast(msg.text, { level: msg.level });
       break;
-    case 'agent-status':
-      tellBrowser(msg);
-      if (msg.to === 'blocked' && !(state.view.kind === 'session' && state.view.id === msg.session.id)) {
-        toast(tr('{who} on {machine} needs your input.', { who: sessionTitle(msg.session), machine: msg.session.machine }), {
-          level: 'warn',
-          kicker: tr('Blocked'),
-          action: { label: tr('Open'), run: () => navigate(`#/s/${encodeURIComponent(msg.session.id)}`) },
-          timeout: 12000,
-        });
-      }
+    case 'ended':
+      tellEnded(msg);
+      break;
+    case 'machine.install':
+      emit('machineInstall', msg);
+      break;
+    case 'thread':
+    case 'items':
+      emit('threadItems', msg);
       break;
     case 'learned':
       if (msg.actor !== 'user') {
@@ -328,13 +309,6 @@ function handleMessage(msg) {
       break;
     case 'memory.changed':
       emit('memory');
-      break;
-    case 'screen':
-      emit('screen', msg);
-      break;
-    case 'term.data':
-    case 'term.closed':
-      emit('term', msg);
       break;
     case 'stt.ready':
       voice.onReady();
@@ -360,299 +334,94 @@ function handleMessage(msg) {
 }
 
 let shell = null;
+let lockedToast = null;
 
 function buildShell() {
   const main = h('main.main');
-  const filter = h('input.input', {
-    type: 'search',
-    placeholder: tr('Filter sessions'),
-    'aria-label': tr('Filter sessions'),
-    oninput: debounce(() => renderSessions(), 120),
-  });
-  const sessions = h('div.sessions', { role: 'list' });
-  const overItem = h('button.nav-item', { onclick: () => navigate('#/overview') });
-  const orchItem = h('button.nav-item', { onclick: () => navigate('#/') });
-  const memItem = h('button.nav-item', { onclick: () => navigate('#/memory') }, icon('brain'), h('span.title.grow', tr('Memory')));
-  const histItem = h('button.nav-item', { onclick: () => navigate('#/history') }, icon('clock'), h('span.title.grow', tr('History')));
-  const soufItem = h('div.souf-item');
-  const sessionCount = h('span.row', { style: { gap: '6px' } });
-  const conn = h('span.dot', { title: tr('Connection') });
-  const locked = h('form.side-locked', { hidden: true, onsubmit: unlockVault });
-  const sidebar = h(
-    'aside.sidebar',
-    h('div.side-head', h('h1.wordmark', 'Vicar'), conn),
-    h('nav.nav', overItem, orchItem, soufItem, memItem, histItem),
-    locked,
-    h('div.side-section', h('span.grow', tr('Sessions')), sessionCount, h('button.icon-btn.side-new', { type: 'button', title: tr('New session'), 'aria-label': tr('New session'), onclick: () => askNewSession({ navigate }) }, icon('plus'))),
-    h('div.side-filter', filter, h('button.icon-btn', { type: 'button', title: `${tr('Go to')} (Ctrl+F)`, 'aria-label': tr('Go to'), onclick: quickSwitch }, icon('search'))),
-    sessions,
-    h(
-      'div.side-foot',
-      h('button.btn.ghost.small', { onclick: () => openSettings() }, icon('settings'), tr('Settings')),
-      h('span.grow'),
-      inApp
-        ? h('a.icon-btn', { href: 'vicar-app://settings', title: tr('App settings'), 'aria-label': tr('App settings') }, icon('phone'))
-        : h(
-            'button.icon-btn',
-            {
-              title: tr('Sign out'),
-              'aria-label': tr('Sign out'),
-              onclick: async () => {
-                await post('/api/logout');
-                location.reload();
-              },
-            },
-            icon('logout'),
-          ),
-    ),
-  );
-  const app = h('div.app', sidebar, main);
+  const sidebar = new Sidebar({ navigate, openSettings, quickSwitch, onUnlock: () => (lockedToast?.(), (lockedToast = null), refresh()) });
+  const app = h('div.app', sidebar.el, h('div.drawer-shade', { onclick: () => app.classList.remove('drawer') }), main);
   clear(root, app);
-  shell = { app, main, sessions, filter, overItem, orchItem, soufItem, memItem, histItem, sessionCount, conn, locked };
-
-  // Close the drawer on mobile after picking something.
-  sidebar.addEventListener('click', (ev) => {
-    if (ev.target.closest('.nav-item, .session-row')) app.classList.remove('drawer');
-  });
-
-  on(['fleet', 'view'], renderSessions);
-  on('fleet', () => pruneDrafts(state.fleet.tree));
-  on('unlocked', renderLocked);
-  on(['orchestrator', 'view', 'fleet', 'settings'], renderOrchItem);
-  on(['souffleur', 'settings', 'view'], renderSoufItem);
-  on(['fleet', 'view'], renderOverItem);
-  on('socket', (s) => {
-    conn.className = 'dot ' + (s === 'open' ? 'online' : 'connecting');
-    conn.title = s === 'open' ? tr('Connected') : tr('Reconnecting…');
-  });
-  on(['fleet', 'orchestrator'], renderTitle);
-  renderTitle();
-  renderSessions();
-  renderOrchItem();
-  renderSoufItem();
-  renderOverItem();
-  renderLocked();
+  shell = { app, main, sidebar };
+  tellAsks({ quiet: true });
 }
 
-export function toggleDrawer() {
+function toggleDrawer() {
   shell?.app.classList.toggle('drawer');
 }
 
-/**
- * After a restart the vault (SSH machines) is locked until the password is
- * entered. Signing in on the web does that; a paired phone opens it by itself,
- * except one paired before phones could: it asks once, here.
- */
-let lockedToast = null;
+const told = new Set(); // asks you were told about in this tab
 
-function renderLocked() {
-  const box = shell.locked;
-  box.hidden = state.unlocked !== false;
-  if (box.hidden) {
-    lockedToast?.();
-    lockedToast = null;
-    return clear(box);
-  }
-  clear(
-    box,
-    h('div.row', icon('lock'), h('strong', tr('Machines locked'))),
-    h('p', tr('Vicar restarted: your SSH machines come back once you enter the Vicar password. This phone opens them by itself from then on.')),
-    h('div.row', h('input.input', { type: 'password', name: 'password', autocomplete: 'current-password', placeholder: tr('Vicar password'), 'aria-label': tr('Vicar password'), required: true }), h('button.btn.primary.small', { type: 'submit' }, tr('Unlock'))),
-  );
-}
-
-async function unlockVault(ev) {
-  ev.preventDefault();
-  const input = ev.currentTarget.elements.password;
-  try {
-    await post('/api/unlock', { password: input.value });
-    input.value = '';
-    await refresh();
-  } catch (err) {
-    toast(err.message, { level: 'warn' });
-    input.select();
-  }
-}
-
-/** An agent waits for you or finished, while you look at something else. */
-function tellBrowser({ session, from, to, task }) {
+/** An agent waits for you, while you look at something else. */
+function tellAsks({ quiet = false } = {}) {
   const n = state.settings.notifications ?? {};
-  const open = () => navigate(`#/s/${encodeURIComponent(session.id)}`);
-  const at = { who: sessionTitle(session), machine: session.machine };
-  if (to === 'blocked' && n.announceBlocked) notifyBrowser({ key: session.id, title: tr('{who} on {machine} needs your input.', at), urgent: true, open });
-  else if (from === 'working' && (to === 'done' || task?.state === 'done') && n.announceDone && !findSession(session.id)?.orchestrator) notifyBrowser({ key: session.id, title: tr('{who} on {machine} is done.', at), body: task?.text ?? '', open });
-}
-
-/** How many wait for your answer, in the tab's title. */
-function renderTitle() {
-  const n = allSessions().filter((s) => s.status === 'blocked').length + (state.orchestrator?.confirms?.length ?? 0) + (state.orchestrator?.question ? 1 : 0);
-  document.title = n ? `(${n}) Vicar` : 'Vicar';
-}
-
-/** What is going on where, with how many wait for you and how many new answers there are. */
-function renderOverItem() {
-  const { blocked, unread } = groupSessions(allSessions());
-  clear(
-    shell.overItem,
-    icon('overview'),
-    h('span.title.grow', tr('Overview')),
-    unread.length ? h('span.count.done', { title: tr('Unread answers: {n}', { n: unread.length }) }, String(unread.length)) : null,
-    blocked.length ? h('span.count.blocked', { title: tr('{n} waiting for you', { n: blocked.length }) }, String(blocked.length)) : null,
-  );
-  shell.overItem.classList.toggle('active', state.view.kind === 'overview');
-  shell.memItem.classList.toggle('active', state.view.kind === 'memory');
-  shell.histItem.classList.toggle('active', state.view.kind === 'history');
-  // On a phone the menu button says so.
-  root.classList.toggle('has-blocked', blocked.length > 0);
-}
-
-/** The orchestrator, and in a word what it is doing if that concerns you. */
-function renderOrchItem() {
-  const o = state.orchestrator;
-  const own = o.brainSession ? findSession(o.brainSession) : null;
-  const waits = own?.status === 'blocked' || o.confirms?.length || o.held || o.question;
-  const note = waits ? tr('needs you') : o.busy ? tr('Thinking…') : null;
-  clear(shell.orchItem, icon('conductor'), h('span.title.grow', 'Orchestrator'), note ? h('span.sub' + (waits ? '.warn' : ''), note) : null);
-  shell.orchItem.title = (own?.status === 'blocked' ? tr('Needs you in its terminal') : brainLabel()) ?? tr('Talk or type to delegate');
-  shell.orchItem.classList.toggle('active', state.view.kind === 'orchestrator');
-}
-
-/** The Souffleur: opens its view, and switches it on or off for the orchestrator's tasks. */
-function renderSoufItem() {
-  const s = souffleurStatus();
-  const focused = shell.soufItem.contains(document.activeElement) && document.activeElement.role === 'switch';
-  const toggle = h('button.toggle' + (s.warn ? '.warn' : ''), { type: 'button', role: 'switch', 'aria-checked': String(s.on), 'aria-label': tr('Souffleur for the orchestrator’s tasks'), title: s.title, onclick: toggleSouffleur });
-  clear(shell.soufItem, h('button.nav-item', { title: `${s.text}. ${s.title}`, onclick: () => navigate('#/souffleur') }, icon('quill'), h('span.title.grow', 'Souffleur'), s.warn ? h('span.sub.warn', tr('check')) : null), toggle);
-  shell.soufItem.classList.toggle('active', state.view.kind === 'souffleur');
-  if (focused) toggle.focus();
-}
-
-// Machines whose sessions you folded away in the sidebar.
-const folded = new Set(JSON.parse(localStorage.getItem('vicar.folded') ?? '[]'));
-
-function foldMachine(id) {
-  if (!folded.delete(id)) folded.add(id);
-  localStorage.setItem('vicar.folded', JSON.stringify([...folded]));
-  renderSessions();
-}
-
-function renderSessions() {
-  const q = shell.filter.value.trim();
-  const out = [];
-  let total = 0;
-  let news = 0;
-  for (const m of state.fleet.tree) {
-    const rows = [];
-    const shut = !q && folded.has(m.id);
-    let agents = 0;
-    for (const w of m.workspaces ?? []) {
-      const panes = w.panes.filter((p) => {
-        if (p.orchestrator) return false; // that one is the Orchestrator item at the top
-        if (!p.agent && !q) return false; // plain shells only show up when searching
-        if (!q) return true;
-        return matches(q, sessionFields(p, w, m));
-      });
-      if (!panes.length) continue;
-      rows.push(h('div.ws-label', { title: w.label }, w.label));
-      for (const p of panes) {
-        if (p.agent) {
-          total++;
-          agents++;
-        }
-        const active = state.view.kind === 'session' && state.view.id === p.id;
-        const unread = p.unread && !(active && !document.hidden);
-        if (unread) news++;
-        const status = shownStatus({ ...p, unread });
-        const where = tildify(p.cwd) ?? '';
-        const row = h(
-          'button.session-row' + (active ? '.active' : '') + (unread ? '.unread' : ''),
-          {
-            title: `${agentName(p.agent)}${p.name ? ` "${p.name}"` : ''}${p.topic && p.title ? ` · ${p.title}` : ''} · ${m.label} · ${w.label}${where ? ` · ${where}` : ''}`,
-            onclick: () => navigate(`#/s/${encodeURIComponent(p.id)}`),
-          },
-          h('span.glyph', glyph(p.agent)),
-          h('span', { style: { minWidth: 0 } }, h('div.name', sessionTitle(p)), h('div.meta', [agentName(p.agent), folderName(p.cwd, w.label)].filter(Boolean).join(' · '))),
-          h('span.row', { style: { gap: '6px' } }, 
-            unread
-              ? h('span.new-pill', { title: tr('Finished, you have not read the answer yet') }, tr('New'))
-              : [status === 'blocked' ? h('span.status-text.blocked', tr(STATUS_LABEL.blocked)) : null, h(`span.dot.${status}`, { title: tr(status) })],
-          ),
-        );
-        const name = sessionTitle(p);
-        const del = m.status === 'online' && h('button.icon-btn.session-del', { type: 'button', title: tr('Delete session'), 'aria-label': tr('Delete “{name}”?', { name }), onclick: () => askCloseSession(p.id) }, icon('trash'));
-        rows.push(h('div.session-item', { role: 'listitem' }, row, m.status === 'online' && p.agent && !p.orchestrator ? renameButton(p.id, 'icon-btn') : null, del || null));
-      }
+  const open = new Set();
+  for (const t of allThreads()) {
+    for (const ask of t.asks) {
+      open.add(ask.id);
+      if (told.has(ask.id)) continue;
+      told.add(ask.id);
+      if (quiet || !n.announceBlocked) continue;
+      const go = () => navigate(`#/t/${encodeURIComponent(t.id)}`);
+      const what = ask.kind === 'approval' ? (ask.detail ?? ask.title ?? '') : (ask.questions?.[0]?.question ?? '');
+      notifyBrowser({ key: t.id, title: tr('{who} needs you', { who: threadTitle(t) }), body: what, urgent: true, open: go });
+      // The orchestrator's page shows the question itself.
+      if (state.view.id !== t.id && state.view.kind !== 'orchestrator') toast(what.slice(0, 200), { level: 'warn', kicker: tr('{who} needs you', { who: threadTitle(t) }), action: { label: tr('Open'), run: go }, timeout: 12000 });
     }
-    const err = m.status !== 'online' ? (m.error ?? (m.status === 'connecting' ? tr('Connecting…') : tr(m.status))) : null;
-    if (!rows.length && !err && q) continue;
-    out.push(
-      h(
-        'div.machine-group',
-        h(
-          'button.machine-label',
-          { type: 'button', 'aria-expanded': String(!shut), title: shut ? tr('Show its sessions') : tr('Hide its sessions'), onclick: () => foldMachine(m.id) },
-          h(`span.dot.${m.status}`),
-          h('span.machine-name', m.label),
-          err ? h('span.err', { title: err }, err) : null,
-          shut && agents ? h('span.faint', String(agents)) : null,
-          icon('chevron'),
-        ),
-        shut ? null : rows.length ? rows : !err ? h('div.empty-side', tr('No agents running here.')) : null,
-      ),
-    );
   }
-  if (!state.fleet.tree.length) out.push(h('div.empty-side', tr('No machines yet. Add one in Settings.')));
-  clear(shell.sessions, out);
-  clear(shell.sessionCount, news ? h('span.new-pill', { title: tr('Unread answers: {n}', { n: news }) }, tr('{n} new', { n: news })) : null, h('span.badge', String(total)));
-  // On a phone the list is behind the menu button: it says so there.
-  root.classList.toggle('has-news', news > 0);
+  for (const id of told) if (!open.has(id)) told.delete(id);
+}
+
+function tellEnded({ session, state: how, task, more }) {
+  if (more) return; // it goes on by itself
+  const t = findThread(session.id);
+  if (!t || t.role || how === 'interrupted' || !state.settings.notifications?.announceDone) return;
+  const failed = how === 'error';
+  notifyBrowser({ key: t.id, title: failed ? tr('{who} stopped with an error', { who: threadTitle(t) }) : tr('{who} is done', { who: threadTitle(t) }), body: failed ? (t.error ?? '') : (task?.text ?? ''), open: () => navigate(`#/t/${encodeURIComponent(t.id)}`) });
 }
 
 // ---------------------------------------------------------------- routing
 
+const PAGES = { memory: MemoryView, automations: AutomationsView, usage: UsageView };
+
 function route() {
   const hash = location.hash || '#/';
-  let view;
-  if (hash.startsWith('#/s/')) view = { kind: 'session', id: decodeURIComponent(hash.slice(4)) };
-  else if (/^#\/souffleur(\/|$)/.test(hash)) view = { kind: 'souffleur', path: decodeURIComponent(hash.slice(12)) };
-  else if (hash === '#/memory') view = { kind: 'memory' };
-  else if (/^#\/history(\/|$)/.test(hash)) view = { kind: 'history', path: hash.slice(10) };
-  else if (hash === '#/overview') view = { kind: 'overview' };
-  else view = { kind: 'orchestrator' };
+  const [, page = '', rest = ''] = /^#\/([a-z]*)[/?]?(.*)$/.exec(hash) ?? [];
+  // "#/s/…" is how phone apps before 1.1 link to a thread; with an id from before threads it leads nowhere.
+  const isThread = page === 't' || (page === 's' && /(\/|%2f)t_/i.test(rest));
+  const view = isThread ? { kind: 'thread', id: decodeURIComponent(rest) } : page in PAGES || ['new', 'souffleur', 'history'].includes(page) ? { kind: page, path: rest } : { kind: 'orchestrator' };
   currentView?.destroy?.();
+  shell.app.classList.remove('drawer');
   set('view', view);
   const ctx = { socket, voice, navigate, toggleDrawer, openSettings };
-  if (view.kind === 'session') currentView = new SessionView(view.id, ctx);
-  else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, view.path);
-  else if (view.kind === 'memory') currentView = new MemoryView(ctx);
+  if (view.kind === 'thread') currentView = new ThreadView(view.id, ctx);
+  else if (view.kind === 'new') currentView = new NewThreadView(ctx, view.path);
+  else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, decodeURIComponent(view.path));
   else if (view.kind === 'history') currentView = new HistoryView(ctx, view.path);
-  else if (view.kind === 'overview') currentView = new OverviewView(ctx);
+  else if (PAGES[view.kind]) currentView = new PAGES[view.kind](ctx);
   else currentView = new OrchestratorView(ctx);
   clear(shell.main, currentView.el);
   currentView.mounted?.();
 }
 
-/** The next session that waits for you or has an answer you have not read. */
+/** The next thread that waits for you or has an answer you have not read. */
 function goNext() {
-  const next = nextNeeding(allSessions());
-  if (next) navigate(`#/s/${encodeURIComponent(next.id)}`);
-  else toast(tr('No other session needs you.'), { timeout: 2500 });
+  const next = nextNeeding(allThreads());
+  if (next) navigate(`#/t/${encodeURIComponent(next.id)}`);
+  else toast(tr('No other thread needs you.'), { timeout: 2500 });
 }
 
 function quickSwitch() {
   openSwitcher({
     navigate,
     actions: [
-      { title: tr('Next session that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
-      { title: tr('New session'), icon: 'plus', run: () => askNewSession({ navigate }) },
-      { title: tr('When an agent is done…'), icon: 'branch', run: () => askChain() },
-      { title: tr('History'), icon: 'clock', run: () => navigate('#/history') },
-      { title: tr('Scheduled tasks'), icon: 'clock', run: () => openSettings('schedules') },
-      { title: tr('Overview'), icon: 'overview', run: () => navigate('#/overview') },
+      { title: tr('New thread'), icon: 'plus', keys: 'Ctrl+J', run: () => navigate('#/new') },
+      { title: tr('Next thread that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },
-      { title: tr('Limits'), icon: 'gauge', run: () => openUsage() },
-      { title: 'Souffleur', icon: 'quill', run: () => navigate('#/souffleur') },
+      { title: tr('Usage'), icon: 'chart', run: () => navigate('#/usage') },
+      { title: tr('Automations'), icon: 'clock', run: () => navigate('#/automations') },
       { title: tr('Memory'), icon: 'brain', run: () => navigate('#/memory') },
+      { title: 'Souffleur', icon: 'quill', run: () => navigate('#/souffleur') },
+      { title: tr('History'), icon: 'history', run: () => navigate('#/history') },
       { title: tr('Settings'), icon: 'settings', run: () => openSettings() },
     ],
   });
@@ -664,10 +433,13 @@ function installShortcuts() {
     if (document.querySelector('.modal-backdrop:not(.sw-backdrop)')) return;
     const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey;
     const key = ev.key.toLowerCase();
-    // Ctrl+K and Alt+J are the older keys for the same.
+    // Ctrl+F is the older key for the same.
     if (ctrl && (key === 'f' || key === 'k')) {
       ev.preventDefault();
       if (!ev.repeat) quickSwitch();
+    } else if (ctrl && key === 'j') {
+      ev.preventDefault();
+      if (!ev.repeat) navigate('#/new');
     } else if ((ctrl && key === 'g') || (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'KeyJ')) {
       ev.preventDefault();
       if (!ev.repeat && !document.querySelector('.sw-backdrop')) goNext();
@@ -678,9 +450,9 @@ function installShortcuts() {
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   window.addEventListener('keydown', (ev) => {
     if (ev.code === 'Space' && !ev.repeat && !typing(document.activeElement) && !document.querySelector('.modal-backdrop')) {
-      const session = state.view.kind === 'session' ? state.view.id : null;
+      const session = state.view.kind === 'thread' ? state.view.id : state.view.kind === 'new' ? 'new' : null;
       if (state.view.kind !== 'orchestrator' && !session) return;
-      // In a session, Space on a button presses it.
+      // In a thread, Space on a button presses it.
       if (session && document.activeElement?.tagName === 'BUTTON') return;
       ev.preventDefault();
       spaceDown = true;

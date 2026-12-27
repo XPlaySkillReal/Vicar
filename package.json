@@ -1,7 +1,7 @@
 {
   "name": "vicar",
-  "version": "0.1.0",
-  "description": "Voice-first command center for every coding agent you run in herdr: Claude Code, Codex, OpenCode, Antigravity CLI, pi, Copilot CLI, Cursor CLI and more, on local and remote machines.",
+  "version": "0.2.0",
+  "description": "Voice-first command center for your coding agents: Claude Code, Codex, Antigravity CLI and OpenCode, in threads, on local and remote machines.",
   "type": "module",
   "license": "MIT",
   "author": "XPlaySkill",
@@ -11,17 +11,13 @@
   },
   "homepage": "https://github.com/XPlaySkillReal/Vicar#readme",
   "keywords": [
-    "herdr",
     "coding-agents",
     "orchestrator",
     "voice",
     "claude-code",
     "codex",
     "opencode",
-    "pi",
-    "antigravity",
-    "copilot-cli",
-    "cursor-cli"
+    "antigravity"
   ],
   "bin": {
     "vicar": "bin/vicar.js"
@@ -29,6 +25,10 @@
   "files": [
     "bin",
     "src",
+    "host/bin",
+    "host/src",
+    "host/package.json",
+    "host/package-lock.json",
     "web",
     "scripts",
     "deploy",
@@ -38,6 +38,7 @@
     "node": ">=20.11"
   },
   "scripts": {
+    "postinstall": "npm install --prefix host --omit=optional --no-audit --no-fund --loglevel=error",
     "start": "node bin/vicar.js",
     "dev": "node --watch-path=src --watch-path=bin bin/vicar.js",
     "setup:voice": "node scripts/setup-voice.js",

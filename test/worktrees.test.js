@@ -12,12 +12,15 @@ import { tempDir } from './helpers.js';
 const dir = fs.realpathSync(tempDir());
 Object.assign(process.env, { VICAR_DATA_DIR: path.join(dir, 'data'), VICAR_LOG_LEVEL: 'error', GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_SYSTEM: '/dev/null' });
 fs.writeFileSync(path.join(dir, 'gitconfig'), '[user]\nname = Test\nemail = test@example.com\n');
-const { Worktrees, worktreeNote } = await import('../src/herdr/worktrees.js');
-const { commitChanges, discardFile, readChanges } = await import('../src/herdr/changes.js');
-const { copyOf } = await import('../src/herdr/pane.js');
-const { Overlap } = await import('../src/herdr/overlap.js');
+const { Worktrees, worktreeNote } = await import('../src/fleet/worktrees.js');
+const { commitChanges, discardFile, readChanges } = await import('../src/fleet/changes.js');
+const { removeThread } = await import('../src/orchestrator/tools.js');
+const { Overlap } = await import('../src/fleet/overlap.js');
 
-const local = { id: 'local', label: 'here', def: { kind: 'local' } };
+const { LocalTransport } = await import('../src/fleet/transports.js');
+
+const transport = new LocalTransport();
+const local = { id: 'local', label: 'here', def: { kind: 'local' }, exec: (script, { input, timeoutMs } = {}) => transport.exec(script, timeoutMs, input) };
 let n = 0;
 function repo() {
   const root = path.join(dir, `my shop ${++n}`);
@@ -75,12 +78,20 @@ test('no copy outside a repository or before the first commit', async () => {
   await assert.rejects(trees.create(local, empty, 'x'), /at least one commit/);
 });
 
-test('a copy another pane works in as well is not taken away', () => {
-  const trees = { of: (_m, cwd) => (cwd === '/w' ? 'copy' : null) };
-  const machine = (...panes) => ({ id: 'local', snapshot: { agents: [], panes: panes.map((cwd, i) => ({ pane_id: `p${i}`, cwd })) } });
-  assert.equal(copyOf({ machine: machine('/w', '/x'), paneId: 'p0' }, trees), 'copy');
-  assert.equal(copyOf({ machine: machine('/w', '/w'), paneId: 'p0' }, trees), null);
-  assert.equal(copyOf({ machine: machine('/x'), paneId: 'p0' }, trees), null);
+test('deleting a thread takes its copy along, unless another thread works in it or you keep it', async () => {
+  const copy = { path: '/w', branch: 'vicar/x' };
+  const run = async (more = {}, others = []) => {
+    const did = [];
+    const threads = new Map([{ id: 'a', copy }, ...others].map((t) => [t.id, t]));
+    const machine = { id: 'local', threads, call: async (method, p) => did.push([method, p.thread]) };
+    const worktrees = { of: () => copy, remove: async () => (did.push('copy'), { removed: true }) };
+    await removeThread({ worktrees, tasks: { closed: (id) => did.push(['tasks', id]) } }, { machine, thread: threads.get('a'), id: 'local/a', ...more });
+    return did;
+  };
+  const gone = [['thread.delete', 'a'], ['tasks', 'local/a']];
+  assert.deepEqual(await run(), [...gone, 'copy']);
+  assert.deepEqual(await run({}, [{ id: 'b', copy }]), gone);
+  assert.deepEqual(await run({ keepCopy: true }), gone);
 });
 
 test('committing takes what you saw, and nothing that came after', async () => {

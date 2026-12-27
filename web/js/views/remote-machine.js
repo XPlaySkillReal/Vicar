@@ -1,5 +1,5 @@
-// Machines without herdr whose agents run on this server and work there over
-// SSH (herdr/remotes.js): set up, tested and removed under Settings → Machines.
+// Machines without Vicar's app: their agents run on this server and work there
+// over SSH (fleet/remotes.js): set up, tested and removed under Settings → Machines.
 
 import { h, clear, icon } from '../dom.js';
 import { post, del } from '../api.js';
@@ -40,11 +40,11 @@ export function addRemote() {
   label.addEventListener('change', showCommand);
   clear(command, h('p.hint', tr('Give the machine a name first.')));
   dialog(
-    tr('Add a machine without herdr'),
+    tr('Add a machine without installing anything'),
     [
-      h('p', tr('The agents run on this server, signed in as always. Their commands and file changes go to that machine over SSH. It needs neither herdr nor an agent. Claude Code and Codex can do this.')),
+      h('p', tr('The agents run on this server, signed in as always. Their commands and file changes go to that machine over SSH. Nothing has to be installed there. Claude Code and Codex can do this.')),
       field(tr('Name'), label),
-      h('div.ns-grid', field(tr('Address'), host), field(tr('Port'), port)),
+      h('div.grid2', field(tr('Address'), host), field(tr('Port'), port)),
       field(tr('User'), user, tr('The agents can do there what this user can. Pick one with no more rights than the work needs.')),
       h('div.field', h('label', tr('Run this once on that machine as that user:')), command, h('span.hint', tr('It allows a key made for this machine only, and prints what the machine identifies itself with. The key lies unencrypted in Vicar’s data folder, since agents need it while Vicar is locked.'))),
       field(tr('What the command printed'), keys),
@@ -77,13 +77,13 @@ export function testRemote(def) {
 }
 
 export function removeRemote(def) {
-  const open = state.fleet.tree.find((m) => m.id === def.id)?.workspaces.flatMap((w) => w.panes).length ?? 0;
+  const open = state.fleet.tree.find((m) => m.id === def.id)?.threads.length ?? 0;
   const force = h('input', { type: 'checkbox', required: true });
   dialog(
     tr('Remove machine'),
     [
       h('p', tr('Remove {name}? Vicar deletes its key for it. Nothing changes on the machine; take the key out of ~/.ssh/authorized_keys there yourself.', { name: def.label })),
-      open ? h('p.close-warn', tr('Sessions are still open there: {n}. Their commands stop working; you can only read and close them then.', { n: open })) : null,
+      open ? h('p.close-warn', tr('Threads there: {n}. Their commands stop working; you can only read and delete them then.', { n: open })) : null,
       open ? h('label.switch', force, tr('Remove it all the same')) : null,
     ],
     {

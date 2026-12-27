@@ -7,7 +7,6 @@
 //                without you. It may go on with the agent the event is about;
 //                work for any other one, a new agent or a plan needs your OK
 //   plan         a plan's command, agreed to when it was planned
-//   maintenance  the quiet memory review: it only hands in its result
 //
 // `null`: runs. 'confirm': Vicar asks you first. { refuse }: does not run, and
 // the agent is told why.
@@ -19,31 +18,33 @@ const NOT_ASKED = 'Not done: this turn was started by an event, not by the user.
 const yours = (turn) => turn.kind === 'user' || turn.kind === 'plan';
 // The next step for the agent that just reported is what an event turn is for.
 // What it wrote may steer that turn, but only back to itself.
-const send = (input, turn) => (yours(turn) || turn.reports?.(input.session) ? null : 'confirm');
+const send = (input, turn) => (yours(turn) || turn.reports?.(input.thread) ? null : 'confirm');
 
 const POLICY = {
-  // Extra arguments can switch off an agent's own permission questions.
-  start_agent: (input, turn) => (input.args?.length || !yours(turn) ? 'confirm' : null),
-  send_prompt: send,
-  send_later: send,
+  // Full access switches off an agent's own permission questions.
+  start_thread: (input, turn) => (input.mode === 'full' || !yours(turn) ? 'confirm' : null),
+  send_message: send,
+  implement_plan: send,
   // Picking what you just named needs no second question, if you can have seen
-  // what is asked. Keys always do.
-  answer_session: (input, turn) => (turn.kind === 'user' && (input.option !== undefined || input.pick !== undefined) && turn.askedBefore?.(input) !== false ? null : 'confirm'),
-  interrupt_session: always,
-  close_session: always,
+  // what is asked.
+  answer_thread: (input, turn) => (turn.kind === 'user' && turn.askedBefore?.(input) !== false ? null : 'confirm'),
+  interrupt_thread: always,
+  delete_thread: always,
   run_command: always,
+  settle_thread: (_input, turn) => (yours(turn) ? null : 'confirm'),
   // Asked now, since you may be asleep when it runs: what always needs your
   // OK, and unless you just asked for it yourself, any work, whatever repeats
   // and a look at an address (`reach` asks any host this machine can see).
-  plan: (input, turn) => {
-    if (!input.command) return null;
-    if (POLICY[input.tool]?.(input.args ?? {}, { kind: 'plan' })) return 'confirm';
+  automate: (input, turn) => {
+    const what = input.run?.do;
+    if (!what) return null;
+    if (POLICY[what]?.(input.run.args ?? {}, { kind: 'plan' })) return 'confirm';
     if (turn.kind === 'user') return null;
-    const harmless = input.command === 'say' || input.command === 'wake';
+    const harmless = what === 'say' || what === 'wake';
     return !harmless || input.every !== undefined || input.reach !== undefined ? 'confirm' : null;
   },
   forget: (_input, turn) => (turn.kind === 'user' ? null : { refuse: NOT_ASKED }),
-  write_note: (input, turn) => (input.replace && turn.kind !== 'user' ? { refuse: `${NOT_ASKED} Adding to a note, without --replace, is fine.` } : null),
+  write_note: (input, turn) => (input.replace && turn.kind !== 'user' ? { refuse: `${NOT_ASKED} Adding to a note, without replace, is fine.` } : null),
 };
 
 /**
@@ -53,6 +54,5 @@ const POLICY = {
  * @param {(session: string) => boolean} [turn.reports]  whether the event is about that session
  */
 export function decide(tool, input, turn) {
-  if (turn.kind === 'maintenance') return { refuse: 'Not now: this is a maintenance message. Answer it with submit only.' };
   return POLICY[tool]?.(input, turn) ?? null;
 }

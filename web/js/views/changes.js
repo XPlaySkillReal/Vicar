@@ -1,5 +1,5 @@
-// What changed in a session's folder: its files with their diffs and the last
-// commits (changes.js on the server). Part of the session view. A click on a
+// What changed in a thread's folder: its files with their diffs and the last
+// commits (changes.js on the server). Part of the thread view. A click on a
 // line comments on it; the comments go to the agent as one prompt. What is not
 // committed yet can be committed, or discarded file by file.
 
@@ -8,7 +8,7 @@ import { get, post } from '../api.js';
 import { dialog } from '../dialog.js';
 import { splitDiff } from '../git-diff.js';
 import { dropNotes, lineKey, notesOf, reviewPrompt, setNote } from '../review.js';
-import { findSession, tildify } from '../store.js';
+import { findThread, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { tr } from '../i18n.js';
 
@@ -19,7 +19,7 @@ const STATE = { new: 'new', deleted: 'deleted', renamed: 'renamed', conflict: 'c
 export class ChangesPane {
   constructor(id) {
     this.id = id;
-    this.url = `/api/sessions/${encodeURIComponent(id)}/changes`;
+    this.url = `/api/threads/${encodeURIComponent(id)}/changes`;
     this.sendBar = h('div.chg-send', { hidden: true });
     this.content = h('div');
     this.el = h('div.chg', this.content, this.sendBar);
@@ -28,14 +28,14 @@ export class ChangesPane {
 
   async load() {
     const turn = (this.turn = (this.turn ?? 0) + 1);
-    if (!this.content.childNodes.length) clear(this.content, h('div.term-empty', tr('Loading…')));
+    if (!this.content.childNodes.length) clear(this.content, h('div.empty', tr('Loading…')));
     let c;
     try {
       c = await get(this.url);
     } catch (err) {
       if (turn !== this.turn) return;
       this.sig = null;
-      clear(this.content, this.bar(), h('div.term-empty', err.message));
+      clear(this.content, this.bar(), h('div.empty', err.message));
       return;
     }
     if (turn !== this.turn) return;
@@ -220,12 +220,11 @@ export class ChangesPane {
 
   async send(button) {
     const notes = notesOf(this.id);
-    const s = findSession(this.id);
     // An agent at work, or with a question open, gets them after that.
-    const later = s?.status === 'working' || s?.status === 'blocked';
+    const later = findThread(this.id)?.status !== 'idle';
     button.disabled = true;
     try {
-      await post(`/api/sessions/${encodeURIComponent(this.id)}/${later ? 'later' : 'prompt'}`, { text: reviewPrompt(notes) });
+      await post(`/api/threads/${encodeURIComponent(this.id)}/send`, { text: reviewPrompt(notes) });
     } catch (err) {
       button.disabled = false;
       return toastError(err);
@@ -239,7 +238,7 @@ export class ChangesPane {
   // --- commit and discard ---------------------------------------------------------------
 
   atWork() {
-    return findSession(this.id)?.status === 'working' ? h('p.close-warn', tr('The agent is still working in this folder.')) : null;
+    return findThread(this.id)?.status !== 'idle' ? h('p.close-warn', tr('The agent is still working in this folder.')) : null;
   }
 
   commit(c) {
@@ -267,5 +266,37 @@ export class ChangesPane {
     } finally {
       this.load(); // also when it changed meanwhile: that is what you have to look at
     }
+  }
+}
+
+/** What one turn changed, however much has happened since. Comments go the same way. */
+export class TurnChanges extends ChangesPane {
+  constructor(id, item, file = null) {
+    super(id);
+    this.item = item;
+    this.file = file;
+  }
+
+  async load() {
+    clear(this.content, h('div.empty', tr('Loading…')));
+    try {
+      const { diff, truncated } = await get(`/api/threads/${encodeURIComponent(this.id)}/diff?item=${encodeURIComponent(this.item.id)}`);
+      this.shown = { diff, truncated };
+      this.render();
+    } catch (err) {
+      clear(this.content, h('div.empty', err.message));
+    }
+  }
+
+  render() {
+    const { diff, truncated } = this.shown;
+    const files = this.filesOf(diff);
+    // Marked as belonging to a state of its own, so nothing here can be discarded.
+    clear(this.content, files.length ? this.fileEls(files, `turn:${this.item.to.slice(0, 10)}`) : h('p.faint', tr('No lines to show.')), truncated ? h('p.faint', tr('There is more: only the first part is shown.')) : null);
+    const at = this.file ? files.findIndex((f) => f.path === this.file) : -1;
+    if (at < 0) return;
+    const el = this.content.querySelectorAll('.chg-file')[at];
+    el.open = true;
+    requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
   }
 }

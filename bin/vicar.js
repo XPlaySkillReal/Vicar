@@ -4,8 +4,9 @@
 //   vicar reset-password  forget the password, the encrypted vault (machines, keys) AND the paired phones
 //   vicar renew-certificate  a new self-signed certificate at the next start
 //   vicar setup-code      print the code the first page asks for
-//   vicar remote ...      machines whose agents run here (see src/herdr/remotes.js)
+//   vicar remote ...      machines whose agents run here (see src/fleet/remotes.js)
 //   vicar backup / restore  the data folder as one encrypted file
+//   vicar host ...        the app that runs the agents on this computer (host/)
 //   vicar help
 
 import fs from 'node:fs';
@@ -30,7 +31,7 @@ async function askHidden(question) {
 }
 
 if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
-  console.log(`Vicar - voice-first command center for coding agents in herdr
+  console.log(`Vicar - voice-first command center for coding agents
 
 Usage:
   vicar                  Start the server (default https://localhost:3077)
@@ -42,11 +43,12 @@ Usage:
   vicar remote add <name> <address> --user <user> [--port 22] [--label L] < host-keys
                          host-keys: that machine's /etc/ssh/ssh_host_*_key.pub
   vicar remote test <name> [folder]  Try the connection, and with a folder an agent's shell
-  vicar remote remove <name> [--force]   --force: although sessions are still open there
+  vicar remote remove <name> [--force]   --force: although threads of it are still here
   vicar backup <file> [--password-file <file>]
                          Everything but speech models and uploads, encrypted with a password you choose
   vicar restore <file> [--password-file <file>]
                          Put a backup back; Vicar must be stopped. What was there is kept in a folder
+  vicar host <command>   The app that runs the agents on this computer: start, stop, status, install, uninstall
   vicar help             Show this help
 
 Environment:
@@ -56,7 +58,8 @@ Environment:
   VICAR_TRUSTED_PROXIES        Addresses of your reverse proxies, whose X-Forwarded-For and -Proto count
   VICAR_ALLOWED_HOSTS          Host names that lead to Vicar (default: any); plain addresses always do
   VICAR_DATA_DIR               Where settings, vault and models live (default ./data)
-  VICAR_HERDR_SESSION          Named herdr session on this computer (default: the default session)
+  VICAR_HOST_DIR               Where the threads of this computer live (default ~/.local/state/vicar-host)
+  VICAR_HOST_SOCKET            Socket of Vicar's app on this computer (default: in that folder)
   VICAR_BRAIN_DIR              Working folder of the orchestrator agent here (default ~/.cache/vicar/brain)
   VICAR_SPEECH_MODELS=off      Do not download or preload speech models; the browser speaks (test instances)
   VICAR_LOG_LEVEL              debug | info | warn | error
@@ -65,9 +68,15 @@ Data directory: ${DATA_DIR}`);
   process.exit(0);
 }
 
+if (cmd === 'host') {
+  const { spawnSync } = await import('node:child_process');
+  const { HOST_BIN } = await import('../src/fleet/transports.js');
+  process.exit(spawnSync(process.execPath, [HOST_BIN, ...process.argv.slice(3)], { stdio: 'inherit' }).status ?? 1);
+}
+
 if (cmd === 'remote') {
   const { parseArgs } = await import('node:util');
-  const remotes = await import('../src/herdr/remotes.js');
+  const remotes = await import('../src/fleet/remotes.js');
   try {
     const { values, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { user: { type: 'string' }, port: { type: 'string' }, label: { type: 'string' }, force: { type: 'boolean' } } });
     const [what = 'list', id, arg] = positionals;
@@ -83,7 +92,7 @@ if (cmd === 'remote') {
     } else if (what === 'remove') console.log(remotes.removeRemote(id, { force: values.force }) ? `${id} is removed.` : `There is no ${id}.`);
     else throw new Error(`Unknown: remote ${what}. See vicar help.`);
   } catch (err) {
-    console.error(err.code === 'STILL_OPEN' ? `${err.message} Or use --force: Vicar then shows them until they are closed.` : err.message);
+    console.error(err.code === 'STILL_OPEN' ? `${err.message} Or use --force: Vicar then shows them until they are deleted.` : err.message);
     process.exit(1);
   }
   process.exit(0);

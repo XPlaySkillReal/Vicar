@@ -1,6 +1,6 @@
 // Files attached to a prompt: kept on the Vicar server, copied into the
 // agent's folder (on this computer or over SSH), named in the prompt, and
-// handed on by the orchestrator with `vicar send --attach`.
+// handed on by the orchestrator.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { tempDir } from './helpers.js';
-import { SshTransport } from '../src/herdr/transports.js';
+import { SshTransport } from '../src/fleet/transports.js';
 
 const dir = tempDir();
 process.env.VICAR_DATA_DIR = path.join(dir, 'data');
@@ -117,9 +117,10 @@ test('delivery over SSH: one sh script per file, the content on stdin', async ()
   const home = path.join(dir, 'remote-home');
   fs.mkdirSync(path.join(home, 'app'), { recursive: true });
   const calls = [];
-  const machine = { kind: 'ssh', label: 'box', transport: { client: fakeSshClient(home, calls), exec: SshTransport.prototype.exec } };
+  const transport = { client: fakeSshClient(home, calls), exec: SshTransport.prototype.exec };
+  const machine = { kind: 'ssh', label: 'box', exec: (script, { input, timeoutMs } = {}) => transport.exec(script, timeoutMs, input) };
 
-  // "~/app" is the agent's folder as herdr may report it.
+  // "~/app" is the agent's folder as you may have typed it.
   const [placed] = await store.deliver([log.id], { machine, dir: '~/app' });
   assert.equal(placed.path, path.join(home, 'app', '.vicar', 'attachments', `${log.id.slice(0, 6)}-it_s_a_log.txt`));
   assert.equal(fs.readFileSync(placed.path, 'utf8'), 'line 1\nline 2\n');
@@ -148,8 +149,8 @@ test('the orchestrator keeps files for your next message, typed or spoken, and g
   fs.mkdirSync(brainDir);
   const machine = { id: 'local', kind: 'local', label: 'here' };
   const settings = { get: () => ({ language: 'en', orchestrator: {} }) };
-  const o = new Orchestrator({ settings, fleet: { setHidden() {}, get: () => machine, list: () => [], sessions: () => [] }, tasks: {}, attachments: store });
-  o.brain.ensure = async () => ({ machineId: 'local', dir: brainDir });
+  const o = new Orchestrator({ settings, fleet: { get: () => machine, list: () => [], sessions: () => [], asks: () => [] }, tasks: {}, attachments: store });
+  o.brain.ensure = async () => ({ machine, dir: brainDir });
   const turns = [];
   o.runTurn = async (item) => turns.push(item);
   const states = [];
@@ -169,7 +170,7 @@ test('the orchestrator keeps files for your next message, typed or spoken, and g
   const where = path.join(brainDir, '.vicar', 'attachments', `${shot.id.slice(0, 6)}-error.png`);
   assert.ok(fs.existsSync(where));
   assert.ok(files.includes(`- error.png (attachment ${shot.id}): ${where}`));
-  assert.ok(files.includes('--attach <attachment id>'));
+  assert.match(files, /pass its attachment id in attachments/);
   const content = o.buildContent({ kind: 'user', text: '' }, files);
   assert.ok(content.includes('User: (no text, only the files below)'));
 
@@ -184,11 +185,8 @@ test('the orchestrator keeps files for your next message, typed or spoken, and g
   }, /At most 10/);
 });
 
-test('vicar send --attach copies the files to the agent and names them in its prompt', async () => {
-  const { parseCli } = await import('../src/orchestrator/cli.js');
+test('a task with attachments copies the files to the agent and names them in its prompt', async () => {
   const { ToolRunner } = await import('../src/orchestrator/tools.js');
-  assert.deepEqual(parseCli(['send', 'local/w1:p1', 'look at this', '--attach', 'a1,b2']).args, { session: 'local/w1:p1', text: 'look at this', attach: 'a1,b2' });
-
   const store = new Attachments({ dir: path.join(dir, 'store5') });
   const spec = await store.receive(stream('# Spec'), { name: 'spec.md', type: 'text/markdown' });
   const project = path.join(dir, 'agent-project');
@@ -198,20 +196,20 @@ test('vicar send --attach copies the files to the agent and names them in its pr
     id: 'local',
     kind: 'local',
     label: 'here',
-    call: async (method, params) => prompts.push({ method, ...params }),
+    call: async (method, params) => (prompts.push({ method, ...params }), { turn: 'r_1' }),
   };
-  const session = { id: 'local/w1:p1', paneId: 'w1:p1', agent: 'claude', name: 'api', cwd: project, machine: 'here' };
-  const fleet = { resolve: () => ({ machine, session }) };
-  const tasks = { create: (t) => ({ id: 't1', ...t }) };
+  const session = { id: 'local/t_1', threadId: 't_1', agent: 'claude', name: 'api', cwd: project, machine: 'here' };
+  const fleet = { resolve: () => ({ machine, session, thread: { id: 't_1', status: 'idle' } }) };
+  const tasks = { create: (t) => ({ id: 't1', ...t }), drop() {} };
   const settings = { get: () => ({ orchestrator: { confirmDangerous: true } }) };
   const runner = new ToolRunner({ fleet, tasks, settings, attachments: store, confirm: async () => true });
-  const res = await runner.run('send_prompt', { session: 'api', text: 'Implement the spec.', attach: spec.id });
+  const res = await runner.run('send_message', { thread: 'api', prompt: 'Implement the spec.', attachments: [spec.id] });
   assert.equal(res.ok, true, res.text);
   const where = path.join(project, '.vicar', 'attachments', `${spec.id.slice(0, 6)}-spec.md`);
-  assert.equal(prompts[0].method, 'agent.prompt');
+  assert.equal(prompts[0].method, 'thread.send');
   assert.equal(prompts[0].text, `Implement the spec.\n\nAttached file:\n- ${where}`);
   assert.ok(res.text.includes('spec.md'));
-  const missing = await runner.run('send_prompt', { session: 'api', text: 'x', attach: 'aaaaaaaaaaaa' });
+  const missing = await runner.run('send_message', { thread: 'api', prompt: 'x', attachments: ['aaaaaaaaaaaa'] });
   assert.equal(missing.ok, false);
   assert.match(missing.text, /no longer there/);
 });

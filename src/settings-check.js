@@ -3,7 +3,7 @@
 // where your voice goes, so nothing gets in unread. Unknown names are left out,
 // a wrong value refuses the whole change.
 
-import { MODEL_NAME, isKnownKind } from './orchestrator/harnesses.js';
+import { isAgent as isKnownKind } from './orchestrator/agents.js';
 import { KROKO_VARIANTS } from './voice/kroko.js';
 import { httpError } from './http/http.js';
 import { quietPatch } from '../web/js/quiet.js';
@@ -14,7 +14,8 @@ const oneOf = (...list) => (v) => list.includes(v);
 const between = (min, max) => (v) => typeof v === 'number' && v >= min && v <= max;
 const text = (re) => (v) => typeof v === 'string' && re.test(v);
 const lang = (v) => typeof v === 'string' && Object.hasOwn(LANGUAGES, v);
-const LINE = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u; // one line, nothing invisible
+/** As agents name their models: "opus", "openai/gpt-5.6", "Gemini 3.5 Pro (High)". Never an option. */
+const MODEL_NAME = /^[A-Za-z0-9][\w .:/@()[\]+-]{0,100}$/;
 /** One value per agent kind. */
 const perKind = (check) => (v) => plain(v) && Object.entries(v).every(([kind, x]) => isKnownKind(kind) && check(x));
 const says = (check, message) => Object.assign((v) => check(v), { message });
@@ -27,7 +28,6 @@ const FIELDS = {
   orchestrator: {
     machine: text(/^[\w-]{1,64}$/),
     agent: (v) => v === 'auto' || isKnownKind(v),
-    args: (v) => typeof v === 'string' && v.length <= 1000 && LINE.test(v),
     models: Object.assign(perKind(model), { message: model.message }),
     language: text(/^[\p{L}\p{M} ,()-]{0,40}$/u), // goes into the agent's instructions
     confirmDangerous: bool,
@@ -36,6 +36,7 @@ const FIELDS = {
     agent: (v) => v === '' || isKnownKind(v),
     models: Object.assign(perKind(model), { message: model.message }),
     efforts: perKind(text(/^[a-z]{0,20}$/)),
+    mode: oneOf('ask', 'edits', 'auto', 'full'),
     continueAfterLimit: bool,
   },
   voice: {
@@ -69,7 +70,7 @@ const FIELDS = {
     learning: bool,
     model: says(text(/^[a-z0-9][\w.:[\]-]{0,60}$/i), () => tr('That is not a model name.')),
   },
-  ui: { theme: text(/^[a-z]{1,30}$/) },
+  ui: { theme: text(/^[a-z-]{1,30}$/) },
 };
 
 /** wss: anywhere, ws: only on this computer. */
@@ -97,14 +98,14 @@ export function checkSettings(patch, fields = FIELDS, at = '') {
 }
 
 /**
- * Whether a change loosens what protects you: another program option, no more
- * questions before risky actions, your voice to another machine. A browser left
+ * Whether a change loosens what protects you: no more questions before risky
+ * actions, full access for new threads, your voice to another machine. A browser left
  * open, or a lost phone, must not be enough for it.
  */
 export function loosens(patch, now) {
-  const { args, confirmDangerous } = patch.orchestrator ?? {};
+  const { confirmDangerous } = patch.orchestrator ?? {};
   const url = patch.voice?.stt?.krokoUrl;
   return Boolean(
-    (args && args !== now.orchestrator.args) || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (url && url !== now.voice.stt.krokoUrl),
+    (patch.sessions?.mode === 'full' && now.sessions.mode !== 'full') || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (url && url !== now.voice.stt.krokoUrl),
   );
 }

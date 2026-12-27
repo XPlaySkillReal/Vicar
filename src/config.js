@@ -16,18 +16,14 @@ export const paths = {
   vault: path.join(DATA_DIR, 'vault.json'),
   tasks: path.join(DATA_DIR, 'tasks.json'),
   transcript: path.join(DATA_DIR, 'transcript.json'),
-  later: path.join(DATA_DIR, 'later.json'),
   schedules: path.join(DATA_DIR, 'schedules.json'),
   plans: path.join(DATA_DIR, 'plans.json'),
-  cache: path.join(DATA_DIR, 'cache.json'),
-  unread: path.join(DATA_DIR, 'unread.json'),
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
   worktrees: path.join(DATA_DIR, 'worktrees.json'),
   historyDir: path.join(DATA_DIR, 'history'),
   remoteDir: path.join(DATA_DIR, 'remote'),
-  remotePanes: path.join(DATA_DIR, 'remote-panes.json'),
   souffleurDir: path.join(DATA_DIR, 'souffleur'),
   tlsDir: path.join(DATA_DIR, 'tls'),
   runDir: path.join(DATA_DIR, 'run'),
@@ -47,16 +43,14 @@ export const DEFAULT_SETTINGS = {
     tls: true,
   },
   orchestrator: {
-    // The orchestrator is a coding agent in a herdr pane, signed in with your
+    // The orchestrator is a coding agent like the others, signed in with your
     // own account: no API keys. machine = 'local' (where Vicar runs) or the id
-    // of a machine connected over Vicar's SSH. agent = 'auto' (the agent that
-    // machine already uses, else the first one installed) or a herdr agent
-    // kind: claude, codex, opencode, agy, pi, copilot, cursor, qwen, ... (see harnesses.js)
+    // of another machine with Vicar's app. agent = 'auto' (the one that machine
+    // uses most, else the first that is ready): claude, codex, agy or opencode.
     machine: 'local',
     agent: 'auto',
-    args: '', // extra command-line arguments for that agent
     // The model per agent kind, e.g. { claude: 'opus', opencode: 'provider/model' };
-    // missing or empty = the agent's own default. Changing it restarts the agent.
+    // missing or empty = the agent's own default.
     models: {},
     language: 'English',
     confirmDangerous: true,
@@ -68,6 +62,8 @@ export const DEFAULT_SETTINGS = {
     agent: '',
     models: {},
     efforts: {},
+    // ask | edits | auto | full, as in the thread's own menu
+    mode: 'auto',
     // An agent that stopped at its usage limit is told to go on after the reset.
     continueAfterLimit: false,
   },
@@ -120,7 +116,8 @@ export const DEFAULT_SETTINGS = {
     learning: true, // suggest rules from your edits and ratings (you approve them)
   },
   ui: {
-    theme: 'vestry',
+    theme: 'neutral',
+    look: 2, // the design with threads; its theme became the default
   },
 };
 
@@ -188,11 +185,35 @@ export function readKept(file, fallback, ok = () => true) {
   return fallback;
 }
 
+/**
+ * The entries of a list from an older version that this one cannot use, once:
+ * the file is kept next to it as "….before-threads", without them.
+ */
+export function leftBehind(file, old = () => true) {
+  const list = readKept(file, [], Array.isArray);
+  const out = list.filter(old);
+  if (!out.length) return [];
+  fs.copyFileSync(file, `${file}.before-threads`);
+  writeFileAtomic(file, JSON.stringify(list.filter((x) => !old(x)), null, 2));
+  return out;
+}
+
 /** `ok` for readKept: an object whose `key` is a list. */
 export const holdsList = (key) => (v) => isObject(v) && Array.isArray(v[key]);
 
+const AGENT_IDS = ['claude', 'codex', 'agy', 'opencode'];
+
 /** Settings from older versions. */
 function migrate(saved) {
+  // The old default theme gives way to the new one, once.
+  if (isObject(saved?.ui) && !saved.ui.look) saved = { ...saved, ui: { ...saved.ui, look: 2, ...(saved.ui.theme === 'vestry' ? { theme: 'neutral' } : {}) } };
+  // Agents of the time before threads, which Vicar no longer runs.
+  const old = saved?.orchestrator;
+  if (isObject(old)) {
+    const { args, ...rest } = old;
+    saved = { ...saved, orchestrator: { ...rest, ...(rest.agent && rest.agent !== 'auto' && !AGENT_IDS.includes(rest.agent) ? { agent: 'auto' } : {}) } };
+  }
+  if (saved?.sessions?.agent && !AGENT_IDS.includes(saved.sessions.agent)) saved = { ...saved, sessions: { ...saved.sessions, agent: '' } };
   // `summarize` became `report`, and the orchestrator reports every agent
   // unless reports were turned off.
   const n = saved?.notifications;

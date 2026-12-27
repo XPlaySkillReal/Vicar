@@ -83,7 +83,7 @@ class VicarProxy {
   }
 
   /// The first URL for the web view: sets the key cookie, then opens `hash`
-  /// (a Vicar view like "#/s/local/w1:p1", or empty).
+  /// (a Vicar view like "#/t/local/t_abc", or empty).
   Uri entry([String hash = '']) => Uri(scheme: 'http', host: '127.0.0.1', port: port, path: '/__vicar/enter', queryParameters: {'k': _key, if (hash.isNotEmpty) 'to': hash});
 
   Future<void> _handle(HttpRequest req) async {

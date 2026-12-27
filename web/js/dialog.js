@@ -17,7 +17,7 @@ export function dialog(title, body, { submit = tr('Save'), onSubmit, onClose, da
     ev.stopPropagation(); // Esc also stops the orchestrator's voice
     close();
   };
-  const go = h(`button.btn${danger ? '' : '.primary'}`, { type: 'submit' }, submit);
+  const go = h(`button.btn${danger ? '' : '.primary'}`, { type: 'submit', hidden: !submit }, submit);
   const form = h(
     'form.dialog.wide',
     {

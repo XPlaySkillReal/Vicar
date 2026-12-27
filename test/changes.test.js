@@ -6,10 +6,12 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
-import { parseStatus, readChanges, readCommit } from '../src/herdr/changes.js';
+import { parseStatus, readChanges, readCommit } from '../src/fleet/changes.js';
+import { LocalTransport } from '../src/fleet/transports.js';
 import { splitDiff } from '../web/js/git-diff.js';
 
-const local = { def: { kind: 'local' } };
+const transport = new LocalTransport();
+const local = { def: { kind: 'local' }, exec: (script, { input, timeoutMs } = {}) => transport.exec(script, timeoutMs, input) };
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
 Object.assign(process.env, env);
 
@@ -57,7 +59,6 @@ test('before the first commit, outside a repository, and without the folder', as
   await assert.rejects(readChanges(local, plain), /not in a git repository/);
   await assert.rejects(readChanges(local, path.join(plain, "it's gone; exit 0")), /is not there/);
   await assert.rejects(readChanges(local, null), /does not know the folder/);
-  await assert.rejects(readChanges({ def: { kind: 'openssh' } }, dir), /built-in SSH/);
 });
 
 test("nothing the project's git config names is run", async (t) => {
@@ -77,12 +78,12 @@ test('a huge diff is cut; over SSH it is the same command', async (t) => {
   const { dir, write } = repo(t);
   write('big.txt', 'x'.repeat(99).concat('\n').repeat(6000));
   const exec = (cmd) => new Promise((resolve, reject) => execFile('sh', ['-c', cmd], { env, maxBuffer: 8 << 20 }, (err, out) => (err ? reject(err) : resolve(out))));
-  const c = await readChanges({ def: { kind: 'ssh' }, transport: { exec } }, dir);
+  const c = await readChanges({ def: { kind: 'ssh' }, exec }, dir);
   assert.equal(c.truncated, true);
   assert.ok(c.diff.length <= 400_001);
   assert.ok(splitDiff(c.diff)[0].add > 3000);
   const missing = () => Promise.reject(Object.assign(new Error('Remote command exited with 3'), { exitCode: 3 }));
-  await assert.rejects(readChanges({ def: { kind: 'ssh' }, transport: { exec: missing } }, '~/shop'), /~\/shop is not there/);
+  await assert.rejects(readChanges({ def: { kind: 'ssh' }, exec: missing }, '~/shop'), /~\/shop is not there/);
 });
 
 test('status: branch, ahead and behind, names with arrows', () => {

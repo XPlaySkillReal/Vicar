@@ -16,9 +16,9 @@ export class MemoryView {
     this.body = h('div.page-inner');
     this.mode = h('div.segmented');
     const topbar = h(
-      'header.topbar.mem-top',
+      'header.bar.mem-top',
       h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-      h('div.grow', h('h1', tr('Memory')), h('div.sub', tr('What Vicar knows about you, your projects and how you like things done.'))),
+      h('div.grow', h('h1.bar-title', tr('Memory')), h('div.sub', tr('What Vicar knows about you, your projects and how you like things done.'))),
       h(
         'div.mem-tools',
         h('span.faint', { style: { fontSize: '13px' } }, tr('Self-improvement')),
@@ -26,7 +26,7 @@ export class MemoryView {
         h('button.btn.small', { onclick: () => this.reflect() }, icon('refresh'), tr('Reflect now')),
       ),
     );
-    this.el = h('section.main', { style: { flex: 1, minHeight: 0 } }, topbar, h('div.page', this.body));
+    this.el = h('section.view', topbar, h('div.page', this.body));
     this.unsubs = [on('memory', debounce(() => this.load(), 100)), on('settings', () => this.renderMode())];
     this.renderMode();
     this.load();
@@ -214,7 +214,7 @@ export class MemoryView {
     return h(
       'div.section',
       h('h2', tr('Known projects')),
-      h('p', tr('Learned from your sessions, so you can say “the shop project” instead of a path.')),
+      h('p', tr('Learned from your threads, so you can say “the shop project” instead of a path.')),
       ps.length
         ? h(
             'table.table',

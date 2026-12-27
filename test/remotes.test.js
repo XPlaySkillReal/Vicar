@@ -1,9 +1,10 @@
-// Machines whose agents run here and work there over SSH (herdr/remotes.js,
+// Machines whose agents run here and work there over SSH (fleet/remotes.js,
 // remote/files.js), without SSH: scripts run in a local sh instead.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.js';
@@ -11,7 +12,7 @@ import { tempDir } from './helpers.js';
 const dir = tempDir();
 process.env.VICAR_DATA_DIR = path.join(dir, 'data');
 process.env.VICAR_LOG_LEVEL = 'error';
-const { RemoteMachine, RemotePanes, addRemote, listRemotes, plainFolder, remoteKey, removeRemote } = await import('../src/herdr/remotes.js');
+const { RemoteMachine, addRemote, listRemotes, plainFolder, remoteKey, removeRemote } = await import('../src/fleet/remotes.js');
 const { createTools } = await import('../src/remote/files.js');
 
 const HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake root@box';
@@ -35,70 +36,37 @@ test('a remote is set up, listed and removed; bad input is refused', () => {
   assert.deepEqual(listRemotes(), []);
 });
 
-const SNAP = {
-  workspaces: [{ workspace_id: 'w1' }, { workspace_id: 'w2' }, { workspace_id: 'w3' }],
-  tabs: [{ tab_id: 't1' }, { tab_id: 't2' }],
-  panes: [{ pane_id: 'p1', terminal_id: 'a', workspace_id: 'w1', tab_id: 't1' }, { pane_id: 'p2', terminal_id: 'b', workspace_id: 'w2', tab_id: 't2' }],
-  agents: [{ pane_id: 'p1', name: 'one' }, { pane_id: 'p2', name: 'two' }],
-};
-
-test('every pane shows on exactly one machine, also after a restart', () => {
-  const file = path.join(dir, 'panes.json');
-  new RemotePanes(file).add('b', 'box');
-  const panes = new RemotePanes(file);
-  const ids = (s) => [s.workspaces.map((w) => w.workspace_id), s.tabs.map((t) => t.tab_id), s.panes.map((p) => p.pane_id), s.agents.map((a) => a.pane_id)];
-  assert.deepEqual(ids(panes.part(SNAP, null)), [['w1', 'w3'], ['t1'], ['p1'], ['p1']]);
-  assert.deepEqual(ids(panes.part(SNAP, 'box')), [['w2'], ['t2'], ['p2'], ['p2']]);
-  panes.prune([SNAP.panes[0]]);
-  assert.equal(panes.of({ terminal_id: 'b' }), null);
-});
-
-function world(screen, folder = '/srv/shop') {
+function world(folder = '/srv/shop') {
   const calls = [];
-  const panes = new RemotePanes(path.join(tempDir(), 'p.json'));
-  const local = {
-    status: 'online', panes, all: SNAP, agentNames: ['one', 'two'], on() {}, off() {},
-    async call(method, params) {
-      calls.push([method, params]);
-      if (method === 'workspace.create') return { root_pane: { pane_id: 'p9', terminal_id: 'z' } };
-      if (method === 'pane.read') return { read: { text: screen } };
-      return { type: 'ok' };
-    },
-  };
+  const agents = [{ id: 'claude', modes: ['ask', 'edits', 'auto', 'full'] }, { id: 'codex', modes: ['ask', 'edits', 'auto', 'full'] }, { id: 'opencode', modes: ['ask'] }];
+  const local = Object.assign(new EventEmitter(), { status: 'online', all: new Map([['t1', { id: 't1' }], ['t2', { id: 't2', via: { id: 'box' } }]]), agents: async () => agents, call: async (...c) => (calls.push(c), { id: 't3' }) });
   const run = async (id, script) => {
     if (/nowhere/.test(script)) throw Object.assign(new Error('exit 3'), { exitCode: 3 });
     return `${folder}\n`;
   };
-  return { calls, panes, machine: new RemoteMachine({ id: 'box', label: 'box', host: 'h', username: 'root', port: 22 }, { local, run }) };
+  return { calls, machine: new RemoteMachine({ id: 'box', label: 'box', host: 'h', username: 'root', port: 22 }, { local, run }) };
 }
 
-test('a new pane is handed out once its shell works over there', async () => {
-  const { machine, calls, panes } = world('$ exec …\nvicar-remote-ready\n[box] /srv/shop $');
-  const res = await machine.call('workspace.create', { cwd: '~/shop', label: 'shop' });
-  assert.equal(res.root_pane.pane_id, 'p9');
-  assert.equal(panes.of({ terminal_id: 'z' }), 'box');
-  assert.equal(calls[0][1].cwd, undefined); // that folder is not on this machine
-  assert.match(calls[1][1].text, /^exec '.*enter\.sh' '.*box' '\/srv\/shop'$/);
-  await machine.call('agent.start', { kind: 'claude', pane_id: 'p9', args: ['--model', 'opus'] });
-  const { args } = calls.at(-1)[1];
-  assert.ok(args.includes('--disallowedTools') && args.at(-1) === 'opus');
-  await assert.rejects(machine.call('agent.start', { kind: 'opencode' }), /claude, codex/);
-});
-
-test('without that shell the pane is closed: no agent may start in it', async () => {
-  const { machine, calls } = world('vicar: cannot open /srv/shop on box');
-  await assert.rejects(machine.call('workspace.create', { cwd: '/srv/shop' }), /cannot open/);
-  assert.deepEqual(calls.at(-1), ['pane.close', { pane_id: 'p9' }]);
-  const before = calls.length;
-  await assert.rejects(machine.call('workspace.create', { cwd: '/nowhere' }), /not there/);
-  assert.equal(calls.length, before);
+test('its agents run here and get over there: the whole path, the way, and other tools for files', async () => {
+  const { machine, calls } = world();
+  assert.deepEqual([...machine.threads.keys()], ['t2']);
+  await machine.call('thread.create', { agent: 'claude', cwd: '~/shop', title: 'x' });
+  const [method, { cwd, title, via, mode }] = calls[0];
+  assert.equal(mode, 'ask', 'without its file tools Claude cannot run on auto');
+  assert.deepEqual([method, cwd, title, via.id, via.command[2]], ['thread.create', '/srv/shop', 'x', 'box', '/srv/shop']);
+  assert.match(via.command[0], /enter\.sh$/);
+  assert.ok(via.args.includes('--disallowedTools'));
+  await assert.rejects(machine.call('thread.create', { agent: 'opencode', cwd: '/srv/shop' }), /claude, codex/);
+  await assert.rejects(machine.call('thread.create', { agent: 'claude', cwd: '/nowhere' }), /not there/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual((await machine.agents()).map((a) => [a.id, a.modes.length]), [['claude', 2], ['codex', 2]]);
 });
 
 test('a folder name from the other machine cannot press keys or point elsewhere', async () => {
   for (const bad of ['/srv/a\ntouch /x\n', '/srv/a\x1b[201~\rid\r', '/srv/a\x15id', '/srv/a\x9b', '/a/../home/me', '//home/me', '/a/./b', '/a/', 'srv', '', '/']) {
-    const { machine, calls } = world('vicar-remote-ready', bad);
-    await assert.rejects(machine.call('workspace.create', { cwd: '/srv/a' }), /cannot be started/, JSON.stringify(bad));
-    assert.deepEqual(calls, [], 'no pane, nothing typed');
+    const { machine, calls } = world(bad);
+    await assert.rejects(machine.call('thread.create', { agent: 'claude', cwd: '/srv/a' }), /cannot be started/, JSON.stringify(bad));
+    assert.deepEqual(calls, [], 'nothing starts');
   }
   for (const ok of ['/srv/shop', "/srv/it's a shop", '/srv/Käse', '/srv/..a']) assert.equal(plainFolder(ok), ok);
 });
@@ -183,25 +151,23 @@ test('the file tools read, edit and write, and do not overwrite what was not rea
   await assert.rejects(tools.read({ path: 'relative' }), /full path/);
 });
 
-test('removing a machine whose agents are still open is refused; forced, they stay in sight', async () => {
-  const { Fleet } = await import('../src/herdr/fleet.js');
-  const { EventEmitter } = await import('node:events');
+test('removing a machine with threads is refused; forced, they stay in sight', async () => {
+  const { Fleet } = await import('../src/fleet/fleet.js');
   addRemote({ id: 'old', host: '192.0.2.6', username: 'dev', hostKeys: HOST_KEY });
-  const panes = new RemotePanes();
-  panes.add('b', 'old');
   const fleet = new Fleet({ vault: Object.assign(new EventEmitter(), { unlocked: false }) });
-  const local = Object.assign(new EventEmitter(), { id: 'local', label: 'here', kind: 'local', def: { kind: 'local' }, status: 'online', error: null, all: SNAP, panes, stop() {}, info: {}, get snapshot() { return panes.part(this.all, null); } });
+  const all = new Map([['t1', { id: 't1', agent: 'claude', status: 'idle' }], ['t2', { id: 't2', agent: 'claude', status: 'idle', via: { id: 'old' } }]]);
+  const local = Object.assign(new EventEmitter(), { id: 'local', label: 'here', kind: 'local', def: { kind: 'local' }, status: 'online', error: null, all, limits: [], stop() {}, info: {}, call: async () => true, get threads() { return new Map([...all].filter(([, t]) => !t.via)); } });
   fleet.machines.set('local', local);
   fleet.syncRemotes();
-  assert.throws(() => removeRemote('old'), (err) => err.code === 'STILL_OPEN' && /old: 1/.test(err.message));
-  assert.equal(removeRemote('old', { force: true }), true);
+  assert.throws(() => removeRemote('old', { open: 1 }), (err) => err.code === 'STILL_OPEN' && /old .*: 1/.test(err.message));
+  assert.equal(removeRemote('old', { force: true, open: 1 }), true);
   fleet.syncRemotes();
-  assert.deepEqual(fleet.sessions().map((s) => [s.id, s.machine]), [['local/p1', 'here'], ['old/p2', 'old (removed)']]);
-  const { machine } = fleet.locate('old/p2'); // can still be read and closed
+  assert.deepEqual(fleet.sessions().map((s) => [s.id, s.machine]), [['local/t1', 'here'], ['old/t2', 'old (removed)']]);
+  const { machine } = fleet.locate('old/t2'); // can still be read and deleted
   assert.equal(machine.publicState().removed, true);
   await assert.rejects(machine.exec(':'), /removed/);
-  await assert.rejects(machine.call('tab.create', {}), /removed/);
-  local.all = { workspaces: [], tabs: [], panes: [], agents: [] };
+  await assert.rejects(machine.call('thread.create', { agent: 'claude', cwd: '/' }), /removed/);
+  all.delete('t2');
   fleet.syncRemotes();
   assert.equal(fleet.get('old'), null);
   assert.throws(() => addRemote({ id: 'local', host: 'box', username: 'dev', hostKeys: HOST_KEY }), /this computer/);

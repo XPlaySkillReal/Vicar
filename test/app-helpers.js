@@ -1,16 +1,17 @@
-// The whole server against a fake herdr, over real HTTP. Sets VICAR_* itself,
+// The whole server with a host whose agents are fake ones, over real HTTP. Sets VICAR_* itself,
 // so import it before any Vicar module (every test file is its own process).
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fakeHerdr, tempDir } from './helpers.js';
+import { fakeAgents } from './fake-agent.js';
+import { tempDir } from './helpers.js';
 
 export const dir = tempDir();
 Object.assign(process.env, {
   VICAR_DATA_DIR: path.join(dir, 'data'),
   VICAR_BRAIN_DIR: path.join(dir, 'brain'),
-  VICAR_HERDR_SOCKET: path.join(dir, 'herdr.sock'),
-  CLAUDE_CONFIG_DIR: path.join(dir, 'claude'),
+  VICAR_HOST_DIR: path.join(dir, 'host'),
+  VICAR_HOST_SOCKET: path.join(dir, 'host.sock'),
   VICAR_LOG_LEVEL: 'error',
   VICAR_TLS: 'off',
   VICAR_HOST: '127.0.0.1',
@@ -20,57 +21,29 @@ Object.assign(process.env, {
 });
 export const PASSWORD = 'a password for tests';
 
-/** Two agents in one workspace; what Vicar sends them is kept in `calls`. */
-export function herdrWorld({ cwd = dir } = {}) {
-  const agent = (n, over) => ({ pane_id: `w1:p${n}`, workspace_id: 'w1', tab_id: 'w1:t1', agent_status: 'idle', state_change_seq: 1, cwd, ...over });
+/** A host with fake Claude and Codex (fake-agent.js), on the socket Vicar looks at. */
+export async function fakeWorld() {
+  const { Host } = await import('../host/src/host.js');
+  const { serve } = await import('../host/src/server.js');
+  const { agents, drivers } = fakeAgents(['claude', 'codex']);
+  const host = new Host({ agents });
+  const server = await serve(host);
   const world = {
-    agents: [agent(1, { name: 'api', agent: 'claude' }), agent(2, { name: 'web', agent: 'codex' })],
-    panes: [1, 2].map((n) => ({ pane_id: `w1:p${n}`, workspace_id: 'w1', tab_id: 'w1:t1', cwd })),
-    workspaces: [{ workspace_id: 'w1', label: 'shop', agent_status: 'idle' }],
-    screens: new Map([['w1:p1', '● Hello from Claude.\n\n❯ \n'], ['w1:p2', '• Hello from Codex.\n']]),
-    calls: [],
-  };
-  const find = (t) => world.agents.find((a) => a.pane_id === t || a.name === t);
-  const read = ({ pane_id, target }) => ({ read: { text: world.screens.get(pane_id ?? find(target)?.pane_id) ?? '' } });
-  const note = (method, result = () => ({ type: 'ok' })) => (params) => {
-    world.calls.push([method, params]);
-    return result(params);
-  };
-  world.handlers = {
-    ping: () => ({ version: '0.9.5', protocol: 22 }),
-    'session.snapshot': () => ({ snapshot: { workspaces: world.workspaces, tabs: [], panes: world.panes, agents: world.agents } }),
-    'pane.read': read,
-    'agent.read': read,
-    'agent.get': ({ target }) => ({ agent: find(target) }),
-    'agent.prompt': note('agent.prompt', ({ target }) => ({ agent: find(target) })),
-    'agent.send_keys': note('agent.send_keys'),
-    'pane.send_input': note('pane.send_input'),
-    'pane.send_keys': note('pane.send_keys'),
-    'pane.focus': note('pane.focus'),
-    'pane.close': note('pane.close', ({ pane_id }) => {
-      world.panes = world.panes.filter((p) => p.pane_id !== pane_id);
-      world.agents = world.agents.filter((a) => a.pane_id !== pane_id);
-      return { type: 'ok' };
-    }),
-    'workspace.create': note('workspace.create', ({ cwd: folder, label }) => {
-      const id = `w${world.workspaces.length + 1}`;
-      world.workspaces.push({ workspace_id: id, label, agent_status: 'idle' });
-      world.panes.push({ pane_id: `${id}:p1`, workspace_id: id, tab_id: `${id}:t1`, cwd: folder });
-      return { workspace: { workspace_id: id }, root_pane: { pane_id: `${id}:p1` } };
-    }),
-    'agent.start': note('agent.start', ({ name, kind, pane_id }) => {
-      const pane = world.panes.find((p) => p.pane_id === pane_id);
-      const a = { ...agent(0, { name, agent: kind }), pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, cwd: pane.cwd };
-      world.agents.push(a);
-      return { agent: a };
-    }),
-  };
-  /** An agent's status changes, as herdr reports it. */
-  world.status = (paneId, to) => {
-    const a = find(paneId);
-    a.agent_status = to;
-    a.state_change_seq += 1;
-    world.herdr.emit('pane.agent_status_changed', { pane_id: paneId, agent_status: to });
+    host,
+    agents,
+    drivers,
+    /** A thread that is there already; `said` is its first message. Gives its id in Vicar. */
+    async thread({ agent = 'claude', cwd = dir, title = 'Fix login', ...more } = {}) {
+      const t = await host.call('thread.create', { agent, cwd, title, ...more });
+      return `local/${t.id}`;
+    },
+    get: (id) => host.get(id.replace('local/', '')),
+    /** What the agent of that thread was given. */
+    got: (id) => drivers.filter((d) => d.thread.id === id.replace('local/', '')).flatMap((d) => d.got),
+    close() {
+      host.close();
+      server.closeAll();
+    },
   };
   return world;
 }
@@ -95,11 +68,11 @@ export async function until(fn, ms = 5000) {
 }
 
 /** Start Vicar; `api(method, path, body)` is signed in and gives { status, body }. */
-export async function startVicar(world = herdrWorld(), { brain = false } = {}) {
-  world.herdr ??= await fakeHerdr(process.env.VICAR_HERDR_SOCKET, world.handlers);
+export async function startVicar(world, { brain = false } = {}) {
+  world ??= await fakeWorld();
   const { createApp } = await import('../src/app.js');
   const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
-  // Its agent would type into the fake herdr; most tests want it quiet.
+  // Most tests want no orchestrator among the threads.
   if (!brain) Orchestrator.prototype.startBrain = () => {};
   const app = await createApp();
   const { server } = await app.listen();
@@ -129,5 +102,5 @@ export async function startVicar(world = herdrWorld(), { brain = false } = {}) {
 }
 
 export async function cleanUp(world) {
-  await world.herdr?.close();
+  world.close();
 }

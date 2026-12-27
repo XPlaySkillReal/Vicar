@@ -65,11 +65,11 @@ void main() {
     expect(wrong.statusCode, 403);
     await wrong.drain<void>();
 
-    final entryReq = await client.getUrl(proxy.entry('#/s/local/w1:p1'));
+    final entryReq = await client.getUrl(proxy.entry('#/t/local/t_abc'));
     entryReq.followRedirects = false;
     final entry = await entryReq.close();
     expect(entry.statusCode, 302);
-    expect(entry.headers.value('location'), '/#/s/local/w1:p1');
+    expect(entry.headers.value('location'), '/#/t/local/t_abc');
     final key = entry.cookies.single;
     await entry.drain<void>();
 

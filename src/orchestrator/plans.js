@@ -143,7 +143,7 @@ export class Plans extends EventEmitter {
     this.items = [];
     try {
       const saved = file ? readKept(file, [], Array.isArray) : [];
-      if (Array.isArray(saved)) this.items = saved.filter((p) => p && typeof p.id === 'string' && Array.isArray(p.argv));
+      if (Array.isArray(saved)) this.items = saved.filter((p) => p && typeof p.id === 'string' && p.run?.do);
     } catch (err) {
       log.warn(err.message);
     }
@@ -161,20 +161,20 @@ export class Plans extends EventEmitter {
   }
 
   list() {
-    return this.items.map(({ argv, stdin, ...p }) => p);
+    return this.items.map(({ run, ...p }) => p);
   }
 
-  /** The conditions out of the options of `vicar plan`. Throws with what is wrong. */
+  /** The conditions out of what `automate` was given. Throws with what is wrong. */
   conditions({ at, in: span, every, online, offline, reach, done, after, until }) {
     const now = this.now();
     const zone = this.zone();
     const w = {};
-    if (at !== undefined && span !== undefined) throw new Error('Give --at or --in, not both.');
+    if (at !== undefined && span !== undefined) throw new Error('Give at or in, not both.');
     if (every !== undefined) {
       w.every = parseEvery(every);
       if (w.every.days) {
         const time = String(at ?? '').trim().padStart(5, '0');
-        if (!TIME.test(time)) throw new Error('Repeating on days needs the time: --every day --at 08:00.');
+        if (!TIME.test(time)) throw new Error('Repeating on days needs the time: every day, at 08:00.');
         Object.assign(w.every, { time, zone });
         w.at = nextOf(w.every, now);
       } else w.at = at !== undefined ? parseWhen(at, zone, now) : now + (span !== undefined ? parseSpan(span) : w.every.ms);
@@ -182,7 +182,7 @@ export class Plans extends EventEmitter {
     else if (span !== undefined) w.at = now + parseSpan(span);
     const machine = (ref) => {
       const m = this.fleet.findMachine(ref);
-      if (!m) throw new Error(`Unknown machine "${ref}". Known: ${this.fleet.list().map((x) => x.label).join(', ')}. For anything else use --reach host:port.`);
+      if (!m) throw new Error(`Unknown machine "${ref}". Known: ${this.fleet.list().map((x) => x.label).join(', ')}. For anything else use reach with host:port.`);
       return { id: m.id, label: m.label };
     };
     if (online !== undefined) w.online = machine(online);
@@ -190,26 +190,26 @@ export class Plans extends EventEmitter {
     if (reach !== undefined) w.reach = parseTarget(reach);
     if (done !== undefined) {
       const { session: s } = this.fleet.resolve(done);
-      w.done = { id: s.id, label: s.topic ?? s.name ?? s.agent ?? s.id };
+      w.done = { id: s.id, label: s.name ?? s.id };
     }
     if (after !== undefined) {
       const before = this.items.find((p) => p.id === after);
-      if (!before) throw new Error(`No plan ${after}. Run "vicar plan" for the list.`);
+      if (!before) throw new Error(`No plan ${after}. Call automate without anything for the list.`);
       if (!CHAINS.has(before.command) || before.every) throw new Error('Only a plan that starts an agent or gives one a task, once, can be followed by another.');
-      if (done !== undefined || every !== undefined) throw new Error('--after goes with neither --done nor --every.');
+      if (done !== undefined || every !== undefined) throw new Error('after goes with neither done nor every.');
       w.after = { id: before.id, label: before.what.slice(0, 80) };
     }
-    if (!Object.keys(w).length) throw new Error('Say when: --at, --in, --every, --online, --offline, --reach, --done or --after.');
+    if (!Object.keys(w).length) throw new Error('Say when: at, in, every, online, offline, reach, done or after.');
     if (until !== undefined) w.until = /^\d+\s*[a-z]/i.test(until) ? now + parseSpan(until) : parseWhen(until, zone, now);
     else if (!w.every && waits(w)) w.until = (w.at ?? now) + KEEP;
-    if (w.until <= w.at) throw new Error('--until is before the plan starts.');
+    if (w.until <= w.at) throw new Error('until is before the plan starts.');
     return w;
   }
 
-  /** `argv`: the command it runs; `command` and `what`: which one and what about, for you to read. */
-  add({ argv, stdin, command, what, ...conditions }) {
+  /** `run`: { do, text?, args? }, what it does; `command` and `what`: that in short, for you to read. */
+  add({ run, command, what, ...conditions }) {
     if (this.items.length >= MAX_PLANS) throw new Error(`There are already ${MAX_PLANS} plans.`);
-    const plan = { id: `p_${randomToken(4)}`, argv, ...(stdin ? { stdin } : {}), command, what: String(what).slice(0, 400), createdAt: this.now(), ...conditions };
+    const plan = { id: `p_${randomToken(4)}`, run, command, what: String(what).slice(0, 400), createdAt: this.now(), ...conditions };
     this.items.push(plan);
     this.changed();
     return plan;
@@ -235,7 +235,7 @@ export class Plans extends EventEmitter {
       }
       delete next.after;
       const now = this.now();
-      Object.assign(next, { done: { id: session, label: s?.topic ?? s?.name ?? p.what.slice(0, 80) }, since: now });
+      Object.assign(next, { done: { id: session, label: s?.name ?? p.what.slice(0, 80) }, since: now });
       if (next.until) next.until = Math.max(next.until, now + KEEP);
     }
     this.changed();
@@ -279,7 +279,7 @@ export class Plans extends EventEmitter {
       if (!p.every) return this.over(p, tr('Vicar was off at that time.'));
       return this.skip(p, tr('Vicar was off at that time.'));
     }
-    if (p.done && this.sessionGone(p.done.id)) return this.over(p, tr('The session it waits for is gone.'));
+    if (p.done && this.sessionGone(p.done.id)) return this.over(p, tr('The thread it waits for is gone.'));
     if (!(await this.holds(p, probed))) return;
     if (!this.items.includes(p)) return; // taken off meanwhile
     this.fire(p).catch((err) => log.warn(`${p.id}: ${err.message}`));
@@ -361,7 +361,7 @@ export class Plans extends EventEmitter {
 /** Something besides the clock. */
 const waits = (p) => Boolean(p.online || p.offline || p.reach || p.done || p.after);
 
-const CHAINS = new Set(['start', 'send']);
+const CHAINS = new Set(['start_thread', 'send_message']);
 /** The session a planned `send` goes to. */
 const targetOf = (p) => p.target ?? null;
 

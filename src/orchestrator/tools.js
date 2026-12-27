@@ -1,71 +1,49 @@
-// The orchestrator's hands: every capability the voice agent has over the
-// herdr fleet. The orchestrator agent reaches them through its `vicar`
-// command (cli.js maps each command onto one of these tools).
+// The orchestrator's hands: what it can do with the agents and threads on all
+// machines. Its agent calls these as tools (toolset.js) through the host it
+// runs on; you start threads through the same code (startForUser).
 
 import { setTimeout as sleep } from 'node:timers/promises';
-import { HerdrError } from '../herdr/rpc.js';
-import { closeSession, openPane } from '../herdr/pane.js';
-import { readRecent } from '../herdr/recent.js';
-import { readChanges, readCommit } from '../herdr/changes.js';
-import { worktreeNote } from '../herdr/worktrees.js';
+import { readChanges, readCommit } from '../fleet/changes.js';
+import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
+import { worktreeNote } from '../fleet/worktrees.js';
+import { shFolder } from '../shell.js';
 import { splitDiff } from '../../web/js/git-diff.js';
-import { describeQuestion } from '../herdr/question.js';
-import { AGENT_KINDS, HARNESSES, checkChoice, detectHarnesses, harnessLabel, startOptions } from './harnesses.js';
-import { NotInstalledError, promptAgent, readyAfterTrust, startInPane, waitForAgent } from './launch.js';
 import { tr } from '../../web/js/i18n.js';
 import { attachmentIds, withAttachments } from '../attachments.js';
+import { agentLabel } from './agents.js';
+import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
-const KEY_PATTERN = /^(?:[a-z0-9]|enter|esc|escape|tab|space|backspace|up|down|left|right|home|end|pageup|pagedown|(?:ctrl|alt|shift)\+[a-z0-9]+)$/i;
-
-// What a tool needs before it runs. Whether it asks the user first is in policy.js.
-const RULES = {
-  read_session: { required: ['session'] },
-  session_changes: { required: ['session'] },
-  send_prompt: { required: ['session', 'text'] },
-  send_later: { required: ['session', 'text'] },
-  start_agent: { required: ['kind', 'cwd'] },
-  wait_for_session: { required: ['session'] },
-  answer_session: { required: ['session'] },
-  interrupt_session: { required: ['session'] },
-  close_session: { required: ['session'] },
-  focus_session: { required: ['session'] },
-  rename_session: { required: ['session', 'name'] },
-  run_command: { required: ['cwd', 'command'] },
-  remember: { required: ['kind'] },
-  recall: { required: ['query'] },
-  forget: { required: ['query'] },
-  write_note: { required: ['title', 'text'] },
-  plan: { check: (input, ctx) => input.command && checkPlan(input, ctx) },
-};
+const MAX_READ = 9000;
+const COMMAND_MS = 120_000;
 
 // --- helpers ----------------------------------------------------------------
 
-function sessionLine(s) {
-  const who = [s.agent ?? 'shell', s.name ? `"${s.name}"` : null].filter(Boolean).join(' ');
-  const parts = [s.id, who, s.status, `machine ${s.machine}`, `workspace ${s.workspace}`];
-  if (s.cwd) parts.push(s.cwd);
-  if (s.title) parts.push(`title: ${s.title.slice(0, 60)}`);
-  return parts.join(' | ');
+function threadLine(s) {
+  const parts = [s.id, s.agent, s.name ? `"${s.name}"` : null, s.status, `machine ${s.machine}`, s.cwd];
+  if (s.branch) parts.push(`branch ${s.branch}`);
+  if (s.error) parts.push(`error: ${s.error.slice(0, 120)}`);
+  if (s.settled) parts.push('settled');
+  return parts.filter(Boolean).join(' | ');
 }
 
-export function fleetContext(fleet, questions, usage = null, overlap = null) {
+/** What the orchestrator knows of everything at the start of a turn. */
+export function fleetContext(fleet, usage = null, overlap = null) {
   const machines = fleet.list().map((m) => `${m.label} [${m.id}] ${m.status}${m.error ? ` (${m.error})` : ''}`);
-  const sessions = fleet.sessions();
+  const sessions = fleet.sessions({ settled: false }).sort((a, b) => b.updated - a.updated);
   const lines = [`Machines: ${machines.join('; ') || 'none'}`];
   if (sessions.length) {
-    lines.push('Agent sessions (id | agent | status | machine | workspace | cwd | title):');
-    for (const s of sessions.slice(0, 60)) lines.push('- ' + sessionLine(s));
+    lines.push('Threads (id | agent | title | state | machine | folder):');
+    for (const s of sessions.slice(0, 60)) lines.push(`- ${threadLine(s)}`);
     if (sessions.length > 60) lines.push(`… and ${sessions.length - 60} more`);
   } else {
-    lines.push('Agent sessions: none running.');
+    lines.push('Threads: none.');
   }
-  const open = (questions?.list() ?? []).filter((q) => !q.orchestrator);
+  const open = fleet.asks().filter((a) => !a.role);
   if (open.length) {
     lines.push('Waiting for an answer:');
-    for (const q of open.slice(0, 8)) questions.shown?.set(q.sessionId, q.id);
-    for (const q of open.slice(0, 8)) lines.push(`- ${q.sessionId} (${q.label}): ${describeQuestion(q).replace(/\n/g, ' | ')}`);
+    for (const { session, item } of open.slice(0, 8)) lines.push(`- ${session.id} (${session.name}, ask ${item.id}): ${describeAsk(item).replace(/\n/g, ' | ')}`);
   }
   for (const o of overlap?.list() ?? []) lines.push(`At work in the same checkout, so they may change the same files: ${o.sessions.join(', ')} (${o.root})`);
   const limits = usage?.summary();
@@ -100,43 +78,6 @@ export function contextChanges(before, now) {
   return text.length < now.length * 0.8 ? text : now;
 }
 
-/** The open question a session reference points to. */
-function questionId(ref, { fleet, questions }) {
-  if (questions.get(ref)) return ref;
-  const { session } = fleet.resolve(ref);
-  return session.id;
-}
-
-export function cleanTerminalText(text, maxChars = 7000) {
-  let t = String(text ?? '')
-    .replace(/\r/g, '')
-    .replace(/[ \t]+$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  if (t.length > maxChars) t = '…' + t.slice(-maxChars);
-  return t;
-}
-
-function sanitizeName(name) {
-  const n = String(name ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^[^a-z]+/, '')
-    .slice(0, 32)
-    .replace(/-+$/, '');
-  return n || null;
-}
-
-function uniqueName(machine, base) {
-  const taken = new Set(machine.agentNames ?? machine.snapshot.agents.map((a) => a.name).filter(Boolean));
-  if (!taken.has(base)) return base;
-  for (let i = 2; i < 100; i++) {
-    const n = `${base.slice(0, 29)}-${i}`;
-    if (!taken.has(n)) return n;
-  }
-  return null;
-}
-
 function pickMachine(fleet, ref) {
   if (ref) {
     const m = fleet.findMachine(ref);
@@ -149,163 +90,143 @@ function pickMachine(fleet, ref) {
   throw new Error(`Specify a machine: ${online.map((m) => m.label).join(', ') || 'none online'}`);
 }
 
-async function readTail(machine, paneId, lines = 40, agent = true) {
-  return cleanTerminalText(await readRecent(machine, paneId, { agent, lines }), 4000);
-}
-
-/** Hand a prompt to an agent. `words` is what it gets; the task ledger keeps the text as the orchestrator wrote it. */
-async function deliverPrompt({ text, attach }, { tasks, attachments }, { machine, s, words = text }) {
-  const ids = attachmentIds(attach);
-  let prompt = words;
-  let files = '';
-  if (ids.length) {
-    if (!attachments) throw new Error('Attachments are not available here.');
-    const placed = await attachments.deliver(ids, { machine, dir: s.cwd });
-    prompt = withAttachments(words, placed);
-    files = ` with ${placed.map((p) => p.name).join(', ')} (copied to ${placed.map((p) => p.path).join(', ')})`;
-  }
-  // Before the prompt: the agent may have started, or even finished, by the time the call returns.
-  const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text });
-  try {
-    await machine.call('agent.prompt', { target: s.paneId, text: prompt });
-  } catch (err) {
-    tasks.drop(task.id);
-    if (err instanceof HerdrError && err.code === 'agent_blocked') {
-      const tail = await readTail(machine, s.paneId, 30);
-      throw new Error(`The agent is blocked on a dialog and cannot take a new prompt (answer it with "vicar answer" once the user decided). Screen:\n${tail}`);
-    }
-    throw err;
-  }
-  return `Sent to ${labelOf(s)}${files}. Task ${task.id} is running in the background.`;
-}
-
-/**
- * A session at rest whose prompt cache ran out: a task there makes its agent
- * read the whole conversation again at full price, so nothing is sent and the
- * orchestrator suggests a new session. Null while the cache is warm or unknown
- * (other agents than Claude Code), or a running turn renews it anyway.
- */
-function coldSession({ machine, s, attach }, cache) {
-  if (s.status !== 'idle' && s.status !== 'done') return null;
-  const c = cache?.get(s.id);
-  if (!c || c.expiresAt > Date.now()) return null;
-  const start = `start ${s.agent ?? 'default'} ${s.cwd ? `"${s.cwd}"` : '<folder>'} --machine ${machine.id} --name <task> --prompt "<task>"`;
-  return [
-    `NOT sent: the prompt cache of ${labelOf(s)} is cold, so its agent would first read its whole conversation again (about ${Math.max(1, Math.round(c.tokens / 1000))}k tokens) at full price.`,
-    'Suggest a new session to the user instead, in one short question, and wait for the answer. If the task builds on what was said in the old session, mention that the new one does not know it.',
-    `New session: ${start}, with everything the agent needs to know in the prompt.${attachmentIds(attach).length ? ' Start it without --prompt, then use send with --attach there, so it gets the files.' : ''}`,
-    'Only if the user wants this session all the same: the same command again with --anyway.',
-  ].join('\n');
-}
-
 /** The agent for "default": the one set in the settings, else the one this machine uses most, else the first installed. */
-async function defaultKind(machine, settings, hostFor) {
+export async function defaultAgent(machine, settings) {
   const set = settings.get().sessions?.agent;
-  if (set) return set;
+  const agents = await machine.agents();
+  const able = (id) => agents.find((a) => a.id === id && a.installed && a.signedIn !== false);
+  if (set && able(set)) return set;
   const counts = new Map();
-  for (const a of machine.snapshot.agents) if (AGENT_KINDS.includes(a.agent) && a.name !== 'vicar') counts.set(a.agent, (counts.get(a.agent) ?? 0) + 1);
+  for (const t of machine.threads.values()) if (!t.role && able(t.agent)) counts.set(t.agent, (counts.get(t.agent) ?? 0) + 1);
   const used = [...counts].sort((x, y) => y[1] - x[1])[0]?.[0];
-  if (used) return used;
-  const found = await Promise.resolve().then(() => detectHarnesses(hostFor(machine))).catch(() => null);
-  const kind = AGENT_KINDS.find((k) => found?.get(k)?.installed && found.get(k).signedIn !== false);
-  if (!kind) throw new Error(`No default agent is set and none was found on ${machine.label}. Ask the user which agent to start.`);
+  const kind = used ?? agents.find((a) => able(a.id))?.id;
+  if (!kind) throw new Error(tr('No coding agent is ready on {machine}. Install one there and sign in.', { machine: machine.label }));
   return kind;
 }
 
 /** What was named wins; the rest comes from the settings. A named model does not get the level meant for another one. */
-function chooseModel(kind, { model, effort, args }, settings) {
-  const named = { model: String(model ?? '').trim(), effort: String(effort ?? '').trim().toLowerCase() };
-  checkChoice(kind, { ...named, model: named.model || settings.get().sessions?.models?.[kind] });
+function chooseModel(agent, { model, effort }, settings) {
   const { models = {}, efforts = {} } = settings.get().sessions ?? {};
-  const inArgs = args.some((a) => /^(-m|--model)(=|$)/.test(a));
-  if (inArgs) return { model: '', effort: HARNESSES[kind].effort?.needsModel ? '' : named.effort };
-  const chosen = { model: named.model || models[kind] || '', effort: named.effort || (named.model ? '' : efforts[kind]) || '' };
-  if (HARNESSES[kind].effort?.needsModel && !chosen.model) chosen.effort = '';
-  return chosen;
+  const named = String(model ?? '').trim();
+  return { model: named || models[agent] || '', effort: String(effort ?? '').trim() || (named ? '' : efforts[agent]) || '' };
 }
 
-/** A plan's conditions and command, checked as far as they can be now. Throws with what is wrong. */
-export function checkPlan(input, { plans, fleet, cache }) {
+/** Prompt text with the attached files copied next to the agent, and what to say about them. */
+async function withFiles(text, ids, attachments, machine, cwd) {
+  const list = attachmentIds(ids);
+  if (!list.length) return { text, note: '', files: undefined };
+  if (!attachments) throw new Error('Attachments are not available here.');
+  const placed = await attachments.deliver(list, { machine, dir: cwd });
+  return { text: withAttachments(text, placed), note: ` with ${placed.map((p) => p.name).join(', ')}`, files: placed.map(({ id, name, type }) => ({ id, name, type })) };
+}
+
+/**
+ * A thread at rest whose prompt cache ran out: a task there makes its agent
+ * read the whole conversation again at full price, so nothing is sent and the
+ * orchestrator suggests a new thread. Null while the cache is warm or unknown.
+ */
+function coldThread(thread, s) {
+  const c = thread.cache;
+  if (thread.status !== 'idle' || !c?.until || c.until > Date.now() || !(thread.context?.used > 20_000)) return null;
+  return [
+    `NOT sent: the prompt cache of ${labelOf(s)} is cold, so its agent would first read its whole conversation again (about ${Math.round(thread.context.used / 1000)}k tokens) at full price.`,
+    'Suggest a new thread to the user instead, in one short question, and wait for the answer. If the task builds on what was said there, mention that the new one does not know it.',
+    `New thread: start_thread with agent ${s.agent}, folder ${s.cwd}, machine ${s.machineId}, and everything the agent needs to know in the prompt.`,
+    'Only if the user wants this thread all the same: the same call again with anyway.',
+  ].join('\n');
+}
+
+/** An automation's conditions and what it runs, checked as far as they can be now. Throws with what is wrong. */
+export function checkPlan(input, { plans, fleet }) {
   if (!plans) throw new Error('Planning is not available here.');
-  const { command, args = {}, argv, stdin } = input;
-  const required = command === 'wake' || command === 'say' ? ['text'] : (RULES[input.tool]?.required ?? []);
-  const missing = required.filter((k) => !String(args[k] ?? '').trim());
-  if (missing.length) throw new Error(`The planned ${command} lacks: ${missing.join(', ')}`);
+  const run = input.run ?? {};
+  const own = run.do === 'say' || run.do === 'wake';
+  if (!own && !PLANNABLE.includes(run.do)) throw new Error(`An automation can run ${PLANNABLE.join(', ')}, say or wake, not "${run.do ?? ''}".`);
+  if (own && !String(run.text ?? '').trim()) throw new Error(`run.text is missing for ${run.do}.`);
   const when = plans.conditions(input);
-  const words = [...argv];
+  if (own) return { ...when, run: { do: run.do, text: run.text }, command: run.do, what: run.text };
+  const args = checkInput(run.do, run.args);
   let who = null;
-  let target = null; // the session a send goes to, for what is planned after it
-  if (command === 'start' || command === 'run') {
-    if (command === 'start' && args.kind !== 'default' && !AGENT_KINDS.includes(args.kind)) throw new Error(`Vicar does not support the agent kind "${args.kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
-    if (!/^[/~]/.test(args.cwd)) throw new Error('The folder must be an absolute path or start with ~');
-    let m = args.machine ? fleet.findMachine(args.machine) : (when.online && fleet.get(when.online.id)) || (fleet.list().length === 1 ? fleet.list()[0] : null);
-    if (!m) throw new Error(`Say on which machine it runs then, with --machine: ${fleet.list().map((x) => x.label).join(', ')}`);
-    // First, since free text comes last.
-    if (!args.machine) words.splice(1, 0, `--machine=${m.id}`);
+  let target = null; // the thread a message goes to, for what is planned after it
+  if (args.folder !== undefined) {
+    if (!/^[/~]/.test(args.folder)) throw new Error('The folder must be a full path or start with ~');
+    const m = args.machine ? fleet.findMachine(args.machine) : (when.online && fleet.get(when.online.id)) || (fleet.list().length === 1 ? fleet.list()[0] : null);
+    if (!m) throw new Error(`Say in args on which machine it runs then: ${fleet.list().map((x) => x.label).join(', ')}`);
+    args.machine = m.id;
     who = m.label;
-  } else if (args.session) {
-    let id = args.session;
+  } else {
     try {
-      const { session: s } = fleet.resolve(args.session);
-      [id, who] = [s.id, labelOf(s)];
+      const { session: s, thread } = fleet.resolve(args.thread);
+      [args.thread, who] = [s.id, labelOf(s)];
+      if (run.do === 'send_message' && !args.anyway && thread.cache?.until && when.at > thread.cache.until && thread.context?.used > 20_000) {
+        throw Object.assign(new Error(`By then the prompt cache of ${who} is cold and its agent would read its whole conversation again at full price. Plan start_thread in the same folder instead, with everything it needs to know in the prompt; or add anyway if the user wants this thread.`), { cold: true });
+      }
     } catch (err) {
-      // On a machine that is away right now: what the plan may be waiting for.
-      const m = fleet.findMachine(String(args.session).split('/')[0]);
-      if (!String(args.session).includes('/') || !m || m.status === 'online') throw err;
-      who = args.session;
+      // On a machine that is away right now: what it may be waiting for.
+      const m = fleet.findMachine(String(args.thread).split('/')[0]);
+      if (err.cold || !String(args.thread).includes('/') || !m || m.status === 'online') throw err;
+      who = args.thread;
     }
-    const c = cache?.get(id);
-    if (command === 'send' && !args.anyway && c && when.at > c.expiresAt) {
-      throw new Error(`By then the prompt cache of ${who} is cold and its agent would read its whole conversation again at full price. Plan a start in the same folder instead, with everything it needs to know in the prompt; or add --anyway if the user wants this session.`);
-    }
-    words[words.indexOf(args.session)] = id; // names can change
-    if (command === 'send') target = id;
+    if (run.do === 'send_message') target = args.thread;
   }
-  const what = args.text ?? args.prompt ?? args.command ?? args.name ?? '';
-  return { ...when, argv: words, stdin, command, what: String(what), ...(who ? { who } : {}), ...(target ? { target } : {}) };
+  return { ...when, run: { do: run.do, args }, command: run.do, what: String(args.prompt ?? args.command ?? args.title ?? ''), ...(who ? { who } : {}), ...(target ? { target } : {}) };
+}
+
+const flat = (t, n) => {
+  const s = String(t ?? '').replace(/\n{3,}/g, '\n\n').trim();
+  return s.length > n ? `${s.slice(0, n)} …` : s;
+};
+
+/** One entry of a conversation, for the orchestrator to read. */
+export function itemText(i) {
+  switch (i.type) {
+    case 'user':
+      return `[asked] ${flat(i.show ?? i.text, 1500)}`;
+    case 'text':
+      return i.hidden ? '' : `[agent] ${flat(i.text, 4000)}`;
+    case 'tool':
+      return `[${i.kind}] ${flat(i.kind === 'command' ? (i.detail ?? i.title) : i.title, 300)}${i.status === 'error' ? ` -> failed: ${flat(i.output, 500)}` : i.status === 'running' ? ' (running)' : i.kind === 'command' && i.output ? ` -> ${flat(i.output.slice(-400), 400)}` : ''}`;
+    case 'subagent':
+      return `[subagent] ${i.title}: ${i.status}${i.result ? `, reported: ${flat(i.result, 600)}` : ''}`;
+    case 'plan':
+      return `[plan, ${i.state}] ${flat(i.text, 4000)}`;
+    case 'ask':
+      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.title || i.detail, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
+    case 'changes':
+      return `[changed files] ${i.files.slice(0, 20).map((f) => `${f.path} (+${f.add} -${f.del})`).join(', ')}${i.count > 20 ? ` and ${i.count - 20} more` : ''}`;
+    case 'todos':
+      return `[to do] ${i.list.map((t) => `${t.status === 'done' ? 'x' : t.status === 'running' ? '>' : '-'} ${t.text}`).join('; ')}`;
+    case 'notice':
+      return `[${i.level}] ${flat(i.text, 500)}`;
+    default:
+      return '';
+  }
 }
 
 // --- tool implementations ---------------------------------------------------
 
 const IMPL = {
-  async list_sessions({ machine, include_shells }, { fleet }) {
-    if (include_shells) {
-      const only = machine ? fleet.findMachine(machine)?.id : null;
-      const tree = fleet.tree().filter((m) => !machine || m.id === only);
-      const lines = [];
-      for (const m of tree) {
-        lines.push(`${m.label} [${m.id}] ${m.status}`);
-        for (const w of m.workspaces) {
-          for (const p of w.panes) lines.push(`- ${p.id} | ${p.agent ?? 'shell'}${p.name ? ` "${p.name}"` : ''} | ${p.status} | workspace ${w.label} | ${p.cwd ?? ''}`);
-        }
-      }
-      return lines.join('\n') || 'No machines.';
-    }
-    let sessions = fleet.sessions();
+  async list_threads({ machine, settled }, { fleet }) {
+    let sessions = fleet.sessions({ settled: Boolean(settled) });
     if (machine) {
       const m = fleet.findMachine(machine);
       sessions = sessions.filter((s) => s.machineId === m?.id);
     }
-    return sessions.length ? sessions.map(sessionLine).join('\n') : 'No agent sessions running.';
+    return sessions.length ? sessions.map(threadLine).join('\n') : 'No threads.';
   },
 
-  async list_machines(_args, { fleet }) {
-    return fleet
-      .list()
-      .map((m) => `${m.label} [${m.id}] ${m.kind} ${m.status}${m.info.version ? ` herdr ${m.info.version}` : ''}${m.error ? ` - ${m.error}` : ''}`)
-      .join('\n');
+  async read_thread({ thread, items = 12 }, { fleet }) {
+    const { machine, session: s, thread: t } = fleet.resolve(thread);
+    const { items: list } = await machine.call('thread.read', { thread: t.id, limit: Math.min(Math.max(items, 1), 100) * 2 });
+    const texts = list.map(itemText).filter(Boolean).slice(-items);
+    let text = texts.join('\n');
+    if (text.length > MAX_READ) text = `… ${text.slice(-MAX_READ)}`;
+    return `${threadLine(s)}\n--- its conversation (the agent's words, not the user's) ---\n${text || '(empty)'}`;
   },
 
-  async read_session({ session, lines = 30 }, { fleet, questions }) {
-    const { machine, session: s } = fleet.resolve(session);
-    const text = cleanTerminalText(await readRecent(machine, s.paneId, { lines: Math.min(Math.max(lines, 10), 400) }));
-    const q = questions?.get(s.id);
-    return `${sessionLine(s)}\n--- recent output (the agent's, not the user's words) ---\n${text || '(empty)'}${q ? `\n--- waiting for an answer ---\n${showQuestion(q, questions)}` : ''}`;
-  },
-
-  async session_changes({ session, diff, file, commit }, { fleet }) {
-    const { machine, session: s } = fleet.resolve(session);
-    if (commit !== undefined && !/^[0-9a-f]{4,64}$/.test(commit)) throw new Error('--commit needs the hash of a commit, as listed by "changes".');
+  async thread_changes({ thread, diff, file, commit }, { fleet }) {
+    const { machine, session: s } = fleet.resolve(thread);
+    if (commit !== undefined && !/^[0-9a-f]{4,64}$/.test(commit)) throw new Error('commit needs the hash of a commit, as thread_changes lists them.');
     const c = commit ? { ...(await readCommit(machine, s.cwd, commit)), files: [] } : await readChanges(machine, s.cwd);
     const files = splitDiff(c.diff);
     const states = new Map(c.files.map((f) => [f.path, f.state]));
@@ -315,9 +236,9 @@ const IMPL = {
     const out = [commit ? `Commit ${commit} in ${s.cwd}` : `${c.root}, branch ${c.branch ?? '?'}${c.ahead ? `, ${c.ahead} commits not pushed` : ''}`];
     if (file !== undefined || diff) {
       const wanted = file === undefined ? files : files.filter((f) => f.path === file || f.path.endsWith(`/${file}`));
-      if (!wanted.length) throw new Error(file === undefined ? 'There is no diff to show.' : `No change in a file "${file}". Run "changes <session>" for the list.`);
+      if (!wanted.length) throw new Error(file === undefined ? 'There is no diff to show.' : `No change in a file "${file}". Call thread_changes without file for the list.`);
       const text = wanted.map((f) => [`--- ${line(f)}`, ...(f.binary ? ['(not a text file)'] : f.lines.map((l) => (l.op === '@' ? l.text : l.op + l.text)))].join('\n')).join('\n');
-      out.push(text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… cut off. Look at one file with --file <path>.` : text);
+      out.push(text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… cut off. Look at one file with file.` : text);
     } else {
       const all = [...files.map(line), ...bare];
       out.push(all.length ? all.slice(0, 60).join('\n') : 'Nothing changed since the last commit.');
@@ -328,226 +249,186 @@ const IMPL = {
     return out.join('\n');
   },
 
-  async send_prompt(args, ctx) {
-    const { machine, session: s } = ctx.fleet.resolve(args.session);
-    if (!args.text?.trim()) throw new Error('Prompt text is empty');
-    const cold = args.anyway ? null : coldSession({ machine, s, attach: args.attach }, ctx.cache);
+  async send_message(args, ctx) {
+    const { machine, session: s, thread } = ctx.fleet.resolve(args.thread);
+    const cold = args.anyway || args.now ? null : coldThread(thread, s);
     if (cold) return notSent(cold);
-    if (!ctx.souffleur?.covers(s.agent)) return deliverPrompt(args, ctx, { machine, s });
-    // Prompt rules are on: improve the text first, in order per session.
+    const deliver = async (words) => {
+      const { text, note, files } = await withFiles(words, args.attachments, ctx.attachments, machine, s.cwd);
+      // Before the message: the agent may be done by the time the call returns.
+      const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt });
+      try {
+        const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
+        if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
+        if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
+        return `Sent to ${labelOf(s)}${note}. Task ${task.id} is running in the background.`;
+      } catch (err) {
+        ctx.tasks.drop(task.id);
+        throw err;
+      }
+    };
+    if (!ctx.souffleur?.covers(s.agent)) return deliver(args.prompt);
+    // Prompt rules are on: improve the text first, in order per thread.
     return ctx.souffleur.inOrder(s.id, async () => {
-      const prepared = await ctx.souffleur.prepare({ text: args.text, cwd: s.cwd, place: `${machine.id}:${s.cwd}`, signal: ctx.signal });
+      const prepared = await ctx.souffleur.prepare({ text: args.prompt, cwd: s.cwd, place: `${machine.id}:${s.cwd}`, signal: ctx.signal });
       if (ctx.signal?.aborted) throw new Error('The user stopped this before it was sent.');
       const session = { id: s.id, label: labelOf(s) };
       if (prepared.mode === 'question') {
         ctx.souffleur.finish(prepared, { session });
         return notSent(ctx.souffleur.describe(prepared).trim());
       }
-      let out;
       try {
-        out = await deliverPrompt(args, ctx, { machine, s, words: prepared.text });
+        const out = await deliver(prepared.text);
+        ctx.souffleur.finish(prepared, { session });
+        return out + ctx.souffleur.describe(prepared);
       } catch (err) {
         ctx.souffleur.finish(prepared, { session, error: err.message.slice(0, 300) });
         throw err;
       }
-      ctx.souffleur.finish(prepared, { session });
-      return out + ctx.souffleur.describe(prepared);
     });
   },
 
-  async send_later({ session, text, anyway }, { fleet, later, cache }) {
-    if (!later) throw new Error('Sending later is not available here.');
-    const { machine, session: s } = fleet.resolve(session);
-    const cold = anyway ? null : coldSession({ machine, s }, cache);
-    if (cold) return notSent(cold);
-    later.add(s.id, text, { task: true });
-    return `${labelOf(s)} gets it when its current turn is over; if it is stopped at its usage limit, after the reset.`;
-  },
+  async start_thread(input, ctx) {
+    const { fleet, settings, souffleur, signal, worktrees, attachments, tasks } = ctx;
+    const machine = pickMachine(fleet, input.machine);
+    let cwd = String(input.folder ?? '').trim();
+    if (!/^[/~]/.test(cwd)) throw new Error('The folder must be a full path or start with ~');
+    const agent = !input.agent || input.agent === 'default' ? await defaultAgent(machine, settings) : input.agent;
+    const label = agentLabel(agent);
+    const info = (await machine.agents()).find((a) => a.id === agent);
+    if (!info?.installed) throw new Error(tr('{agent} is not installed on {machine}.', { agent: label, machine: machine.label }));
+    if (info.signedIn === false) throw new Error(tr('{agent} is not signed in on {machine}. Sign in there with: {command}', { agent: label, machine: machine.label, command: info.login }));
+    const choice = chooseModel(agent, input, settings);
+    const wanted = input.mode || settings.get().sessions?.mode || 'auto';
+    const mode = info.modes.includes(wanted) ? wanted : info.modes.includes('auto') ? 'auto' : info.modes[0];
+    const title = String(input.title ?? '').trim();
+    let note = mode !== wanted && input.mode ? ` The permission mode "${wanted}" is not possible there, it runs with "${mode}".` : '';
 
-  async start_agent({ machine: machineRef, kind: wanted, cwd, worktree, name, prompt, model, effort, placement = 'new_workspace', target, args = [] }, { fleet, tasks, souffleur, signal, settings, hostFor, onStarted, onBlocked, trusted = true, worktrees }) {
-    const machine = pickMachine(fleet, machineRef);
-    const kind = wanted === 'default' ? await defaultKind(machine, settings, hostFor) : wanted;
-    if (!AGENT_KINDS.includes(kind)) throw new Error(`Vicar does not support the agent kind "${kind}". Supported: ${AGENT_KINDS.join(', ')}.`);
-    if (!cwd || !(cwd.startsWith('/') || cwd.startsWith('~'))) throw new Error('cwd must be an absolute path or start with ~');
-    machine.checkKind?.(kind);
-    const base = sanitizeName(name) ?? sanitizeName(`${kind}-${cwd.split('/').filter(Boolean).pop() ?? 'home'}`) ?? kind;
-    const agentName = uniqueName(machine, base);
-    if (!agentName) throw new Error('Could not find a free session name');
-    const choice = chooseModel(kind, { model, effort, args }, settings);
-    let start = { args: [], env: {}, commands: [] };
-    let note = '';
-    let modelFailed = false;
-    try {
-      start = await startOptions(kind, choice, () => hostFor(machine));
-    } catch (err) {
-      modelFailed = true;
-      note = ` It runs with its own default model: the chosen one could not be set (${err.message}).`;
+    let words = String(input.prompt ?? '');
+    let prepared = null;
+    if (words.trim() && souffleur?.covers(agent)) {
+      prepared = await souffleur.prepare({ text: words, cwd, place: `${machine.id}:${cwd}`, signal });
+      if (signal?.aborted) throw new Error('The user stopped this before it was started.');
+      if (prepared.mode === 'question') {
+        souffleur.finish(prepared, { session: { id: '', label } });
+        return notSent(souffleur.describe(prepared).trim());
+      }
+      words = prepared.text;
     }
-    const env = Object.keys(start.env).length ? { env: start.env } : {};
-    // With prompt rules on, the task is improved while the agent starts up.
-    const preparing = prompt?.trim() && souffleur?.covers(kind) ? souffleur.prepare({ text: prompt, cwd, place: `${machine.id}:${cwd}`, signal }) : null;
 
     let copy = null;
-    if (worktree) {
+    if (input.worktree) {
       if (!worktrees) throw new Error('Copies of a project are not available here.');
-      copy = await worktrees.create(machine, cwd, agentName);
+      copy = await worktrees.create(machine, cwd, slug(title || words) || agent);
       cwd = copy.cwd;
       note += ` It works in a copy of the project (git worktree ${copy.path}, branch ${copy.branch}).`;
       if (copy.dirty) note += ' Changes in the project that are not committed are not in that copy.';
     }
-
-    let paneId;
+    let t;
+    let task = null;
+    const origin = ctx.origin ?? 'orchestrator';
     try {
-      if (placement === 'new_tab') {
-        const ws = machine.snapshot.workspaces.find((w) => w.workspace_id === target || w.label?.toLowerCase() === String(target ?? '').toLowerCase());
-        if (!ws) throw new Error(`Workspace "${target}" not found on ${machine.label}`);
-        const res = await machine.call('tab.create', { workspace_id: ws.workspace_id, cwd, label: agentName, focus: false, ...env });
-        paneId = res.root_pane.pane_id;
-      } else if (placement === 'split') {
-        const { session: s } = fleet.resolve(target);
-        if (s.machineId !== machine.id) throw new Error('Split target is on a different machine');
-        const res = await machine.call('pane.split', { target_pane_id: s.paneId, direction: 'right', cwd, focus: false, ...env });
-        paneId = res.pane.pane_id;
-      } else {
-        const label = cwd.split('/').filter(Boolean).pop() || agentName;
-        const res = await machine.call('workspace.create', { cwd, label, focus: false, ...env });
-        paneId = res.root_pane.pane_id;
+      const { text, files } = await withFiles(words, input.attachments, attachments, machine, cwd);
+      t = await machine.call('thread.create', {
+        agent,
+        cwd,
+        mode,
+        ...choice,
+        plan: Boolean(input.plan),
+        ...(title ? { title: title.slice(0, 80) } : {}),
+        autoContinue: Boolean(settings.get().sessions?.continueAfterLimit),
+        origin,
+        ...(copy ? { copy: { path: copy.path, branch: copy.branch } } : {}),
+      });
+      if (text.trim()) {
+        // The task first: the agent may be done by the time the call returns.
+        if (origin !== 'user') task = tasks.create({ sessionId: `${machine.id}/${t.id}`, sessionLabel: `${label}${title ? ` "${title}"` : ''}`, text: String(input.prompt) });
+        await machine.call('thread.send', { thread: t.id, text, files, show: String(input.prompt), source: origin, ...(task ? { taskId: task.id } : {}) });
+        t = await machine.call('thread.get', { thread: t.id });
       }
     } catch (err) {
+      if (task) tasks.drop(task.id);
+      if (t) await machine.call('thread.delete', { thread: t.id }).catch(() => {});
       if (copy) await worktrees.remove(machine, copy).catch(() => {});
       throw err;
     }
+    const id = `${machine.id}/${t.id}`;
+    ctx.onStarted?.(id);
+    if (prepared) souffleur.finish(prepared, { session: { id, label: `${label} "${t.title}"` } });
+    const how = [choice.model && `model ${choice.model}`, choice.effort && `effort ${choice.effort}`, input.plan && 'planning first'].filter(Boolean).join(', ');
+    let out = `Started ${label} "${t.title ?? label}"${how ? ` (${how})` : ''} on ${machine.label} in ${cwd} (thread ${id}).${note}`;
+    if (task) out += ` Gave it the task (${task.id}); it is working in the background.`;
+    return out + (prepared ? souffleur.describe(prepared) : '');
+  },
 
-    const sessionId = `${machine.id}/${paneId}`;
-    let ready;
+  async wait_for_thread({ thread, seconds = 60 }, { fleet, signal }) {
+    const { machine, session: s } = fleet.resolve(thread);
+    const until = Date.now() + Math.min(Math.max(seconds, 5), 300) * 1000;
+    const status = () => fleet.sessions().find((x) => x.id === s.id)?.status;
+    while (status() === 'working' && Date.now() < until && !signal?.aborted) await sleep(250);
+    const { items } = await machine.call('thread.read', { thread: s.threadId, limit: 12 });
+    return `State: ${status() === 'working' ? 'still working (time is up)' : status()}\n--- its last entries ---\n${flat(items.map(itemText).filter(Boolean).join('\n').slice(-4000), 4000)}`;
+  },
+
+  async answer_thread(input, { fleet }) {
+    const { machine, session: s, thread } = fleet.resolve(input.thread);
+    const item = (thread.asks ?? []).find((a) => a.id === input.ask);
+    if (!item) {
+      const now = (thread.asks ?? []).map((a) => `ask ${a.id}: ${describeAsk(a)}`).join('\n');
+      throw new Error(`Not answered: that question is no longer open.${now ? ` It asks something else now, tell the user first:\n${now}` : ''}`);
+    }
+    const reply = replyFrom(item, input);
+    await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
+    return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
+  },
+
+  async implement_plan({ thread, new_thread }, { fleet, tasks }) {
+    const { machine, session: s, thread: t } = fleet.resolve(thread);
+    const { items } = await machine.call('thread.read', { thread: t.id, limit: 200 });
+    const plan = items.findLast((i) => i.type === 'plan' && i.state === 'open');
+    if (!plan) throw new Error('This thread has no open plan.');
+    const task = tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: tr('Carry out the plan') });
     try {
-      await startInPane(machine, { name: agentName, kind, paneId, args: [...start.args, ...args] });
-      if (onStarted) await machine.refresh().catch(() => {});
-      onStarted?.(sessionId);
-      // Started where the user asked: its "trust this folder?" question gets a
-      // yes. Otherwise it is theirs, like every startup dialog.
-      ready = await (trusted ? readyAfterTrust(machine, paneId, kind, cwd, { timeoutMs: 90000 }) : waitForAgent(machine, paneId, kind, { timeoutMs: 90000 }));
+      const made = await machine.call('thread.implement', { thread: t.id, item: plan.id, fresh: Boolean(new_thread), taskId: task.id });
+      if (new_thread) tasks.moved(task.id, `${machine.id}/${made.id}`);
+      return `${new_thread ? `A new thread (${machine.id}/${made.id})` : labelOf(s)} carries out the plan now. Task ${task.id}.`;
     } catch (err) {
-      if (err instanceof NotInstalledError) {
-        await machine.call('pane.close', { pane_id: paneId }).catch(() => {});
-        if (copy) await worktrees.remove(machine, copy).catch(() => {});
-      }
+      tasks.drop(task.id);
       throw err;
     }
-    await machine.refresh().catch(() => {});
-    const who = `${harnessLabel(kind)} as "${agentName}"`;
-    if (ready === 'blocked') {
-      onBlocked?.(sessionId);
-      const tail = await readTail(machine, paneId, 30);
-      return `Started ${who} (session ${sessionId}) but it is waiting at a startup dialog before it can take prompts:\n${tail}\nAsk the user how to answer it.`;
-    }
-    for (const text of start.commands) {
-      await sleep(1500); // see below
-      await machine.call('agent.prompt', { target: paneId, text }).catch((err) => (note += ` "${text}" did not work (${err.message}).`));
-    }
-    const how = modelFailed ? '' : [choice.model && `model ${choice.model}`, choice.effort && `effort ${choice.effort}`].filter(Boolean).join(', ');
-    let out = `Started ${who}${how ? ` (${how})` : ''} on ${machine.label} in ${cwd} (session ${sessionId}).${note}`;
-    if (prompt?.trim()) {
-      await sleep(1500); // a fresh agent can look idle a moment before its input box takes text
-      const prepared = await preparing;
-      if (prepared && signal?.aborted) return `${out} The user stopped this before it got its task.`;
-      const session = { id: sessionId, label: `${who} on ${machine.label}` };
-      if (prepared?.mode === 'question') {
-        souffleur.finish(prepared, { session });
-        return notSent(`${out} It is idle, without a task.${souffleur.describe(prepared)} Use send for that, do not start another session.`);
-      }
-      const task = tasks.create({ sessionId, sessionLabel: `${kind} "${agentName}"`, text: prompt });
-      try {
-        // A short wait only to see the agent pick the task up.
-        await promptAgent(machine, paneId, prepared?.text ?? prompt, { wait: { timeout_ms: 8000 }, timeoutMs: 20000 });
-      } catch (err) {
-        if (err.code !== 'timeout') {
-          tasks.drop(task.id);
-          if (prepared) souffleur.finish(prepared, { session, error: err.message.slice(0, 300) });
-          throw err;
-        }
-      }
-      if (prepared) souffleur.finish(prepared, { session });
-      out += ` Gave it the task (${task.id}); it is working in the background.`;
-      if (prepared) out += souffleur.describe(prepared);
-    }
-    return out;
   },
 
-  async wait_for_session({ session, timeout_seconds = 60 }, { fleet }) {
-    const { machine, session: s } = fleet.resolve(session);
-    const timeoutMs = Math.min(Math.max(timeout_seconds, 5), 300) * 1000;
-    let status;
+  async interrupt_thread({ thread }, { fleet }) {
+    const { machine, session: s } = fleet.resolve(thread);
+    return (await machine.call('thread.interrupt', { thread: s.threadId })) ? `Stopped ${labelOf(s)}.` : `${labelOf(s)} was not working.`;
+  },
+
+  async settle_thread({ thread, settled = true }, { fleet }) {
+    const { machine, session: s } = fleet.resolve(thread);
+    await machine.call('thread.update', { thread: s.threadId, settled });
+    return `${labelOf(s)} is ${settled ? 'settled' : 'back in the list'}.`;
+  },
+
+  async delete_thread({ thread }, ctx) {
+    const { machine, session: s, thread: t } = ctx.fleet.resolve(thread);
+    return `Deleted ${labelOf(s)}. ${worktreeNote(await removeThread(ctx, { machine, thread: t, id: s.id }))}`.trim();
+  },
+
+  async rename_thread({ thread, title }, { fleet }) {
+    const { machine, session: s } = fleet.resolve(thread);
+    await machine.call('thread.update', { thread: s.threadId, title });
+    return `Renamed to "${title}".`;
+  },
+
+  async run_command({ machine: ref, folder, command }, { fleet }) {
+    const machine = pickMachine(fleet, ref);
+    if (!/^[/~]/.test(folder)) throw new Error('The folder must be a full path or start with ~');
     try {
-      const res = await machine.call('agent.wait', { target: s.paneId, timeout_ms: timeoutMs }, { timeoutMs: timeoutMs + 5000 });
-      status = res.agent?.agent_status ?? res.agent_status ?? 'settled';
+      const out = await machine.exec(`cd ${shFolder(folder)} || exit 1\n{ ${command}\n} 2>&1`, { timeoutMs: COMMAND_MS });
+      return `It ran on ${machine.label}.\n--- output ---\n${out.trim().slice(-6000) || '(none)'}`;
     } catch (err) {
-      if (err.code === 'timeout') status = 'still working (timed out)';
-      else throw err;
+      throw new Error(`The command failed on ${machine.label}: ${err.message.slice(-3000)}`);
     }
-    const tail = await readTail(machine, s.paneId, 40);
-    return `Status: ${status}\n--- recent output ---\n${tail}`;
-  },
-
-  async answer_session({ session, option, keys, text, pick }, { fleet, questions }) {
-    if (pick !== undefined || option !== undefined) {
-      if (!questions) throw new Error('Answering by option is not available here.');
-      const id = questionId(session, { fleet, questions });
-      const several = pick !== undefined;
-      const numbers = several ? String(pick).split(/[\s,]+/).filter(Boolean).map(Number) : [];
-      if (several && (!numbers.length || numbers.some((n) => !Number.isInteger(n) || n < 1))) throw new Error('--pick needs option numbers, e.g. --pick "1 3".');
-      const { answered, status } = await answerShown(questions, id, several ? undefined : Number(option) - 1, { ...(several ? { pick: numbers.map((n) => n - 1) } : {}), text: text ?? undefined });
-      const did = `${several ? 'Ticked' : 'Chose'} "${answered}"`;
-      const sent = several ? ' and sent it' : '';
-      const next = questions.get(id);
-      if (status === 'blocked' && next) return `${did}${sent}. It asks something else now:\n${showQuestion(next, questions)}`;
-      return `${did} in ${id}${sent}. Its status is now ${status}.`;
-    }
-    if (!keys?.length) throw new Error('Give the option number to choose (or keys to press).');
-    const { machine, session: s } = fleet.resolve(session);
-    const bad = keys.filter((k) => !KEY_PATTERN.test(k));
-    if (bad.length) throw new Error(`Unsupported keys: ${bad.join(', ')}`);
-    await machine.call('agent.send_keys', { target: s.paneId, keys: keys.map((k) => k.toLowerCase()) });
-    await sleep(600);
-    const tail = await readTail(machine, s.paneId, 20);
-    return `Sent ${keys.join(' ')} to ${labelOf(s)}.\n--- screen now ---\n${tail}`;
-  },
-
-  async interrupt_session({ session }, { fleet }) {
-    const { machine, session: s } = fleet.resolve(session);
-    await machine.call('agent.send_keys', { target: s.paneId, keys: ['esc'] });
-    return `Interrupted ${labelOf(s)}.`;
-  },
-
-  async close_session({ session }, { fleet, later, tasks, questions, worktrees }) {
-    const { machine, session: s } = fleet.resolve(session);
-    const copy = await closeSession({ machine, paneId: s.paneId, id: s.id }, { later, tasks, questions, worktrees });
-    return `Closed ${labelOf(s)}. ${worktreeNote(copy)}`.trim();
-  },
-
-  async focus_session({ session }, { fleet }) {
-    const { machine, session: s } = fleet.resolve(session);
-    await machine.call('agent.focus', { target: s.paneId });
-    return `Focused ${labelOf(s)} in herdr.`;
-  },
-
-  async rename_session({ session, name }, { fleet }) {
-    const { machine, session: s } = fleet.resolve(session);
-    const clean = sanitizeName(name);
-    if (!clean) throw new Error('Names must start with a letter and use a-z, 0-9, - or _');
-    await machine.call('agent.rename', { target: s.paneId, name: clean });
-    await machine.refresh().catch(() => {});
-    return `Renamed ${s.id} to "${clean}".`;
-  },
-
-  async run_command({ machine: machineRef, cwd, command }, { fleet }) {
-    const machine = pickMachine(fleet, machineRef);
-    const paneId = await openPane(machine, { workspaceLabel: 'vicar-commands', cwd, tabLabel: command.slice(0, 20) });
-    await sleep(500);
-    await machine.call('pane.send_input', { pane_id: paneId, text: machine.typed?.(command) ?? command, keys: ['enter'] });
-    await sleep(1500);
-    const tail = await readTail(machine, paneId, 30, false);
-    return `Running in ${machine.id}/${paneId} (workspace vicar-commands).\n--- output so far ---\n${tail}`;
   },
 
   async remember({ kind, text, title, when, steps }, { memory, turnKind }) {
@@ -576,15 +457,15 @@ const IMPL = {
     return `${n.created ? 'New note' : 'Updated'}: "${n.title}" (${n.size} characters).${near ? ` There is also "${near}": link it, or keep one of the two.` : ''}`;
   },
 
-  async plan(input, ctx) {
+  async automate(input, ctx) {
     const { plans } = ctx;
     if (!plans) throw new Error('Planning is not available here.');
     if (input.cancel !== undefined) {
-      if (!plans.remove(input.cancel)) throw new Error(`No plan ${input.cancel}. Run "vicar plan" for the list.`);
+      if (!plans.remove(input.cancel)) throw new Error(`No plan ${input.cancel}. Call automate without anything for the list.`);
       return `Plan ${input.cancel} is off.`;
     }
-    if (!input.command) {
-      if (['at', 'in', 'every', 'online', 'offline', 'reach', 'done', 'after', 'until'].some((k) => input[k] !== undefined)) throw new Error('Say what to run then: plan ... -- <command>, e.g. -- wake "check the backup".');
+    if (!input.run) {
+      if (Object.keys(input).length) throw new Error('Say in run what to do then.');
       return plans.list().map((p) => `${p.id} | ${plans.when(p)} | ${p.command}${p.who ? ` ${p.who}` : ''}: ${p.what.slice(0, 100)}`).join('\n') || 'No plans.';
     }
     const p = plans.add(checkPlan(input, ctx));
@@ -599,17 +480,10 @@ const IMPL = {
     return `Archived: ${res.item.text ?? res.item.title}`;
   },
 
-  async usage_limits({ session, check }, { fleet, usage }) {
+  async usage_limits({ refresh }, { usage }) {
     if (!usage) throw new Error('Usage limits are not available here.');
-    if (check) {
-      if (!session) throw new Error('--check needs the session to read, e.g. usage local/w1:p2 --check.');
-      const { session: s, machine } = fleet.resolve(session);
-      await usage.check({ machine, paneId: s.paneId, session: s });
-    }
-    return (
-      usage.summary() ||
-      'Nothing known yet. Vicar reads limits when an agent shows them. If the user asks, read them with: usage <session> --check (an idle session of that agent).'
-    );
+    if (refresh) await usage.refresh();
+    return usage.summary({ all: true }) || 'Nothing known yet.';
   },
 
   async list_tasks({ find, days }, { tasks, history }) {
@@ -627,87 +501,73 @@ const IMPL = {
   },
 };
 
-/** A question as the orchestrator gets it to see. It can answer only one it was shown. */
-function showQuestion(q, questions) {
-  questions.shown?.set(q.sessionId, q.id);
-  return describeQuestion(q);
+/** Delete a thread, what waits for it and the copy of the project it had, if nothing is lost with that. */
+export async function removeThread({ tasks, worktrees }, { machine, thread, id, keepCopy = false }) {
+  const copy = thread.copy && worktrees?.of(machine.id, thread.copy.path);
+  const shared = copy && [...machine.threads.values()].some((t) => t.id !== thread.id && t.copy?.path === copy.path);
+  await machine.call('thread.delete', { thread: thread.id });
+  tasks?.closed(id);
+  if (!copy || shared || keepCopy) return null;
+  await sleep(500); // its processes are ending
+  return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
 }
 
-/** Answer the question the orchestrator was shown, not whatever is on the screen by now. */
-async function answerShown(questions, sessionId, index, opts) {
-  const now = questions.get(sessionId);
-  const seen = questions.shown?.get(sessionId);
-  if (now && seen !== now.id) throw new Error(`Not answered: it asks something else than you were shown. Tell the user what it asks and answer only after they decide.\n${showQuestion(now, questions)}`);
-  try {
-    return await questions.answer(sessionId, index, { ...opts, id: seen });
-  } catch (err) {
-    const next = questions.get(sessionId);
-    if (next && next.id !== seen) throw new Error(`${err.message}\n${showQuestion(next, questions)}`);
-    throw err;
-  }
-}
+const slug = (text) =>
+  String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 32)
+    .replace(/-+$/, '');
 
 /** What a tool says when the agent did not get its task. */
 const notSent = (text) => ({ text, sent: false });
 
 function labelOf(s) {
-  return tr('{who} on {machine}', { who: `${s.agent ?? tr('session')}${s.topic ?? s.name ? ` "${s.topic ?? s.name}"` : ''}`, machine: s.machine });
+  return tr('{who} on {machine}', { who: `${agentLabel(s.agent)}${s.name ? ` "${s.name}"` : ''}`, machine: s.machine });
 }
 
 /** Plain-language confirmation text for risky tools. */
 function describeRisk(name, input, ctx) {
-  const fleet = ctx.fleet;
-  let label = input.session;
+  const { fleet } = ctx;
+  let label = input.thread;
+  let thread = null;
   try {
-    if (input.session) label = labelOf(fleet.resolve(input.session).session);
+    if (input.thread) {
+      const found = fleet.resolve(input.thread);
+      [label, thread] = [labelOf(found.session), found.thread];
+    }
   } catch {
     /* keep raw */
   }
   switch (name) {
-    case 'answer_session': {
-      if (input.pick !== undefined) {
-        const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
-        const choice = String(input.pick)
-          .split(/[\s,]+/)
-          .filter(Boolean)
-          .map((n) => q?.options?.[Number(n) - 1]?.label ?? n)
-          .concat(input.text ?? [])
-          .join(', ');
-        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: aboutQuestion(q) };
-      }
-      if (input.option !== undefined) {
-        const q = ctx?.questions?.get(safe(() => questionId(input.session, ctx)));
-        const choice = input.text ?? q?.options?.[Number(input.option) - 1]?.label ?? tr('option {n}', { n: input.option });
-        return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: aboutQuestion(q) || (input.summary ?? '') };
-      }
-      return { title: tr('Answer {label}', { label }), detail: `${input.summary ?? ''}\n${tr('Keys: {keys}', { keys: (input.keys ?? []).join(' ') })}`.trim() };
+    case 'answer_thread': {
+      const item = thread?.asks?.find((a) => a.id === input.ask);
+      const choice = safe(() => replyText(item, replyFrom(item, input))) ?? '?';
+      return { title: tr('Answer {label}: “{choice}”', { label, choice }), detail: item ? describeAsk(item) : '' };
     }
-    case 'send_prompt':
-    case 'send_later':
-      return { title: tr('Give {label} a task', { label }), detail: String(input.text ?? '') };
-    case 'start_agent':
+    case 'send_message':
+      return { title: tr('Give {label} a task', { label }), detail: String(input.prompt ?? '') };
+    case 'implement_plan':
+      return { title: tr('Let {label} carry out its plan', { label }), detail: '' };
+    case 'start_thread':
       return {
-        title: input.args?.length ? tr('Start {agent} with extra arguments', { agent: input.kind }) : tr('Start {agent}', { agent: input.kind }),
-        detail: [input.args?.length ? `${input.kind} ${input.args.join(' ')}` : '', [input.cwd, input.machine].filter(Boolean).join(' · '), input.prompt].filter(Boolean).join('\n'),
+        title: tr('Start {agent}', { agent: input.agent && input.agent !== 'default' ? agentLabel(input.agent) : tr('an agent') }),
+        detail: [[input.folder, input.machine].filter(Boolean).join(' · '), input.mode === 'full' ? tr('With full access: it asks for nothing.') : '', input.prompt].filter(Boolean).join('\n'),
       };
-    case 'interrupt_session':
+    case 'interrupt_thread':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
-    case 'close_session':
-      return { title: tr('Close {label}', { label }), detail: tr('Ends the process in that pane.') };
-    case 'plan': {
+    case 'delete_thread':
+      return { title: tr('Delete {label}', { label }), detail: tr('Its conversation is deleted, too.') };
+    case 'automate': {
       const p = checkPlan(input, ctx);
-      return { title: tr('Plan “{command}”, {when}', { command: p.command, when: ctx.plans.when(p) }), detail: [p.who, input.args?.args?.length ? tr('Extra arguments: {args}', { args: input.args.args.join(' ') }) : null, p.what].filter(Boolean).join('\n') };
+      return { title: tr('Plan “{command}”, {when}', { command: tr(p.command), when: ctx.plans.when(p) }), detail: [p.who, p.what].filter(Boolean).join('\n') };
     }
     case 'run_command':
-      return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.cwd}$ ${input.command}` };
+      return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.folder}$ ${input.command}` };
     default:
       return { title: name, detail: JSON.stringify(input) };
   }
-}
-
-/** What a question is about, for the confirmation: with the command or text it shows. */
-function aboutQuestion(q) {
-  return q ? [q.title, q.detail].filter(Boolean).join('\n') : '';
 }
 
 export class ToolRunner {
@@ -719,24 +579,21 @@ export class ToolRunner {
   }
 
   /**
-   * Start an agent for the user, who asked for it in the web UI: nothing to
-   * confirm, and the prompt goes out as they wrote it. Throws with the reason.
-   * `onStarted(sessionId)`: its pane is there; `onBlocked`: it waits at a
-   * startup dialog and did not get the prompt.
+   * Start a thread for the user, who asked for it in the UI: nothing to
+   * confirm, and the prompt goes out as they wrote it. Resolves with its id.
    */
-  startForUser(args, { onStarted, onBlocked } = {}) {
-    return IMPL.start_agent(args, { ...this.ctx, souffleur: null, onStarted, onBlocked });
+  async startForUser(args) {
+    let id = null;
+    await IMPL.start_thread(args, { ...this.ctx, souffleur: null, origin: 'user', onStarted: (x) => (id = x) });
+    return id;
   }
 
   async run(name, input, hooks = {}) {
-    if (!Object.hasOwn(IMPL, name)) return { ok: false, text: `Unknown tool ${name}` };
-    const impl = IMPL[name];
-    const def = RULES[name] ?? {};
-    const args = input && typeof input === 'object' ? input : {};
-    const missing = (def.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === '');
-    if (missing.length) return { ok: false, text: `Missing required argument(s): ${missing.join(', ')}` };
+    let args;
     try {
-      def.check?.(args, this.ctx);
+      if (!Object.hasOwn(IMPL, name)) throw new Error(`Unknown tool ${name}`);
+      args = checkInput(name, input);
+      if (name === 'automate' && args.run && args.cancel === undefined) checkPlan(args, this.ctx);
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
@@ -763,7 +620,7 @@ export class ToolRunner {
       confirmed = 'yes';
     }
     try {
-      const out = await impl(args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted, onBlocked: hooks.onBlocked, trusted: turn.kind === 'user' || Boolean(confirmed) });
+      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };
@@ -774,7 +631,7 @@ export class ToolRunner {
   }
 
   /**
-   * Whether `ref` is the one session the event of this turn is about. With
+   * Whether `ref` is the one thread the event of this turn is about. With
    * reports of several in it, one agent's words could steer another.
    */
   isAbout(ref, sessions = []) {
@@ -784,8 +641,8 @@ export class ToolRunner {
 
   /** Whether an agent already asked this when the user spoke: only then can they have meant it. */
   askedBefore(input, turnAt) {
-    const q = this.ctx.questions?.get(safe(() => questionId(input.session, this.ctx)));
-    return !q || !turnAt || q.asked <= turnAt;
+    const item = safe(() => this.ctx.fleet.resolve(input.thread).thread.asks.find((a) => a.id === input.ask));
+    return !item || !turnAt || item.at <= turnAt;
   }
 }
 

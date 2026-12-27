@@ -1,85 +1,66 @@
 // The Souffleur: rules, notes, prompt library, learning, and what the
-// orchestrator's tasks go through. `claude` is a small script here that
-// answers what the test tells it to.
+// orchestrator's tasks go through. The model is a function here that answers
+// what the test tells it to.
 
-import test, { after, beforeEach } from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fakeHerdr, tempDir } from './helpers.js';
+import { tempDir } from './helpers.js';
 
 const dir = tempDir();
-const bin = path.join(dir, 'bin');
-fs.mkdirSync(bin);
 process.env.VICAR_DATA_DIR = path.join(dir, 'data');
-process.env.VICAR_HERDR_SOCKET = path.join(dir, 'herdr.sock');
-process.env.PATH = `${bin}:${process.env.PATH}`;
 
-const claudeFile = path.join(bin, 'claude');
-const callsFile = path.join(dir, 'calls.jsonl');
-const planFile = path.join(dir, 'plan.json');
-fs.writeFileSync(
-  claudeFile,
-  `#!${process.execPath}
-const fs = require('node:fs');
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ argv: process.argv.slice(2), input }) + '\\n');
-const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, 'utf8'));
-setTimeout(() => {
-  if (plan.stdout !== undefined) { process.stdout.write(plan.stdout); process.exit(plan.code ?? 0); }
-  const answer = { prompt: 'IMPROVED: ' + (input.raw_prompt ?? input.current_prompt), rules: input.rules?.map((r) => ({ id: r.id, applied: r.id === 'style', why: 'because' })), notes_used: input.notes?.map((n) => n.id), learned_used: input.learned?.map((l) => l.id), title: 'A title', assumptions: ['a'], questions: ['q?'], stages: [], ...plan.answer };
-  process.stdout.write(JSON.stringify({ type: 'result', is_error: false, structured_output: answer }));
-}, plan.delay ?? 0);
-`,
-  { mode: 0o755 },
-);
-const plan = (p = {}) => fs.writeFileSync(planFile, JSON.stringify(p));
-const calls = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+// What `think` of a host (host/src/agents) gives: the outcome of `claude -p`.
+let answer = {};
+let asked = [];
+const plan = (p = {}) => (answer = p);
+const calls = () => asked;
+async function think({ system, input: text, schema, timeoutMs }) {
+  const input = JSON.parse(text);
+  asked.push({ system, input, schema });
+  const { delay = 0, stdout, code = 0, answer: more } = answer;
+  await sleep(Math.min(delay, timeoutMs));
+  if (delay >= timeoutMs) return { code: 124, stdout: '', stderr: '' };
+  if (stdout !== undefined) return { code, stdout, stderr: '' };
+  const out = { prompt: `IMPROVED: ${input.raw_prompt ?? input.current_prompt}`, rules: input.rules?.map((r) => ({ id: r.id, applied: r.id === 'style', why: 'because' })), notes_used: input.notes?.map((x) => x.id), learned_used: input.learned?.map((l) => l.id), title: 'A title', assumptions: ['a'], questions: ['q?'], stages: [], ...more };
+  return { code: 0, stdout: JSON.stringify({ type: 'result', is_error: false, structured_output: out }), stderr: '' };
+}
 
 const { Settings } = await import('../src/config.js');
-const { Fleet } = await import('../src/herdr/fleet.js');
 const { Tasks } = await import('../src/orchestrator/tasks.js');
 const { ToolRunner } = await import('../src/orchestrator/tools.js');
-const { LocalHost } = await import('../src/orchestrator/hosts.js');
 const { Souffleur } = await import('../src/souffleur/souffleur.js');
 const { SouffleurStore, parseNotes } = await import('../src/souffleur/store.js');
 const { claudeEngine } = await import('../src/souffleur/engine.js');
 const { CATALOG, classify, keyDetails, ruleReport, selectRules, takeOut, taskProblem, assemble } = await import('../src/souffleur/rules.js');
 
-const agent = (pane, kind) => ({ pane_id: pane, tab_id: 't1', workspace_id: 'w1', agent: kind, agent_status: 'idle', cwd: '/srv/shop', foreground_cwd: '/srv/shop' });
 const prompts = [];
 let promptFails = null;
-const herdr = await fakeHerdr(process.env.VICAR_HERDR_SOCKET, {
-  ping: () => ({ type: 'pong', version: '0.9.0', protocol: 1 }),
-  'session.snapshot': () => ({
-    snapshot: {
-      workspaces: [{ workspace_id: 'w1', label: 'shop' }],
-      tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
-      panes: ['w1:p1', 'w1:p2'].map((p) => ({ pane_id: p, tab_id: 't1', workspace_id: 'w1', cwd: '/srv/shop' })),
-      agents: [agent('w1:p1', 'claude'), agent('w1:p2', 'codex')],
-    },
-  }),
-  'agent.list': () => ({ agents: [] }),
-  'agent.prompt': (p) => {
+const machine = {
+  id: 'local', label: 'here', status: 'online',
+  call: async (method, p) => {
+    if (method === 'think') return think(p);
     if (promptFails) throw promptFails;
     prompts.push(p);
-    return { type: 'agent_prompted' };
+    return { turn: 'r1' };
   },
-  'pane.read': () => ({ read: { text: '' } }),
-  'agent.read': () => ({ read: { text: '' } }),
-});
+};
+const fleet = {
+  resolve: (id) => {
+    const session = { id, agent: id.endsWith('1') ? 'claude' : 'codex', name: 'shop', machine: 'here', machineId: 'local', cwd: '/srv/shop', status: 'idle' };
+    return { session, machine, thread: { id: id.split('/')[1], status: 'idle', cwd: '/srv/shop', asks: [], queue: [] } };
+  },
+};
 
 const settings = new Settings();
-const fleet = new Fleet({ vault: { unlocked: false, on() {} } });
-fleet.start();
-for (let i = 0; i < 100 && fleet.sessions().length < 2; i++) await sleep(30);
 let n = 0;
 function setup() {
   const store = new SouffleurStore(path.join(dir, `s${n++}`));
-  const souffleur = new Souffleur({ settings, store, engine: claudeEngine({ host: () => new LocalHost(), model: () => settings.get().souffleur.model }) });
+  const souffleur = new Souffleur({ settings, store, engine: claudeEngine({ machine: () => machine, model: () => settings.get().souffleur.model }) });
   const tools = new ToolRunner({ fleet, settings, souffleur, tasks: new Tasks(path.join(dir, `t${n}.json`)), confirm: async () => true });
-  return { store, souffleur, tools, send: (text, hooks, session = 'local/w1:p1') => tools.run('send_prompt', { session, text }, hooks) };
+  return { store, souffleur, tools, send: (text, hooks, thread = 'local/t1') => tools.run('send_message', { thread, prompt: text }, hooks) };
 }
 const TASK = 'fix the failing auth test in the backend repo and report back when done.';
 
@@ -87,12 +68,8 @@ beforeEach(() => {
   plan();
   prompts.length = 0;
   promptFails = null;
-  fs.rmSync(callsFile, { force: true });
+  asked = [];
   settings.update({ souffleur: { orchestrator: true, timeoutSeconds: 25 } });
-});
-after(() => {
-  fleet.stopAll();
-  herdr.close?.();
 });
 
 // --- rules ----------------------------------------------------------------------------
@@ -201,7 +178,7 @@ test('off: the task goes out byte for byte and claude is never asked', async () 
   const text = `  ${TASK}\n\n\ttabs and “quotes”  `;
   const res = await send(text);
   assert.ok(res.ok);
-  assert.match(res.text, /^Sent to claude on .+\. Task t_\S+ is running in the background\.$/);
+  assert.match(res.text, /^Sent to Claude Code .+\. Task t_\S+ is running in the background\.$/);
   assert.deepEqual(prompts.map((p) => p.text), [text]);
   assert.equal(calls().length, 0);
   assert.equal(store.dispatches().length, 0);
@@ -220,12 +197,11 @@ test('on: a task is improved with notes and approved rules, and logged', async (
   assert.deepEqual(call.input.notes.map((x) => x.id), [note.id]);
   assert.deepEqual(call.input.learned.map((x) => x.id), [rule.id]);
   assert.equal(call.input.folder, '/srv/shop');
-  assert.ok(!call.argv.join(' ').includes('auth test'), 'the text is not in the process list');
   const [d] = store.dispatches();
   assert.equal(d.mode, 'enhanced');
   assert.equal(d.raw, TASK);
   assert.equal(d.sentText, prompts[0].text);
-  assert.equal(d.session.id, 'local/w1:p1');
+  assert.equal(d.session.id, 'local/t1');
   assert.equal(d.sent, true);
   assert.deepEqual(d.notes, [{ id: note.id, title: 'Shop backend' }]);
   assert.deepEqual(d.learned.map((l) => l.id), [rule.id]);
@@ -252,7 +228,7 @@ test('on: nudges and commands go out untouched without a model call; other agent
   const { send, store } = setup();
   await send('run the tests again');
   await send('/clear');
-  await send(TASK, {}, 'local/w1:p2');
+  await send(TASK, {}, 'local/t2');
   assert.deepEqual(prompts.map((p) => p.text), ['run the tests again', '/clear', TASK]);
   assert.equal(calls().length, 0);
   assert.deepEqual(store.dispatches().map((d) => d.mode), ['command', 'quick']);
@@ -304,14 +280,9 @@ test('claude missing or hanging does not hold a task up', async () => {
   await send(TASK);
   assert.ok(Date.now() - t < 7000);
   assert.match(store.dispatches()[0].reason, /in time/);
-  fs.renameSync(claudeFile, `${claudeFile}.off`);
-  const host = new LocalHost();
-  try {
-    const engine = claudeEngine({ host: () => Object.assign(host, { which: () => null }), model: () => 'sonnet' });
-    await assert.rejects(engine({ system: 's', input: {}, schema: {}, timeoutMs: 1000 }), { code: 'missing' });
-  } finally {
-    fs.renameSync(`${claudeFile}.off`, claudeFile);
-  }
+  const engine = (call) => claudeEngine({ machine: () => ({ call }), model: () => 'sonnet' })({ system: 's', input: {}, schema: {}, timeoutMs: 1000 });
+  await assert.rejects(engine(async () => ({ code: 127, stdout: '', stderr: '' })), { code: 'missing' });
+  await assert.rejects(engine(async () => Promise.reject(new Error('gone'))), { code: 'offline' });
   assert.deepEqual(prompts.map((p) => p.text), [TASK]);
 });
 
@@ -342,7 +313,7 @@ test('sends to one session keep their order, stop means not sent, switching off 
 
 test('a send that fails is logged as not sent; secrets are not kept in the log', async () => {
   const { send, store, souffleur } = setup();
-  promptFails = { code: 'internal', message: 'boom' };
+  promptFails = new Error('boom');
   assert.equal((await send(TASK)).ok, false);
   assert.equal(store.dispatches()[0].sent, false);
   promptFails = null;

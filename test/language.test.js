@@ -62,7 +62,7 @@ test('German mode translates; the browser speaks until a German voice is downloa
 
 test('a pending confirmation: yes runs, "ok, but …" does not and reaches the agent', async () => {
   const settings = { get: () => ({ language: 'en', orchestrator: {} }) };
-  const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  const orchestrator = new Orchestrator({ settings, fleet: {}, tasks: {} });
   orchestrator.pump = () => {}; // only the routing is of interest
   const answer = async (said) => {
     const approved = orchestrator.requestConfirm({ title: 'Close x', detail: '' });
@@ -77,7 +77,7 @@ test('a pending confirmation: yes runs, "ok, but …" does not and reaches the a
 
 test('words dictated for an agent never answer or reach the orchestrator, hands-free or not', async () => {
   const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { mode: 'handsfree', tts: {} } }) };
-  const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  const orchestrator = new Orchestrator({ settings, fleet: {}, tasks: {} });
   orchestrator.pump = () => {};
   const stream = Object.assign(new EventEmitter(), { finish: async () => {}, close() {}, write() {} });
   const hub = { speaking: false, hasListeners: false, stopSpeaking() {} };
@@ -120,17 +120,17 @@ test('a test instance (VICAR_SPEECH_MODELS=off) loads no voice; the browser spea
 
 test('app in English, voice in German: shown in English, said in German, and "ja" answers', async () => {
   const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { stt: { language: 'en' }, tts: { engine: 'browser', language: 'de' } } }) };
-  const orchestrator = new Orchestrator({ settings, fleet: { setHidden() {} }, tasks: {} });
+  const orchestrator = new Orchestrator({ settings, fleet: {}, tasks: {} });
   orchestrator.pump = () => {};
   const said = [];
   const shown = [];
   new VoicePipeline({ settings, orchestrator, tts: { language: 'de' }, hub: { broadcast: (m) => said.push([m.text, m.lang]) } });
   orchestrator.on('confirm.request', (c) => shown.push(c.title));
 
-  const title = () => tr('Close {label}', { label: 'shop' });
+  const title = () => tr('Delete {label}', { label: 'shop' });
   const asked = orchestrator.requestConfirm({ title: title(), detail: '', spoken: () => ({ title: title(), detail: '' }) });
-  assert.deepEqual(shown, ['Close shop']);
-  assert.deepEqual(said.splice(0), [[`${DE['Close {label}'].replace('{label}', 'shop')}? Sag ja oder nein.`, 'de-DE']]);
+  assert.deepEqual(shown, ['Delete shop']);
+  assert.deepEqual(said.splice(0), [[`${DE['Delete {label}'].replace('{label}', 'shop')}? Sag ja oder nein.`, 'de-DE']]);
   orchestrator.say('ja');
   assert.equal(await asked, true);
 

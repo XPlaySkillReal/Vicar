@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanUp, dir, herdrWorld, startVicar, until } from './app-helpers.js';
+import { cleanUp, dir, fakeWorld, startVicar, until } from './app-helpers.js';
 
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_SYSTEM: '/dev/null' });
 fs.writeFileSync(path.join(dir, 'gitconfig'), '[user]\nname = Test\nemail = test@example.com\n');
@@ -18,19 +18,24 @@ fs.writeFileSync(path.join(shop, 'a.txt'), 'one\n');
 git('add', '.');
 git('commit', '-qm', 'first');
 
-const world = herdrWorld({ cwd: shop });
+let world;
+let p1;
+let p2;
 let v;
 before(async () => {
   fs.mkdirSync(process.env.VICAR_DATA_DIR, { recursive: true });
   fs.writeFileSync(path.join(process.env.VICAR_DATA_DIR, 'tasks.json'), '[{"id":');
+  world = await fakeWorld();
+  [p1, p2] = [await world.thread({ cwd: shop }), await world.thread({ cwd: shop, title: 'Second' })];
   v = await startVicar(world);
   await v.signIn();
+  await v.api('PUT', '/api/settings', { notifications: { report: 'off' } });
 });
 after(async () => {
   await v.stop();
   await cleanUp(world);
 });
-const p1 = encodeURIComponent('local/w1:p1');
+const at = (id, rest = '') => `/api/threads/${encodeURIComponent(id)}${rest}`;
 
 test('a damaged file is named until you have seen it', async () => {
   const { damaged } = (await v.api('GET', '/api/bootstrap')).body;
@@ -42,49 +47,49 @@ test('a damaged file is named until you have seen it', async () => {
 test('commit and discard from the changes view', async () => {
   fs.writeFileSync(path.join(shop, 'a.txt'), 'two\n');
   fs.writeFileSync(path.join(shop, 'b.txt'), 'b\n');
-  const look = async () => (await v.api('GET', `/api/sessions/${p1}/changes`)).body;
-  assert.equal((await v.api('POST', `/api/sessions/${p1}/changes/commit`, { message: 'x', seen: 'old' })).status, 409);
-  assert.equal((await v.api('POST', `/api/sessions/${p1}/changes/discard`, { path: 'b.txt', seen: (await look()).seen })).status, 200);
+  const look = async () => (await v.api('GET', at(p1, '/changes'))).body;
+  assert.equal((await v.api('POST', at(p1, '/changes/commit'), { message: 'x', seen: 'old' })).status, 409);
+  assert.equal((await v.api('POST', at(p1, '/changes/discard'), { path: 'b.txt', seen: (await look()).seen })).status, 200);
   assert.equal(fs.existsSync(path.join(shop, 'b.txt')), false);
-  assert.equal((await v.api('POST', `/api/sessions/${p1}/changes/commit`, { message: 'second', seen: (await look()).seen })).status, 200);
+  assert.equal((await v.api('POST', at(p1, '/changes/commit'), { message: 'second', seen: (await look()).seen })).status, 200);
   assert.deepEqual((await look()).commits.map((c) => c.subject), ['second', 'first']);
 });
 
-test('a session in a copy of the project; closing it takes the copy along', async () => {
-  const { body } = await v.api('POST', '/api/sessions', { cwd: shop, kind: 'claude', name: 'own', worktree: true });
-  assert.ok(body.session, body.error);
-  const [, params] = world.calls.findLast(([m]) => m === 'workspace.create');
+test('a thread in a copy of the project; deleting it takes the copy along', async () => {
+  const { body } = await v.api('POST', '/api/threads', { cwd: shop, agent: 'claude', title: 'own', text: 'hi', worktree: true });
+  assert.ok(body.thread, body.error);
+  const params = world.get(body.thread).meta;
   assert.equal(params.cwd, `${shop}-worktrees/own`);
-  const id = encodeURIComponent(body.session);
-  const { worktree } = (await v.api('GET', `/api/sessions/${id}/worktree`)).body;
+  await until(() => !world.get(body.thread).turn);
+  const { worktree } = (await v.api('GET', at(body.thread, '/worktree'))).body;
   assert.deepEqual(worktree, { path: params.cwd, branch: 'vicar/own', dirty: false, commits: 0 });
-  assert.equal((await v.api('GET', `/api/sessions/${p1}/worktree`)).body.worktree, null);
+  assert.equal((await v.api('GET', at(p1, '/worktree'))).body.worktree, null);
   const memory = (await v.api('GET', '/api/memory')).body.projects.map((p) => p.cwd);
   assert.equal(memory.includes(params.cwd), false); // no project of its own
-  const closed = await v.api('DELETE', `/api/sessions/${id}`);
+  const closed = await v.api('DELETE', at(body.thread));
   assert.match(closed.body.note, /is removed/);
   assert.equal(fs.existsSync(params.cwd), false);
 });
 
 test('a chain planned in the web UI, step after step', async () => {
-  const first = await v.api('POST', '/api/plans', { done: 'local/w1:p1', cwd: shop, machine: 'local', kind: 'claude', prompt: '--attach is a flag\nof ours', worktree: true });
+  const first = await v.api('POST', '/api/plans', { done: p1, cwd: shop, machine: 'local', agent: 'claude', prompt: '--attach is a flag\nof ours', worktree: true });
   assert.equal(first.status, 200, first.body.error);
   assert.equal(first.body.plan.what, '--attach is a flag\nof ours');
-  const second = await v.api('POST', '/api/plans', { after: first.body.plan.id, session: 'local/w1:p2', prompt: 'review it' });
-  assert.deepEqual([second.body.plan.command, second.body.plan.after.id], ['send', first.body.plan.id]);
-  assert.equal((await v.api('POST', '/api/plans', { done: 'local/w9:p9', session: 'local/w1:p2', prompt: 'x' })).status, 400);
-  assert.equal((await v.api('POST', '/api/plans', { done: 'local/w1:p1', session: 'local/w1:p2', prompt: ' ' })).status, 400);
+  const second = await v.api('POST', '/api/plans', { after: first.body.plan.id, thread: p2, prompt: 'review it' });
+  assert.deepEqual([second.body.plan.command, second.body.plan.after.id], ['send_message', first.body.plan.id]);
+  assert.equal((await v.api('POST', '/api/plans', { done: 'local/t_gone', thread: p2, prompt: 'x' })).status, 400);
+  assert.equal((await v.api('POST', '/api/plans', { done: p1, thread: p2, prompt: ' ' })).status, 400);
   assert.equal((await v.api('GET', '/api/bootstrap')).body.plans.length, 2);
   await v.api('DELETE', `/api/plans/${first.body.plan.id}`);
   assert.equal((await v.api('GET', '/api/bootstrap')).body.plans.length, 0);
 });
 
 test('history: found by word, and gone when you say so', async () => {
-  const { body } = await v.api('POST', '/api/sessions', { cwd: shop, kind: 'claude', prompt: 'polish the checkout' });
-  assert.ok(body.session, body.error);
+  const { History } = await import('../src/orchestrator/history.js');
+  const { paths } = await import('../src/config.js');
+  new History(paths.historyDir).task({ id: 't_1', state: 'done', createdAt: Date.now(), sessionLabel: 'claude' }, { text: 'polish the checkout', cwd: shop });
   const find = async (q) => (await v.api('GET', `/api/history?type=task&q=${q}`)).body.items;
-  await until(async () => (await find('CHECKOUT')).length === 1);
-  assert.equal((await find('checkout'))[0].cwd, shop);
+  assert.equal((await find('CHECKOUT'))[0].cwd, shop);
   assert.deepEqual((await v.api('GET', '/api/audit')).body, { items: [], more: false });
   await v.api('DELETE', '/api/history');
   assert.deepEqual(await find(''), []);

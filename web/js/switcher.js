@@ -1,8 +1,9 @@
-// Ctrl+F: type a few letters of a session or an action, Enter goes there.
+// Ctrl+F: type a few letters of a thread or an action, Enter goes there.
 
 import { h, clear, icon } from './dom.js';
-import { allSessions, agentName, glyph, sessionTitle, shownStatus, tildify } from './store.js';
-import { needing, rank, sessionFields } from './find.js';
+import { allThreads, agentName, folderName, threadState, threadTitle } from './store.js';
+import { needing, rank, threadFields } from './find.js';
+import { agentBadge } from './views/parts.js';
 import { tr } from './i18n.js';
 
 const SHOWN = 30;
@@ -12,23 +13,23 @@ let closeOpen = null;
 export function openSwitcher({ navigate, actions }) {
   if (closeOpen) return closeOpen();
   const before = document.activeElement;
-  const sessions = allSessions().filter((s) => s.agent && !s.orchestrator);
-  const first = needing(sessions);
+  const threads = allThreads();
+  const first = needing(threads);
   const items = [
-    ...[...first, ...sessions.filter((s) => !first.includes(s))].map((s) => ({
-      title: sessionTitle(s),
-      sub: [agentName(s.agent), s.machine.label, tildify(s.cwd)].filter(Boolean).join(' · '),
-      fields: sessionFields(s, s.workspace, s.machine),
-      mark: h('span.glyph', glyph(s.agent)),
-      end: h(`span.dot.${shownStatus(s)}`),
-      run: () => navigate(`#/s/${encodeURIComponent(s.id)}`),
+    ...[...first, ...threads.filter((t) => !first.includes(t))].map((t) => ({
+      title: threadTitle(t),
+      sub: [folderName(t.cwd), agentName(t.agent), t.machine.label].filter(Boolean).join(' · '),
+      fields: threadFields(t),
+      mark: agentBadge(t.agent),
+      end: h(`span.dot.${threadState(t)}`),
+      run: () => navigate(`#/t/${encodeURIComponent(t.id)}`),
     })),
     ...actions.map((a) => ({ ...a, mark: icon(a.icon), end: a.keys ? h('kbd', a.keys) : null })),
   ];
   let found = [];
   let at = 0;
   const list = h('div.sw-list#sw-list', { role: 'listbox' });
-  const input = h('input.input', { type: 'text', placeholder: tr('Session or action…'), 'aria-label': tr('Session or action…'), role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'sw-list', autocomplete: 'off', spellcheck: false, oninput: () => ((at = 0), render()) });
+  const input = h('input.input', { type: 'text', placeholder: tr('Thread or action…'), 'aria-label': tr('Thread or action…'), role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'sw-list', autocomplete: 'off', spellcheck: false, oninput: () => ((at = 0), render()) });
 
   const close = (restore = true) => {
     closeOpen = null;

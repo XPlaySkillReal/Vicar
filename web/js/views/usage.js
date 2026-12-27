@@ -1,256 +1,146 @@
-// Usage limits, the way the agents show them (see usage.js on the server):
-// a compact strip in a session's header, a panel beside the orchestrator and
-// one overview of every agent's account. Limits belong to an account, which
-// Vicar keeps per machine and agent; contexts belong to a session.
+// The usage page: how much of each account's limits is used, and what the
+// agents' turns took per day, model and project (src/fleet/usage.js).
 
 import { h, clear, icon, timeAgo } from '../dom.js';
-import { post } from '../api.js';
-import { state, on, allSessions, agentName, sessionTitle } from '../store.js';
-import { toast } from '../toast.js';
-import { cacheChip } from './cache.js';
-import { tr } from '../i18n.js';
+import { get, post } from '../api.js';
+import { limitName } from '../limits.js';
+import { agentName, folderName, on, state } from '../store.js';
+import { toastError } from '../toast.js';
+import { niceMax, perDay, sumBy } from '../usage-sums.js';
+import { agentBadge, meter, page, tokensText, topbar } from './parts.js';
+import { locale, tr } from '../i18n.js';
 
-const WINDOW_LABEL = { '5h': '5 hours', week: 'Week', month: 'Month', day: 'Day' };
+const RANGES = [7, 30, 90];
+const ORDER = ['claude', 'codex', 'agy', 'opencode']; // an agent keeps its color
+const VALUE = { cost: 'Cost', tokens: 'Tokens', turns: 'Turns' };
 
-function usage() {
-  return state.usage ?? { accounts: [], contexts: {}, warnings: {}, checkable: [] };
+/** The limits of an agent's account there, with names, soonest reset first. */
+export function limitsOf(machineId, agent) {
+  const a = state.usage.find((x) => x.machineId === machineId && x.agent === agent);
+  return (a?.limits ?? []).filter((l) => l.resetsAt > Date.now()).map((l) => ({ ...l, name: limitName(l.id) })).sort((x, y) => x.resetsAt - y.resetsAt);
 }
 
-export function accountFor(machineId, kind) {
-  return usage().accounts.find((a) => a.machineId === machineId && a.kind === kind) ?? null;
+function resetText(at) {
+  const min = Math.max(1, Math.round((at - Date.now()) / 60_000));
+  const hours = Math.floor(min / 60);
+  const span = hours >= 24 ? tr('{d} d {h} h', { d: Math.floor(hours / 24), h: hours % 24 }) : hours ? tr('{h} h {m} min', { h: hours, m: min % 60 }) : tr('{m} min', { m: min });
+  return tr('resets in {span}', { span });
 }
 
-/** "5 hours", "Week (Sonnet only)", "Week · Gemini". */
-function limitName(l) {
-  const base = WINDOW_LABEL[l.window] ? tr(WINDOW_LABEL[l.window]) : l.label;
-  return l.scope && l.scope !== 'all models' ? `${base} · ${l.scope}` : base;
-}
+const show = (measure, n) => (measure === 'cost' ? n.toLocaleString(locale(), { style: 'currency', currency: 'USD', maximumFractionDigits: n >= 100 ? 0 : 2 }) : measure === 'tokens' ? tokensText(n) : n.toLocaleString(locale()));
 
-function level(used) {
-  return used >= 90 ? 'full' : used >= 70 ? 'high' : 'ok';
-}
-
-function resetText(l) {
-  if (l.resetsAt) {
-    const ms = l.resetsAt - Date.now();
-    if (ms <= 0) return tr('reset by now');
-    const m = Math.round(ms / 60000);
-    const h = Math.floor(m / 60);
-    const span = h >= 24 ? tr('{d} d {h} h', { d: Math.floor(h / 24), h: h % 24 }) : h ? tr('{h} h {m} min', { h, m: m % 60 }) : tr('{m} min', { m });
-    return tr('resets in {span}', { span });
+export class UsageView {
+  constructor(ctx) {
+    this.days = 30;
+    this.measure = 'cost';
+    this.rows = null;
+    this.limits = h('div.limit-cards');
+    this.body = h('div');
+    this.refreshBtn = h('button.btn.small.ghost', { type: 'button', onclick: () => this.refresh() }, icon('refresh'), tr('Refresh'));
+    this.el = page(topbar(ctx, tr('Usage'), h('span.grow'), this.refreshBtn), h('section', h('h2', tr('Limits')), this.limits), this.body);
+    this.off = on('usage', () => this.renderLimits());
+    this.renderLimits();
+    this.load();
   }
-  return l.resets ? tr('resets {when}', { when: l.resets }) : '';
-}
 
-/** One limit as a labelled bar. */
-function meter(l, { compact = false } = {}) {
-  const used = Math.max(0, Math.min(100, l.used));
-  return h(
-    `div.u-meter.${level(used)}${compact ? '.compact' : ''}`,
-    { title: `${limitName(l)}: ${tr('{n}% used', { n: Math.round(used) })}${resetText(l) ? ` · ${resetText(l)}` : ''}` },
-    h('span.u-name', limitName(l)),
-    h('span.u-bar', h('span.u-fill', { style: { width: `${used}%` } })),
-    h('span.u-pct', `${Math.round(used)}%`),
-    compact ? null : h('span.u-reset', resetText(l)),
-  );
-}
-
-function contextMeter(c) {
-  const used = Math.max(0, Math.min(100, c.used));
-  return h(
-    `div.u-meter.ctx.${level(used)}`,
-    { title: tr('Context window: {n}% full', { n: Math.round(used) }) },
-    h('span.u-name', tr('Context')),
-    h('span.u-bar', h('span.u-fill', { style: { width: `${used}%` } })),
-    h('span.u-pct', `${Math.round(used)}%`),
-  );
-}
-
-/** Read an agent's limits from its own usage view (it must be idle). */
-export async function checkUsage(target, btn) {
-  if (btn) {
-    btn.disabled = true;
-    btn.classList.add('busy');
+  destroy() {
+    this.dead = true;
+    this.off();
   }
-  try {
-    await post('/api/usage/check', target);
-  } catch (err) {
-    toast(err.message, { level: 'warn' });
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.classList.remove('busy');
+
+  async load() {
+    try {
+      const { rows } = await get(`/api/usage?days=${Math.max(...RANGES)}&offset=${new Date().getTimezoneOffset()}`);
+      this.rows = rows;
+    } catch (err) {
+      this.rows = [];
+      toastError(err);
     }
+    if (!this.dead) this.render();
   }
-}
 
-function checkButton(target, { label = true } = {}) {
-  const btn = h(
-    'button.btn.small.ghost.u-check',
-    { type: 'button', title: tr("Read the limits now: Vicar opens this agent's usage view for a moment"), onclick: () => checkUsage(target, btn) },
-    icon('refresh'),
-    label ? h('span', tr('Check')) : null,
-  );
-  return btn;
-}
+  async refresh() {
+    this.refreshBtn.disabled = true;
+    await Promise.all([this.load(), post('/api/usage/limits').then((r) => (state.usage = r.limits)).catch(toastError)]);
+    this.refreshBtn.disabled = false;
+    if (!this.dead) this.renderLimits();
+  }
 
-/**
- * The strip under a session's header: its context and its account's limits.
- * Returns an element that keeps itself up to date; call .dispose() when done.
- */
-export function usageStrip(getSession) {
-  const el = h('div.usage-strip', { hidden: true });
-  const render = () => {
-    const s = getSession();
-    if (!s?.agent) {
-      el.hidden = true;
-      return;
-    }
-    const u = usage();
-    const acc = accountFor(s.machine.id, s.agent);
-    const ctx = u.contexts?.[s.id];
-    const warning = u.warnings?.[s.id]?.text ?? acc?.warning?.text;
-    const checkable = u.checkable?.includes(s.agent);
-    const parts = [];
-    const chip = cacheChip(s.id);
-    if (ctx) parts.push(contextMeter(ctx));
-    for (const l of acc?.limits ?? []) parts.push(meter(l, { compact: true }));
-    if (warning) parts.push(h('span.u-warning', { title: warning }, warning));
-    // Nothing read yet is nothing to show: the limits dialog can read them.
-    if (!parts.length && !chip) {
-      el.hidden = true;
-      return;
-    }
-    el.hidden = false;
+  renderLimits() {
+    const many = state.fleet.tree.length > 1;
     clear(
-      el,
-      chip,
-      parts,
-      acc?.at ? h('span.faint.u-age', timeAgo(acc.at)) : null,
-      checkable && s.status !== 'working' && s.status !== 'blocked' ? checkButton({ session: s.id }, { label: !acc?.limits?.length }) : null,
-      h('button.btn.small.ghost', { type: 'button', title: tr('All usage limits'), onclick: () => openUsage() }, tr('All limits')),
+      this.limits,
+      state.usage.length
+        ? state.usage.map((a) => {
+            const limits = limitsOf(a.machineId, a.agent);
+            return h(
+              'article.card.limit-card',
+              h('div.card-head', agentBadge(a.agent), h('strong', agentName(a.agent)), a.plan ? h('span.tag', a.plan) : null, h('span.grow'), h('span.faint', [many ? a.machine : null, a.at ? timeAgo(a.at) : null].filter(Boolean).join(' · '))),
+              limits.map((l) => h('div.limit-line', h('span', l.name), meter(l.used / 100, l.name), h('span.num', `${Math.round(l.used)} %`), h('span.faint', resetText(l.resetsAt)))),
+              limits.length ? null : h('p.faint', a.error || tr('This account reports no limits.')),
+            );
+          })
+        : h('p.faint', tr('No limits known yet. They appear once an agent has worked, or with “Refresh”.')),
     );
-  };
-  const off = on(['usage', 'cache', 'fleet'], render);
-  const tick = setInterval(render, 30000);
-  el.dispose = () => {
-    off();
-    clearInterval(tick);
-  };
-  render();
-  return el;
-}
-
-/** Every account Vicar knows or could read: one entry per machine and agent. */
-function rows() {
-  const u = usage();
-  const byKey = new Map();
-  const sessions = allSessions().filter((s) => s.agent);
-  for (const s of sessions) {
-    const key = `${s.machine.id}/${s.agent}`;
-    if (!byKey.has(key)) byKey.set(key, { key, machineId: s.machine.id, machine: s.machine.label, kind: s.agent, sessions: [] });
-    byKey.get(key).sessions.push(s);
   }
-  for (const a of u.accounts) {
-    if (!byKey.has(a.key)) byKey.set(a.key, { key: a.key, machineId: a.machineId, machine: a.machine, kind: a.kind, sessions: [] });
-    byKey.get(a.key).account = a;
+
+  render() {
+    const since = new Date(Date.now() - (this.days - 1) * 86_400_000);
+    const first = [since.getFullYear(), since.getMonth() + 1, since.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    const rows = this.rows.filter((r) => r.day >= first);
+    const seg = (list, now, label, pick) => h('div.segmented', list.map((v) => h('button', { type: 'button', class: v === now ? 'on' : '', 'aria-pressed': String(v === now), onclick: () => (pick(v), this.render()) }, label(v))));
+    const total = (m) => sumBy(rows, () => 'all', m)[0]?.total ?? 0;
+    clear(
+      this.body,
+      h('div.usage-bar', h('h2.grow', tr('What was used')), seg(Object.keys(VALUE), this.measure, (m) => tr(VALUE[m]), (m) => (this.measure = m)), seg(RANGES, this.days, (n) => tr('Last {n} days', { n }), (n) => (this.days = n))),
+      h('div.figures', Object.keys(VALUE).map((m) => h('div', h('b', show(m, total(m))), h('span', m === 'cost' ? tr('at API prices, estimated') : tr(VALUE[m]))))),
+      rows.length ? this.chart(rows) : h('p.faint', tr('Nothing used in this time.')),
+      rows.length ? h('div.usage-tables', this.table(tr('By model'), rows, (r) => `${r.agent}\n${r.model || ''}`, (key) => [agentBadge(key.split('\n')[0]), key.split('\n')[1] || agentName(key.split('\n')[0])]), this.table(tr('By project'), rows, (r) => r.cwd, (cwd) => h('span', { title: cwd }, folderName(cwd)))) : null,
+      h('p.faint.usage-note', tr('A subscription is not charged these amounts. They show what the same work would cost at API prices.'), rows.some((r) => r.unpriced) ? ` ${tr('Some turns have no known price and are missing in the cost.')}` : ''),
+    );
   }
-  // The orchestrator's own agent, which is not one of your sessions.
-  const o = state.orchestrator;
-  if (o?.brainSession && o.brainKind) {
-    const machineId = o.brainSession.split('/')[0];
-    const key = `${machineId}/${o.brainKind}`;
-    if (!byKey.has(key)) byKey.set(key, { key, machineId, machine: state.fleet.tree.find((m) => m.id === machineId)?.label ?? machineId, kind: o.brainKind, sessions: [] });
-    byKey.get(key).orchestrator = true;
-  }
-  return [...byKey.values()].sort((a, b) => Number(Boolean(b.orchestrator)) - Number(Boolean(a.orchestrator)) || (b.account?.limits?.length ?? 0) - (a.account?.limits?.length ?? 0) || a.machine.localeCompare(b.machine));
-}
 
-/** How to read a row now: an idle session of that agent, or the orchestrator between turns. */
-function checkTarget(row) {
-  if (!usage().checkable?.includes(row.kind)) return null;
-  const idle = row.sessions.find((s) => s.status === 'idle' || s.status === 'done');
-  if (idle) return { session: idle.id };
-  if (row.orchestrator && !state.orchestrator.busy) return { orchestrator: true };
-  return null;
-}
-
-function accountCard(row, { compact = false } = {}) {
-  const acc = row.account;
-  const u = usage();
-  const target = checkTarget(row);
-  // Beside the conversation, one not read yet is a line, not a card.
-  if (compact && !acc?.limits?.length && !acc?.warning) {
-    return h('div.u-line', h('span.grow', agentName(row.kind), ' ', h('span.faint', row.machine)), target ? checkButton(target) : h('span.faint', { title: tr('Not read yet. Vicar can read them while one of its sessions is idle.') }, tr('not read')));
-  }
-  const contexts = row.sessions.map((s) => [s, u.contexts?.[s.id]]).filter(([, c]) => c);
-  const checkable = u.checkable?.includes(row.kind);
-  return h(
-    'div.u-account',
-    h(
-      'div.u-head',
-      h('strong', agentName(row.kind)),
-      h('span.faint', row.machine),
-      row.orchestrator ? h('span.badge', tr('Orchestrator')) : null,
-      acc?.plan && !compact ? h('span.badge', acc.plan) : null,
-      h('span.grow'),
-      acc?.at ? h('span.faint.u-age', timeAgo(acc.at)) : null,
-      target ? checkButton(target) : null,
-    ),
-    acc?.limits?.length
-      ? h('div.u-meters', acc.limits.map((l) => meter(l)))
-      : h(
-          'p.faint.u-none',
-          checkable
-            ? target
-              ? tr('Not read yet. "Check" opens its usage view for a moment.')
-              : tr('Not read yet. Vicar can read them while one of its sessions is idle.')
-            : tr('{agent} does not show its usage limits in the terminal.', { agent: agentName(row.kind) }),
-        ),
-    acc?.warning ? h('div.callout.warn.u-warn', acc.warning.text) : null,
-    contexts.length && !compact
-      ? h(
-          'div.u-contexts',
-          contexts.map(([s, c]) => h('div.u-ctx-row', h('span.u-ctx-name', sessionTitle(s)), contextMeter(c))),
-        )
-      : null,
-  );
-}
-
-/** The overview: every agent's account, for the orchestrator's side and the dialog. */
-export function usageOverview({ compact = false } = {}) {
-  const list = rows().filter((r) => !compact || r.account?.limits?.length || r.account?.warning || r.orchestrator || usage().checkable?.includes(r.kind));
-  if (!list.length) return h('p.faint.u-none', tr('No agents running.'));
-  return h(`div.u-overview${compact ? '.compact' : ''}`, list.map((r) => accountCard(r, { compact })));
-}
-
-/** The dialog with all limits. */
-export function openUsage() {
-  document.querySelector('.usage-backdrop')?.remove();
-  const body = h('div');
-  const render = () => clear(body, usageOverview());
-  const off = on(['usage', 'fleet', 'orchestrator'], render);
-  const close = () => {
-    off();
-    backdrop.remove();
-    document.removeEventListener('keydown', onKey);
-  };
-  const onKey = (ev) => ev.key === 'Escape' && close();
-  const backdrop = h(
-    'div.modal-backdrop.usage-backdrop',
-    { onclick: (ev) => ev.target === backdrop && close() },
-    h(
-      'div.dialog.usage-dialog',
-      { role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Usage limits') },
-      h('div.row', h('h4.grow', tr('Usage limits')), h('button.icon-btn', { type: 'button', onclick: close, 'aria-label': tr('Close') }, icon('close'))),
+  chart(rows) {
+    const days = perDay(rows, this.days, this.measure);
+    const agents = ORDER.filter((a) => rows.some((r) => r.agent === a));
+    const top = niceMax(Math.max(...days.map((d) => d.total)));
+    const label = (day) => new Date(`${day}T12:00`).toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+    const tip = h('div.chart-tip', { hidden: true });
+    const showTip = (d, col) => {
+      clear(tip, h('strong', show(this.measure, d.total)), h('span.faint', label(d.day)), agents.length > 1 ? agents.filter((a) => d.parts[a]).map((a) => h('span.tip-line', h(`i.key.s-${a}`), agentName(a), h('b', show(this.measure, d.parts[a])))) : null);
+      tip.hidden = false;
+      const x = col.offsetLeft + col.offsetWidth / 2;
+      tip.style.left = `${Math.max(tip.offsetWidth / 2, Math.min(x, plot.offsetWidth - tip.offsetWidth / 2))}px`;
+    };
+    const plot = h(
+      'div.chart-plot',
+      { onpointerleave: () => (tip.hidden = true) },
+      [1, 0.5].map((f) => h('div.grid-line', { style: { bottom: `${f * 100}%` } }, h('span', show(this.measure, top * f)))),
       h(
-        'p.faint.u-intro',
-        tr('What the agents show about their limits: per login (agent and machine) the 5-hour and weekly windows, and how full each session’s context is. Vicar reads them from the terminal; "Check" opens the agent’s usage view for a moment.'),
+        'div.cols',
+        days.map((d) => {
+          const col = h(
+            'button.col',
+            { type: 'button', 'aria-label': `${label(d.day)}: ${show(this.measure, d.total)}`, onpointerenter: () => showTip(d, col), onfocus: () => showTip(d, col), onblur: () => (tip.hidden = true) },
+            h('span.stack', { style: { height: `${(d.total / top) * 100}%` } }, agents.filter((a) => d.parts[a]).map((a) => h(`span.seg.s-${a}`, { style: { flexGrow: d.parts[a] / d.total } }))),
+          );
+          return col;
+        }),
       ),
-      body,
-    ),
-  );
-  document.addEventListener('keydown', onKey);
-  render();
-  document.body.append(backdrop);
+      tip,
+    );
+    const at = [0, Math.floor((days.length - 1) / 2), days.length - 1];
+    return h('figure.card.chart', h('figcaption', h('strong', `${tr(VALUE[this.measure])} ${tr('per day')}`), agents.length > 1 ? h('span.legend', agents.map((a) => h('span', h(`i.key.s-${a}`), agentName(a)))) : null), plot, h('div.chart-days', at.map((i) => h('span', label(days[i].day)))));
+  }
+
+  table(title, rows, of, name) {
+    const groups = sumBy(rows, of, this.measure);
+    const most = groups[0]?.total || 1;
+    const all = groups.reduce((n, g) => n + g.total, 0) || 1;
+    return h(
+      'section',
+      h('h3', title),
+      h('table.usage-table', h('tbody', groups.slice(0, 12).map((g) => h('tr', h('td', h('span.row-name', name(g.key))), h('td.bar-cell', h('span.bar', { style: { width: `${(g.total / most) * 100}%` } })), h('td.num', show(this.measure, g.total)), h('td.num.faint', `${Math.round((g.total / all) * 100)} %`))))),
+    );
+  }
 }

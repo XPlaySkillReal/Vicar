@@ -1,0 +1,27 @@
+# systemd unit for the Vicar host: runs the coding agents of this machine.
+#
+#   sudo cp deploy/vicar-host.service /etc/systemd/system/
+#   sudo systemctl edit vicar-host   # adjust User, WorkingDirectory, PATH
+#   sudo systemctl enable --now vicar-host
+#
+# The same user as in vicar.service. On other servers Vicar installs its host
+# itself (Settings -> Machines); this file is for the one Vicar runs on.
+
+[Unit]
+Description=Vicar host (coding agents and their threads)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vicar
+WorkingDirectory=/opt/vicar
+ExecStart=/usr/bin/env node host/bin/vicar-host.js run
+# Where claude, codex, agy and opencode are installed, and what they need:
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

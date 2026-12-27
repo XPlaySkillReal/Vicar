@@ -5,9 +5,9 @@ const stored = new Map();
 globalThis.sessionStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
 const { draftFiles, draftText, dropDraft, keepText, pruneDrafts } = await import('../web/js/drafts.js');
 
-const tree = (status, ...ids) => [{ id: 'm1', status, workspaces: [{ panes: ids.map((id) => ({ id })) }] }];
+const tree = (status, ...ids) => [{ id: 'm1', status, threads: ids.map((id) => ({ id })) }];
 
-test('a draft belongs to one session, survives a reload, and is gone once empty', () => {
+test('a draft belongs to one thread, survives a reload, and is gone once empty', () => {
   keepText('m1/p1', 'half a sentence');
   keepText('orchestrator', 'hello');
   assert.equal(draftText('m1/p1'), 'half a sentence');
@@ -19,7 +19,7 @@ test('a draft belongs to one session, survives a reload, and is gone once empty'
   assert.ok(!stored.has('vicar.draft.m1/p1'));
 });
 
-test('files stay attached per session until it is gone', () => {
+test('files stay attached per thread until it is gone', () => {
   const box = draftFiles('m1/p1');
   box.items.push({ id: 'f1', name: 'shot.png' });
   assert.equal(draftFiles('m1/p1'), box);
@@ -28,7 +28,7 @@ test('files stay attached per session until it is gone', () => {
   assert.deepEqual(draftFiles('m1/p1').items, []);
 });
 
-test('closed sessions lose their draft; a machine that is away and the orchestrator keep theirs', () => {
+test('deleted threads lose their draft; a machine that is away and the orchestrator keep theirs', () => {
   keepText('m1/p1', 'one');
   keepText('m1/p2', 'two');
   pruneDrafts(tree('offline'));

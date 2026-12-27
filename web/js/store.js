@@ -1,5 +1,6 @@
 // App state with keyed change notifications.
 
+import { get } from './api.js';
 import { tr } from './i18n.js';
 
 const listeners = new Map();
@@ -11,13 +12,10 @@ export const state = {
   machines: [],
   transcript: [],
   tasks: [],
-  questions: [], // agents waiting for an answer (see questions.js on the server)
   schedules: [], // tasks that run at a set time (schedules.js on the server)
   plans: [], // what the orchestrator planned for later (plans.js on the server)
   overlaps: [], // agents at work in the same checkout (overlap.js on the server)
-  later: [], // prompts waiting for an agent to finish (later.js on the server)
-  usage: null, // usage limits and contexts the agents show (usage.js on the server)
-  cache: {}, // session id -> until when Claude's prompt cache lives (cache.js on the server)
+  usage: [], // usage limits of the agents' accounts (fleet/usage.js on the server)
   devices: [], // phones with the Vicar app
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   souffleur: { fallback: null, proposed: 0 }, // what happened to the last task (souffleur.js on the server)
@@ -50,49 +48,41 @@ export function on(keys, fn) {
   return () => list.forEach((k) => listeners.get(k)?.delete(fn));
 }
 
-/** Flat list of all panes with agents, in sidebar order. */
-export function allSessions() {
-  const out = [];
-  for (const m of state.fleet.tree) {
-    for (const w of m.workspaces ?? []) {
-      for (const p of w.panes) out.push({ ...p, machine: m, workspace: w });
-    }
+/** Every thread with its machine, newest first; the orchestrator's own only when asked for. */
+export function allThreads({ own = false } = {}) {
+  return state.fleet.tree
+    .flatMap((machine) => machine.threads.filter((t) => own || !t.role).map((t) => ({ ...t, machine })))
+    .sort((a, b) => lastMoved(b) - lastMoved(a));
+}
+
+/** When you or the agent last did something in it; a new title does not count. */
+export const lastMoved = (t) => Math.max(t.lastTurnAt ?? 0, t.doneAt ?? 0, t.created ?? 0);
+
+export function findThread(id) {
+  for (const machine of state.fleet.tree) {
+    const t = machine.threads.find((x) => x.id === id);
+    if (t) return { ...t, machine };
   }
-  return out;
+  return null;
 }
 
-export function findSession(id) {
-  return allSessions().find((s) => s.id === id) ?? null;
+/** What it wants from you, in one word: waiting | working | error | done (not read yet) | idle. */
+export function threadState(t) {
+  if (t.status !== 'idle') return t.status;
+  if (t.unread) return t.lastState === 'error' ? 'error' : 'done';
+  return 'idle';
 }
 
-/** Names and badges come from the server's agent table (harnesses.js). */
-const preset = (agent) => state.boot?.presets?.harnesses?.[agent];
-const capitalize = (s) => s.replace(/^./, (c) => c.toUpperCase());
+export const STATE_LABEL = { waiting: 'needs you', working: 'working', error: 'stopped', done: 'done', idle: '' };
 
-export function glyph(agent) {
-  if (!agent) return '$_';
-  return preset(agent)?.glyph ?? capitalize(agent.slice(0, 2));
-}
-
-export function agentName(agent) {
-  return preset(agent)?.short ?? (agent ? capitalize(agent) : 'Shell');
-}
+const agentInfo = (id) => state.boot?.agents?.[id];
+export const glyph = (id) => agentInfo(id)?.glyph ?? '?';
+export const agentName = (id) => agentInfo(id)?.label ?? id ?? '';
+export const threadTitle = (t) => t.title || agentName(t.agent);
 
 /** A folder for display: the home directory becomes "~". */
-export function tildify(dir) {
-  return dir?.replace(/^\/(root|home\/[^/]+)/, '~');
-}
-
-/** The last part of a folder, unless it only repeats the workspace. */
-export function folderName(dir, workspace) {
-  const last = dir?.replace(/\/+$/, '').split('/').pop();
-  return last && last !== workspace ? last : null;
-}
-
-/** What a session is called: what it is about (topic.js on the server), else its name or agent. */
-export function sessionTitle(s) {
-  return s.topic || s.name || agentName(s.agent);
-}
+export const tildify = (dir) => dir?.replace(/^\/(root|home\/[^/]+)(?=\/|$)/, '~');
+export const folderName = (dir) => String(dir ?? '').split('/').filter(Boolean).pop() ?? '/';
 
 /** Which agent the orchestrator runs as, and where. */
 export function brainLabel() {
@@ -102,19 +92,18 @@ export function brainLabel() {
   if (srv?.brainError) return tr('Orchestrator agent not running');
   const o = state.settings?.orchestrator;
   if (!o) return null;
-  return o.agent && o.agent !== 'auto' ? (preset(o.agent)?.label ?? o.agent) : tr('Looking for an agent…');
+  return o.agent && o.agent !== 'auto' ? agentName(o.agent) : tr('Looking for an agent…');
 }
 
-/** The status to show: "done" is news only until you have read it. */
-export function shownStatus(s) {
-  if (s.unread) return 'done';
-  return s.status === 'done' ? 'idle' : s.status;
+/** The agents of a machine with their models, asked for once and again after a while. */
+const agentLists = new Map();
+export function agentsOf(machineId, { refresh = false } = {}) {
+  const hit = agentLists.get(machineId);
+  if (hit && !refresh && Date.now() - hit.at < 5 * 60_000) return hit.promise;
+  const promise = get(`/api/machines/${encodeURIComponent(machineId)}/agents${refresh ? '?refresh=1' : ''}`).then((r) => r.agents);
+  agentLists.set(machineId, { at: Date.now(), promise });
+  promise.then((list) => (agentLists.get(machineId).list = list)).catch(() => agentLists.delete(machineId));
+  return promise;
 }
-
-export const STATUS_LABEL = {
-  working: 'working',
-  blocked: 'needs you',
-  done: 'done',
-  idle: 'idle',
-  unknown: '',
-};
+/** What is known of an agent there without asking. */
+export const knownAgent = (machineId, id) => agentLists.get(machineId)?.list?.find((a) => a.id === id) ?? null;

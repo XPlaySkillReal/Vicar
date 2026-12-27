@@ -1,24 +1,24 @@
 // SshTransport against an in-process ssh2 server with throwaway keys. The
-// server forwards streamlocal channels to a fake herdr socket, the same way
-// OpenSSH does for `herdr --remote`.
+// server forwards streamlocal channels to the socket of a Vicar host, the way
+// OpenSSH does.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import ssh2 from 'ssh2';
-import { tempDir, fakeHerdr } from './helpers.js';
-import { SshTransport, HostKeyError } from '../src/herdr/transports.js';
-import { LiveTerminal } from '../src/herdr/terminal.js';
-import { herdrRequest } from '../src/herdr/rpc.js';
+import { tempDir } from './helpers.js';
+import { SshTransport, HostKeyError } from '../src/fleet/transports.js';
+import { HostClient } from '../src/fleet/host-client.js';
+import { Machine } from '../src/fleet/machine.js';
 import { sha256Fingerprint } from '../src/crypto.js';
-import { newKeyPair } from '../src/herdr/keypair.js';
+import { newKeyPair } from '../src/fleet/keypair.js';
 
 const { Server, utils } = ssh2;
 const dir = tempDir();
-const herdrSock = path.join(dir, 'herdr.sock');
+const hostSock = path.join(dir, 'host.sock');
+let up = true; // whether a host runs over there
 const hostKey = newKeyPair();
 const userKey = newKeyPair();
 const userPub = utils.parseKey(userKey.public);
@@ -40,30 +40,16 @@ function startSsh() {
         const session = accept();
         session.on('exec', (acceptExec, _reject, info) => {
           const stream = acceptExec();
-          // A session's live terminal: really run it.
-          if (info.command.includes('terminal session control')) {
-            const child = spawn('sh', ['-c', info.command], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-            stream.pipe(child.stdin);
-            child.stdout.pipe(stream, { end: false });
-            child.stderr.pipe(stream.stderr, { end: false });
-            child.on('close', (code) => {
-              stream.exit(code ?? 1);
-              stream.end();
-            });
-            return;
-          }
-          // Answer the discovery script like `herdr session list --json`.
-          if (info.command.includes('session list --json')) {
-            stream.write(JSON.stringify({ sessions: [{ name: 'default', default: true, running: true, socket_path: herdrSock }] }) + '\n');
-          }
+          // The script that looks for the host's socket.
+          if (info.command.includes('host.sock')) stream.write(`Welcome!\n${JSON.stringify({ socket: hostSock, up })}\n`);
           stream.exit(0);
           stream.end();
         });
       });
       client.on('openssh.streamlocal', (accept, reject, info) => {
-        if (info.socketPath !== herdrSock) return reject();
+        if (info.socketPath !== hostSock) return reject();
         const channel = accept();
-        const sock = net.createConnection(herdrSock);
+        const sock = net.createConnection(hostSock);
         channel.pipe(sock).pipe(channel);
         sock.on('error', () => channel.end());
       });
@@ -73,8 +59,28 @@ function startSsh() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-test('SSH transport: host key trust, key and password auth, herdr over streamlocal', async () => {
-  const herdr = await fakeHerdr(herdrSock, { ping: () => ({ type: 'pong', version: 'test' }) });
+/** Just enough of a host: it says hello, with one thread. */
+async function fakeHost() {
+  fs.rmSync(hostSock, { force: true });
+  const open = new Set();
+  const server = net.createServer((sock) => {
+    open.add(sock);
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      for (const line of String(d).split('\n').filter(Boolean)) {
+        const { id, method } = JSON.parse(line);
+        sock.write(`${JSON.stringify({ id, result: method === 'hello' ? { version: 'test', threads: [{ id: 't_1', status: 'idle' }], limits: [] } : true })}\n`);
+      }
+    });
+  });
+  await new Promise((r) => server.listen(hostSock, r));
+  const drop = () => open.forEach((s) => s.destroy());
+  return { drop, close: () => (drop(), server.close()) };
+}
+
+test('SSH transport: host key trust, key and password auth, the host over streamlocal', async () => {
+  const host = await fakeHost();
+  const hello = async (t) => (await new HostClient(await t.open()).call('hello')).version;
   const server = await startSsh();
   const port = server.address().port;
   const base = { host: '127.0.0.1', port, username: 'dev' };
@@ -90,14 +96,17 @@ test('SSH transport: host key trust, key and password auth, herdr over streamloc
     // Trusted + password.
     const pw = new SshTransport({ ...base, hostKey: hostFingerprint, auth: { type: 'password', password: 'letmein-123' } });
     await pw.connect();
-    assert.equal(pw.socketPath, herdrSock);
-    assert.deepEqual(await herdrRequest(() => pw.open(), 'ping'), { type: 'pong', version: 'test' });
+    assert.equal(await hello(pw), 'test');
+    assert.equal(pw.socketPath, hostSock);
+    up = false;
+    await assert.rejects(pw.open(), (err) => err.code === 'NO_HOST');
+    up = true;
     pw.close();
 
     // Trusted + a Vicar key resolved from the vault.
     const vk = new SshTransport({ ...base, hostKey: hostFingerprint, auth: { type: 'vicar-key', keyName: 'default' } }, { resolveKey: () => ({ privateKey: userKey.private }) });
     await vk.connect();
-    assert.equal((await herdrRequest(() => vk.open(), 'ping')).type, 'pong');
+    assert.equal(await hello(vk), 'test');
     vk.close();
 
     // Wrong password.
@@ -105,7 +114,7 @@ test('SSH transport: host key trust, key and password auth, herdr over streamloc
     await assert.rejects(bad.connect(), /authentication failed/);
   } finally {
     server.close();
-    await herdr.close();
+    host.close();
   }
 });
 
@@ -135,41 +144,27 @@ test('a new key can be read back, also when ssh2 first writes one that cannot', 
   assert.equal(newKeyPair('', () => made.shift()), good);
 });
 
-test('a live terminal over SSH: frames, input and a clean end', async () => {
-  // A herdr that sends back every line it gets as a frame.
-  fs.writeFileSync(
-    path.join(dir, 'herdr'),
-    `#!/bin/sh
-echo "{\\"type\\":\\"terminal.frame\\",\\"bytes\\":\\"$(printf '%s' "$*|$HERDR_SOCKET_PATH" | base64 -w0)\\"}"
-while read -r line; do echo "{\\"type\\":\\"terminal.frame\\",\\"bytes\\":\\"$(printf '%s' "$line" | base64 -w0)\\"}"; case "$line" in *bye*) echo '{"type":"terminal.closed","reason":"over"}'; exit 0;; esac; done
-`,
-    { mode: 0o755 },
-  );
+test('a server over SSH: online with its threads, "missing" without the app, and back by itself', async () => {
+  const host = await fakeHost();
   const server = await startSsh();
-  const transport = new SshTransport({ host: '127.0.0.1', port: server.address().port, username: 'dev', hostKey: hostFingerprint, auth: { type: 'password', password: 'letmein-123' } });
+  const m = new Machine({ id: 'box', label: 'box', kind: 'ssh', host: '127.0.0.1', port: server.address().port, username: 'dev', hostKey: hostFingerprint, auth: { type: 'password', password: 'letmein-123' } });
+  const is = (status) => (m.status === status ? null : new Promise((r) => m.on('status', () => m.status === status && r())));
   try {
-    await transport.connect();
-    const frames = [];
-    const ended = await new Promise((resolve) => {
-      const term = new LiveTerminal({
-        machine: { transport, call: async () => ({}) },
-        paneId: 'w1:p1',
-        size: { cols: 90, rows: 20 },
-        onData: (data) => {
-          frames.push(Buffer.from(data, 'base64').toString());
-          if (frames.length === 1) {
-            term.input('grüße');
-            term.input('bye');
-          }
-        },
-        onClosed: resolve,
-      });
-      term.start();
-    });
-    assert.deepEqual(frames, [`terminal session control w1:p1 --cols 90 --rows 20|${herdrSock}`, '{"type":"terminal.input","text":"grüße"}', '{"type":"terminal.input","text":"bye"}']);
-    assert.equal(ended.reason, 'over');
+    up = false;
+    m.start();
+    await is('missing');
+    up = true;
+    m.kick();
+    await is('online');
+    assert.deepEqual([...m.threads.keys()], ['t_1']);
+    host.drop();
+    await is('offline');
+    assert.deepEqual([...m.threads.keys()], ['t_1'], 'its threads stay in sight');
+    m.kick();
+    await is('online');
   } finally {
-    transport.close();
-    await new Promise((r) => server.close(r));
+    m.stop();
+    server.close();
+    host.close();
   }
 });

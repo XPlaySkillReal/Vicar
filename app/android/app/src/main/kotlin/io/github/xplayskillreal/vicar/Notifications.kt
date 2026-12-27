@@ -39,7 +39,7 @@ object Notifications {
         )
     }
 
-    /** Opens the app, at a Vicar view ("#/s/…") if given. */
+    /** Opens the app, at a Vicar view ("#/t/…") if given. */
     fun openApp(ctx: Context, view: String?, requestCode: Int): PendingIntent {
         val intent = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -69,7 +69,7 @@ object Notifications {
         if (!nm.areNotificationsEnabled()) return
         val attention = kind == "attention"
         val session = ev.optString("session").takeIf { it.isNotEmpty() && !ev.isNull("session") }
-        val view = if (session != null) "#/s/" + Uri.encode(session) else "#/"
+        val view = if (session != null) "#/t/" + Uri.encode(session) else "#/"
         val title = ev.optString("title", "Vicar")
         val body = ev.optString("body")
         val b = NotificationCompat.Builder(ctx, if (attention) CH_ATTENTION else CH_DONE)

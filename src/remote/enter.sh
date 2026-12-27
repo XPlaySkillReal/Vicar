@@ -1,6 +1,6 @@
 #!/bin/bash
-# Opens a shell for an agent that runs here, on Vicar's machine, but works on
-# another one: enter.sh <remote's folder in data/remote> <folder over there>
+# Starts an agent (or a shell) that runs here, on Vicar's machine, but works on
+# another one: enter.sh <remote's folder in data/remote> <folder over there> [command ...]
 #
 # The shell sees a file system of its own (user and mount namespace, no root
 # needed): this machine's programs and home folder, so the agent and its
@@ -18,7 +18,7 @@ self=$(readlink -f "$0")
 fail() { echo "vicar: $*" >&2; sleep 3; exit 1; }
 
 if [ "${1:-}" != --inside ]; then
-  [ $# -eq 2 ] || fail "usage: enter.sh <remote folder> <folder>"
+  [ $# -ge 2 ] || fail "usage: enter.sh <remote folder> <folder> [command ...]"
   export VICAR_UID=$(id -u) VICAR_GID=$(id -g)
   # The SSH key stays with an ssh-agent, which ends with this shell. The agent
   # can sign in over there, but cannot read or copy the key.
@@ -145,4 +145,10 @@ mount -o remount,bind,ro /
 
 export SHELL=/run/vicar/bin/bash
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$PATH"
-exec unshare --user --map-user="$VICAR_UID" --map-group="$VICAR_GID" -- /run/vicar/real/bash --rcfile /run/vicar/rc -i
+if [ $# -gt 3 ]; then
+  shift 3
+  set -- "$@"
+else
+  set -- /run/vicar/real/bash --rcfile /run/vicar/rc -i
+fi
+exec unshare --user --map-user="$VICAR_UID" --map-group="$VICAR_GID" -- "$@"

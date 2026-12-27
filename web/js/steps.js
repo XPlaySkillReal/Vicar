@@ -3,7 +3,7 @@
 import { tr } from './i18n.js';
 
 // Steps that only look: worth a line of their own only if nothing else happened.
-const LOOKS = new Set(['list_sessions', 'list_machines', 'read_session', 'wait_for_session', 'recall', 'list_tasks', 'usage_limits']);
+const LOOKS = new Set(['list_threads', 'read_thread', 'thread_changes', 'wait_for_thread', 'recall', 'list_tasks', 'usage_limits', 'card']);
 
 /** What a reply did, in one line: the step under way, else what failed or changed something. */
 export function stepsLine(tools, label) {

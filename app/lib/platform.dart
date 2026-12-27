@@ -117,7 +117,7 @@ class NativeBridge {
     return 'iPhone';
   }
 
-  /// A Vicar view a tapped notification wants to show ("#/s/…"), once.
+  /// A Vicar view a tapped notification wants to show ("#/t/…"), once.
   Future<String?> takeOpen() async => Platform.isAndroid ? _channel.invokeMethod<String>('takeOpen') : null;
 
   /// A vicar://pair link the app was opened with, once.

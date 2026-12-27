@@ -31,7 +31,7 @@ export const dropNotes = (id) => keepText(key(id), '');
 export function reviewPrompt(notes) {
   const sorted = [...notes].sort((a, b) => a.path.localeCompare(b.path) || (a.n ?? 0) - (b.n ?? 0));
   const items = sorted.map((c, i) => {
-    const where = `${c.path}${c.n ? `:${c.n}` : ''}${c.op === '-' ? ` (${tr('removed line')})` : ''}${c.commit ? ` (commit ${c.commit})` : ''}`;
+    const where = `${c.path}${c.n ? `:${c.n}` : ''}${c.op === '-' ? ` (${tr('removed line')})` : ''}${c.commit && !c.commit.startsWith('turn:') ? ` (commit ${c.commit})` : ''}`;
     const line = c.text?.trim() ? `\n   > ${c.text.trim().slice(0, 200)}` : '';
     return `${i + 1}. ${where}${line}\n   ${c.note.replace(/\n/g, '\n   ')}`;
   });

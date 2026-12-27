@@ -6,7 +6,7 @@
 //              how your setup is). Small, capped, at the start of every
 //              conversation; changes follow as they happen.
 //   atlas      projects: which folder on which machine, which agents you use
-//              there. Learned deterministically from what happens in herdr.
+//              there. Learned deterministically from the threads.
 //   playbooks  short procedures learned from experience. One index line each
 //              at the start of a conversation; the steps come via `recall`.
 //   notes      anything else worth keeping; shown when your words touch them.

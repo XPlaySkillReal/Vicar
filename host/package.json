@@ -1,0 +1,16 @@
+{
+  "name": "vicar-host",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Runs on every server Vicar works with: starts the coding agents there, keeps their threads and talks to Vicar over a local socket.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "vicar-host": "bin/vicar-host.js" },
+  "engines": { "node": ">=20.11" },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
+    "@anthropic-ai/sdk": "^0.93.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.0.0"
+  }
+}

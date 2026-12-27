@@ -15,7 +15,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
-import { sessionLabel } from './herdr/topic.js';
+import { sessionLabel } from './orchestrator/agents.js';
+import { askTitle, choicesOf } from './fleet/asks.js';
 import { httpError, sendFile } from './http/http.js';
 import { lanAddresses } from './tls.js';
 import { tr } from '../web/js/i18n.js';
@@ -31,7 +32,7 @@ export function androidApk() {
   return ANDROID_APKS.find((f) => fs.existsSync(f)) ?? null;
 }
 
-export function setupPhones({ r, devices, notifier, auth, questions, orchestrator, hub, tls, vault }) {
+export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls, vault }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
   function deviceList() {
@@ -165,21 +166,20 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
     return { ok: true };
   });
 
-  // Agents' questions: one notification per waiting session, updated when the
-  // question changes and removed when it is answered or gone.
-  const shown = new Map(); // sessionId -> what was sent
-  questions.on('change', () => {
-    const now = new Map(questions.list().map((q) => [q.sessionId, q]));
+  // What agents ask: one notification per thread, changed when it asks
+  // something else and removed when that is answered or gone.
+  const shown = new Map(); // session id -> id of the ask
+  fleet.on('change', () => {
+    const now = new Map(fleet.asks().map((a) => [a.session.id, a]));
     for (const id of [...shown.keys()]) {
       if (now.has(id)) continue;
       shown.delete(id);
       notifier.clear(`q:${id}`);
     }
-    for (const [id, q] of now) {
-      const sig = JSON.stringify([q.id, q.title, q.options.map((o) => o.label)]);
-      if (shown.get(id) === sig) continue;
-      shown.set(id, sig);
-      notifier.send(questionEvent(q));
+    for (const [id, a] of now) {
+      if (shown.get(id) === a.item.id) continue;
+      shown.set(id, a.item.id);
+      notifier.send(askEvent(a));
     }
   });
 
@@ -212,48 +212,36 @@ export function setupPhones({ r, devices, notifier, auth, questions, orchestrato
 
   // The orchestrator answered (a request, or an event it was told about).
   orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
-    if (state !== 'done' || kind === 'maintenance' || !text?.trim()) return;
+    if (state !== 'done' || !text?.trim()) return;
     if (orchestrator.question?.entry === id) return; // the phone has the question itself
     notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(text), asked: kind !== 'event' });
   });
 
   return {
-    /** From the fleet's agent-status handler, with the task it settled (if any). */
-    agentStatus(session, from, to, task) {
-      if (from !== 'working' || orchestrator.brain.sessionId() === session.id) return;
+    /** A turn of an agent is over, with the task it settled (if any). */
+    turnEnded(session, { state, error }, task) {
+      if (state === 'interrupted') return;
       const label = sessionLabel(session);
-      if (task?.state === 'done') {
-        notifier.send({ kind: 'tasks', key: `t:${task.id}`, title: tr('{label} finished its task', { label }), body: task.text, session: session.id });
-      } else if (to === 'done') {
-        notifier.send({ kind: 'agents', key: `a:${session.id}`, title: tr('{label} is done', { label }), body: tr('on {machine}', { machine: session.machine }), session: session.id });
-      }
+      const done = state === 'done';
+      if (task) notifier.send({ kind: 'tasks', key: `t:${task.id}`, title: done ? tr('{label} finished its task', { label }) : tr('{label} stopped with an error', { label }), body: done ? task.text : (error ?? ''), session: session.id });
+      else notifier.send({ kind: 'agents', key: `a:${session.id}`, title: done ? tr('{label} is done', { label }) : tr('{label} stopped with an error', { label }), body: done ? tr('on {machine}', { machine: session.machine }) : (error ?? ''), session: session.id });
     },
     deviceList,
   };
 }
 
-function questionEvent(q) {
-  const choices = q.options
-    .map((o, option) => ({ label: o.action && o.label === 'Submit' ? tr('Submit') : o.label, option, free: o.free }))
-    .filter((c) => !c.free);
-  // What it is about in a line or two: the first text or command, not a whole diff.
-  const about = (q.blocks ?? []).find((b) => b.kind !== 'diff');
-  const firstLines = (text) => text.split('\n').filter(Boolean).slice(0, 2).join('\n');
-  const detail = about ? (about.kind === 'answers' ? about.pairs.map(([k, v]) => `${k}: ${v}`).join('\n') : firstLines(about.text)) : firstLines(q.detail ?? '');
-  const step = q.step?.of > 1 && q.step.at ? `${tr('Question {at} of {of}', q.step)}: ` : '';
+function askEvent({ session, item, role }) {
+  const choices = choicesOf(item);
+  const detail = item.kind === 'approval' ? String(item.detail ?? '').split('\n').filter(Boolean).slice(0, 2).join('\n') : '';
   return {
     kind: 'attention',
-    key: `q:${q.sessionId}`,
-    title: q.orchestrator ? tr('Vicar needs your answer') : tr('{label} on {machine} needs your answer', { label: q.label, machine: q.machine }),
-    body: [`${step}${q.title}`, about?.kind === 'text' ? plain(detail) : detail].filter(Boolean).join('\n'),
-    session: q.sessionId,
-    // Android shows up to three buttons; with more choices, or options to
-    // tick together, the app opens instead. An option that wants your own
-    // text is answered in the app.
-    actions:
-      !q.multi && choices.length && choices.length <= 3
-        ? choices.map(({ label, option }) => ({ label: label.slice(0, 40), answer: { session: q.sessionId, option, id: q.id } }))
-        : [],
+    key: `q:${session.id}`,
+    title: role ? tr('Vicar needs your answer') : tr('{label} on {machine} needs your answer', { label: sessionLabel(session), machine: session.machine }),
+    body: [askTitle(item), detail].filter(Boolean).join('\n'),
+    session: session.id,
+    // Android shows up to three buttons; with more choices, or several
+    // questions at once, the app opens instead.
+    actions: choices.length <= 3 ? choices.map(({ label }, option) => ({ label: label.slice(0, 40), answer: { session: session.id, option, id: item.id } })) : [],
   };
 }
 

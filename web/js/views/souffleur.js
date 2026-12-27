@@ -31,7 +31,7 @@ const draft = { text: '', target: 'auto', off: new Set(), extra: new Set(), busy
 
 // --- the switch outside this view ------------------------------------------------------
 
-/** What Claude sessions get right now: { on, warn, text }. */
+/** What Claude threads get right now: { on, warn, text }. */
 export function souffleurStatus() {
   const enabled = state.settings?.souffleur?.orchestrator === true;
   const fallback = enabled ? state.souffleur?.fallback : null;
@@ -39,7 +39,7 @@ export function souffleurStatus() {
     on: enabled,
     warn: Boolean(fallback),
     text: fallback ? tr('On, but the last task was sent as written') : enabled ? tr('Claude gets improved prompts') : tr('Claude gets standard prompts'),
-    title: fallback ? tr('Why: {reason}', { reason: fallback.reason }) : tr('Whether tasks from the orchestrator to Claude sessions go through your prompt rules first'),
+    title: fallback ? tr('Why: {reason}', { reason: fallback.reason }) : tr('Whether tasks from the orchestrator to Claude threads go through your prompt rules first'),
   };
 }
 
@@ -112,12 +112,11 @@ export class SouffleurView {
     this.body = h('div.page-inner.sf');
     this.tabs = h('nav.sf-tabs', { 'aria-label': 'Souffleur' });
     this.el = h(
-      'section.main',
-      { style: { flex: 1, minHeight: 0 } },
+      'section.view',
       h(
-        'header.topbar',
+        'header.bar',
         h('button.icon-btn.menu-btn', { onclick: ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-        h('div.grow', h('h1', 'Souffleur'), h('div.sub.hide-narrow', tr('Gives your agents the right words.'))),
+        h('div.grow', h('h1.bar-title', 'Souffleur'), h('div.sub.hide-narrow', tr('Gives your agents the right words.'))),
         act(tr('Souffleur settings'), 'settings', () => this.settings()),
       ),
       this.tabs,
