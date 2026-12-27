@@ -504,6 +504,40 @@ summary::-webkit-details-marker {
   padding: 6px 10px;
 }
 
+.side-server,
+.dialog .side-server,
+.side-folder,
+.dialog .side-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px 2px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.side-folder,
+.dialog .side-folder {
+  gap: 6px;
+  padding-top: 5px;
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.side-folder .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.side-folder span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .thread-row {
   position: relative;
   border-radius: 9px;

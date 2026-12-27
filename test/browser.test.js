@@ -177,6 +177,27 @@ test('a plan is a card; carried out in a new thread, that one opens', opts, asyn
   await until(() => b.ev(`document.querySelectorAll('.thread-list .thread-row').length === 3`));
 });
 
+test('the sidebar: active threads by server and folder; one put aside is an earlier session', opts, async () => {
+  const id = await world.thread({ title: 'Put aside' });
+  const row = `[...document.querySelectorAll('.thread-list .thread-row')].find((x) => x.textContent.includes('Put aside'))`;
+  const under = () => b.ev(`((r) => r && [r.closest('.side-section').querySelector('h2, summary').textContent, r.closest('.side-place').querySelector('h3').textContent, r.parentElement.querySelector('h4').textContent].join('|'))(${row})`);
+  await until(under);
+  const [section, server, folder] = (await under()).split('|');
+  assert.match(section, /^Active/);
+  assert.ok(server && folder);
+  const settle = (settled) => b.ev(`fetch('/api/threads/' + encodeURIComponent(${JSON.stringify(id)}), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"settled":${settled}}' }).then((r) => r.status)`);
+  assert.equal(await settle(true), 200);
+  await until(() => b.ev(`!${row}`));
+  await b.ev(`document.querySelector('details.side-section summary').click()`);
+  await until(async () => (await under())?.startsWith('Earlier sessions'));
+  await b.ev(`document.querySelector('details.side-section summary').click()`);
+  await until(() => b.ev(`!${row}`));
+  assert.equal(await settle(false), 200);
+  await until(async () => (await under())?.startsWith('Active'));
+  await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+  await until(() => b.ev(`!${row}`));
+});
+
 test('messages for a busy agent wait in line; a subagent has a view of its own', opts, async () => {
   const id = await world.thread({ title: 'Long work' });
   await until(() => b.ev(`document.querySelectorAll('.thread-list .thread-row').length === 4`));

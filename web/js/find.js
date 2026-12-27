@@ -1,7 +1,7 @@
 // Finding a thread: the sidebar's search, the quick switcher and the jump to
 // the next one that needs you.
 
-import { state, threadState } from './store.js';
+import { folderName, state, threadState, tildify } from './store.js';
 
 /** Every word has to be somewhere in what names a thread. */
 export function matches(query, fields) {
@@ -40,9 +40,33 @@ export function nextNeeding(threads, current = state.view.id) {
   return next && next.id !== current ? next : null;
 }
 
-/** The sidebar's sections, in order. */
+/** The sidebar's sections, in order: what asks you, what is active, what you put aside. */
 export function groupThreads(threads) {
-  const out = { waiting: [], working: [], recent: [], settled: [] };
-  for (const t of threads) out[t.status === 'idle' ? (t.settled ? 'settled' : 'recent') : t.status].push(t);
+  const out = { waiting: [], active: [], past: [] };
+  for (const t of threads) out[t.status === 'waiting' ? 'waiting' : t.status === 'idle' && t.settled ? 'past' : 'active'].push(t);
   return out;
+}
+
+/**
+ * Threads or earlier conversations by server and folder, both by name; within
+ * a folder they keep their order: [{ machine, folders: [{ cwd, name, items }] }].
+ */
+export function byPlace(items) {
+  const machines = new Map();
+  for (const it of items) {
+    if (!machines.has(it.machine.id)) machines.set(it.machine.id, { machine: it.machine, folders: new Map() });
+    const { folders } = machines.get(it.machine.id);
+    if (!folders.has(it.cwd)) folders.set(it.cwd, { cwd: it.cwd, name: folderName(it.cwd), items: [] });
+    folders.get(it.cwd).items.push(it);
+  }
+  const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  return [...machines.values()]
+    .map(({ machine, folders }) => {
+      const list = [...folders.values()];
+      const names = list.map((f) => f.name);
+      // Two folders of the same name are told apart by their path.
+      for (const f of list) if (names.filter((n) => n === f.name).length > 1) f.name = tildify(f.cwd);
+      return { machine, folders: list.sort((a, b) => byName(a.name, b.name)) };
+    })
+    .sort((a, b) => byName(a.machine.label, b.machine.label) || byName(a.machine.id, b.machine.id));
 }

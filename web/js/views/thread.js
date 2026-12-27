@@ -246,7 +246,7 @@ export class ThreadView {
       (close) =>
         [
           menuItem({ label: tr('Rename'), icon: 'edit', run: () => (close(), askRenameThread(this.id)) }),
-          menuItem({ label: t.settled ? tr('Move back to recent') : tr('Mark as settled'), icon: 'archive', disabled: t.status !== 'idle', run: () => (close(), put(url(this.id), { settled: !t.settled }).catch(toastError)) }),
+          menuItem({ label: t.settled ? tr('Make it active') : tr('Move to earlier sessions'), icon: 'archive', disabled: t.status !== 'idle', run: () => (close(), put(url(this.id), { settled: !t.settled }).catch(toastError)) }),
           menuItem({ label: tr('New thread in this folder'), icon: 'plus', run: () => (close(), this.ctx.navigate(`#/new?${new URLSearchParams({ machine: t.machine.id, cwd: t.cwd, agent: t.agent })}`)) }),
           menuItem({ label: tr('When it is done…'), icon: 'branch', run: () => (close(), import('./automations.js').then((m) => m.askChain({ thread: this.id }))) }),
           menuItem({ label: tr('Compact the context'), icon: 'archive', disabled: t.status !== 'idle' || !t.session, run: () => (close(), call('/compact')) }),

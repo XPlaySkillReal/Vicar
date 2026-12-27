@@ -82,7 +82,7 @@ Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), sin
 
 ## The web UI
 
-Plain ES modules without a build step. `store.js` holds the state, `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message.
+Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message.
 
 ## Orchestrator
 

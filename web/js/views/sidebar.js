@@ -1,9 +1,9 @@
-// The list of threads: what needs you, what works, what was last, and what is
-// put aside. The orchestrator stands above them all.
+// The list of threads: what needs you, what is active, and what you put aside,
+// by server and folder. The orchestrator stands above them all.
 
 import { h, clear, icon, debounce, duration } from '../dom.js';
 import { post, put } from '../api.js';
-import { groupThreads, matches, threadFields } from '../find.js';
+import { byPlace, groupThreads, matches, threadFields } from '../find.js';
 import { menuItem, menuLine, popover } from '../menu.js';
 import { allThreads, findThread, folderName, inApp, lastMoved, on, state, threadState, threadTitle } from '../store.js';
 import { toast, toastError } from '../toast.js';
@@ -11,7 +11,7 @@ import { agentBadge } from './parts.js';
 import { askDeleteThread, askRenameThread } from './thread-dialogs.js';
 import { tr } from '../i18n.js';
 
-const RECENT = 25; // more on request
+const SHOWN = 25; // active threads; more on request
 const PAGES = [
   ['usage', 'Usage', 'chart'],
   ['automations', 'Automations', 'clock'],
@@ -33,7 +33,7 @@ export class Sidebar {
   constructor({ navigate, openSettings, quickSwitch, onUnlock }) {
     Object.assign(this, { navigate, openSettings, onUnlock });
     this.showAll = false;
-    this.showSettled = false;
+    this.showPast = false;
     this.search = h('input.side-search', { type: 'search', placeholder: tr('Search threads'), 'aria-label': tr('Search threads'), oninput: debounce(() => this.render(), 100), onkeydown: (ev) => ev.key === 'Escape' && this.search.value && (ev.stopPropagation(), (this.search.value = ''), this.render()) });
     this.orch = h('button.thread-row.orch-row', { type: 'button', onclick: () => navigate('#/') });
     this.list = h('div.thread-list');
@@ -69,17 +69,16 @@ export class Sidebar {
     const all = allThreads().filter((t) => !q || matches(q, threadFields(t)));
     const g = groupThreads(all);
     const section = (title, threads, more) => (threads.length ? h('section.side-section', { 'aria-label': title }, h('h2', title, h('span', String(threads.length))), threads.map((t) => this.row(t)), more) : null);
-    const recent = q || this.showAll ? g.recent : g.recent.slice(0, RECENT);
+    const active = q || this.showAll ? g.active : g.active.filter((t, i) => i < SHOWN || t.status === 'working');
     const machines = state.fleet.tree.filter((m) => m.status !== 'online' && m.kind !== 'remote');
     const top = this.list.scrollTop;
     clear(
       this.list,
       section(tr('Needs you'), g.waiting),
-      section(tr('Working'), g.working),
-      section(tr('Recent'), recent, recent.length < g.recent.length ? h('button.link', { type: 'button', onclick: () => ((this.showAll = true), this.render()) }, tr('Show {n} more', { n: g.recent.length - recent.length })) : null),
-      g.settled.length
-        ? h('details.side-section', { open: this.showSettled || Boolean(q), ontoggle: (ev) => (this.showSettled = ev.target.open) }, h('summary', tr('Settled'), h('span', String(g.settled.length)), icon('chevron')), this.showSettled || q ? g.settled.map((t) => this.row(t)) : null)
+      g.active.length
+        ? h('section.side-section', { 'aria-label': tr('Active') }, h('h2', tr('Active'), h('span', String(g.active.length))), this.places(active), active.length < g.active.length ? h('button.link', { type: 'button', onclick: () => ((this.showAll = true), this.render()) }, tr('Show {n} more', { n: g.active.length - active.length })) : null)
         : null,
+      this.past(g.past, q),
       all.length ? null : h('div.side-empty', q ? tr('Nothing found.') : [h('p', tr('No threads yet.')), h('button.btn.small', { type: 'button', onclick: () => this.navigate('#/new') }, icon('plus'), tr('New thread'))]),
       machines.length ? h('section.side-section', h('h2', tr('Machines')), machines.map((m) => h('button.side-machine', { type: 'button', title: m.error ?? '', onclick: () => this.openSettings('machines') }, h(`span.dot.${m.status}`), h('span.grow', m.label), h('span.faint', m.status === 'connecting' ? tr('Connecting…') : m.status === 'missing' ? tr('Set up') : tr('offline'))))) : null,
     );
@@ -87,14 +86,44 @@ export class Sidebar {
     const waiting = g.waiting.length + (state.orchestrator?.confirms?.length ?? 0) + (state.orchestrator?.question ? 1 : 0);
     document.title = waiting ? `(${waiting}) Vicar` : 'Vicar';
     // On a phone the list is behind the menu button: it says so there.
-    document.getElementById('root').dataset.news = waiting ? 'waiting' : g.recent.some((t) => t.unread) ? 'done' : '';
+    document.getElementById('root').dataset.news = waiting ? 'waiting' : g.active.some((t) => t.unread) ? 'done' : '';
   }
 
-  row(t) {
+  /** Threads under their server and folder. */
+  places(threads) {
+    return byPlace(threads).map(({ machine, folders }) =>
+      h(
+        'div.side-place',
+        { role: 'group', 'aria-label': machine.label },
+        h('h3.side-server', h(`span.dot.${machine.status}`), machine.label),
+        folders.map((f) => h('div', { role: 'group', 'aria-label': f.name }, h('h4.side-folder', { title: f.cwd }, icon('folder'), h('span', f.name)), f.items.map((t) => this.row(t, { placed: true })))),
+      ),
+    );
+  }
+
+  /** What you put aside, and the way to conversations from outside of Vicar. */
+  past(threads, q) {
+    const open = this.showPast || Boolean(q && threads.length);
+    if (q && !threads.length) return null;
+    const toggle = (ev) => {
+      if (ev.target.open === open) return; // it was drawn that way
+      this.showPast = ev.target.open;
+      this.render();
+    };
+    return h(
+      'details.side-section',
+      { open, ontoggle: toggle },
+      h('summary', tr('Earlier sessions'), threads.length ? h('span', String(threads.length)) : null, icon('chevron')),
+      open ? [this.places(threads), h('button.link', { type: 'button', onclick: () => import('./past.js').then((m) => m.askPast({ navigate: this.navigate })) }, tr('From outside of Vicar…'))] : null,
+    );
+  }
+
+  /** `placed`: its server and folder stand above it. */
+  row(t, { placed = false } = {}) {
     const st = threadState(t);
     const active = state.view.kind === 'thread' && state.view.id === t.id;
     const end = st === 'waiting' ? h('span.state.waiting', tr('asks')) : st === 'working' ? h('span.spin') : st === 'done' ? h('span.state.done', tr('new')) : st === 'error' ? h('span.state.error', tr('stopped')) : h('span.when', ago(lastMoved(t)));
-    const where = [folderName(t.cwd), t.branch && !/^(main|master)$/.test(t.branch) ? t.branch : null, state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · ');
+    const where = [placed ? null : folderName(t.cwd), t.branch && !/^(main|master)$/.test(t.branch) ? t.branch : null, !placed && state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · ');
     const now = t.todos && st === 'working' ? `${t.todos.done}/${t.todos.total}${t.todos.now ? ` ${t.todos.now}` : ''}` : null;
     return h(
       `div.thread-row${active ? '.active' : ''}${t.unread ? '.unread' : ''}`,
@@ -102,7 +131,7 @@ export class Sidebar {
         'button.row-main',
         { type: 'button', 'aria-current': active ? 'page' : null, onclick: () => this.navigate(`#/t/${encodeURIComponent(t.id)}`), oncontextmenu: (ev) => (ev.preventDefault(), this.menu(t.id, ev.currentTarget)) },
         agentBadge(t.agent),
-        h('span.row-text', h('span.row-title', threadTitle(t)), h('span.row-sub', now ?? where)),
+        h('span.row-text', h('span.row-title', threadTitle(t)), (now ?? where) ? h('span.row-sub', now ?? where) : null),
         end,
       ),
       h('button.icon-btn.row-more', { type: 'button', title: tr('More'), 'aria-label': tr('More'), 'aria-haspopup': 'menu', onclick: (ev) => this.menu(t.id, ev.currentTarget) }, icon('more')),
@@ -114,7 +143,7 @@ export class Sidebar {
     if (!t) return;
     popover(anchor, (close) => [
       menuItem({ label: tr('Rename'), icon: 'edit', run: () => (close(), askRenameThread(id)) }),
-      menuItem({ label: t.settled ? tr('Move back to recent') : tr('Mark as settled'), icon: 'archive', disabled: t.status !== 'idle', run: () => (close(), put(`/api/threads/${encodeURIComponent(id)}`, { settled: !t.settled }).catch(toastError)) }),
+      menuItem({ label: t.settled ? tr('Make it active') : tr('Move to earlier sessions'), icon: 'archive', disabled: t.status !== 'idle', run: () => (close(), put(`/api/threads/${encodeURIComponent(id)}`, { settled: !t.settled }).catch(toastError)) }),
       menuLine(),
       menuItem({ label: tr('Delete thread'), icon: 'trash', danger: true, run: () => (close(), askDeleteThread(id)) }),
     ], { align: 'end' });

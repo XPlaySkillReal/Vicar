@@ -90,7 +90,9 @@ sequenceDiagram
 
 **A copy of the project per agent.** *Own copy* gives the thread a git worktree with a branch of its own, in `<project>-worktrees/`. Deleting the thread removes the copy; one with changes that are not committed stays. Vicar warns you when two agents work in the same checkout.
 
-**Go on with earlier conversations.** *Continue an earlier conversation* on the *New thread* page lists what you did with Claude Code or Codex in a terminal. One click makes a thread of it.
+**Active and earlier sessions.** The sidebar lists your active threads by server and folder. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
+
+**Go on with earlier conversations.** *Continue an earlier conversation* on the *New thread* page, or *Earlier sessions* in the sidebar, lists what you did with Claude Code or Codex in a terminal, also by server and folder. One click makes an active thread of it.
 
 **Usage** shows how full each account's limits are and when they reset, and tokens, turns and costs per day, model and project. With a subscription the costs are what the same work would cost at API prices.
 
