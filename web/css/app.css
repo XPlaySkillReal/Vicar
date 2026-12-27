@@ -2343,6 +2343,435 @@ div.step,
 
 /* ---------- automations ---------- */
 
+.week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  list-style: none;
+  overflow: hidden;
+}
+
+.week-day {
+  min-width: 0;
+  min-height: 132px;
+  padding: 10px 6px 12px;
+}
+
+.week-day + .week-day {
+  border-left: 1px solid var(--line);
+}
+
+.week-head {
+  padding: 0 4px 8px;
+  font-size: 13px;
+}
+
+.week-head strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 550;
+}
+
+.week-head span,
+.week-more {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.today .week-head strong {
+  color: var(--accent);
+}
+
+.week-items {
+  display: grid;
+  gap: 4px;
+}
+
+.week-more {
+  padding: 0 4px;
+}
+
+.week-chip {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+
+.week-chip.plan {
+  background: var(--bg-hover);
+}
+
+.week-chip:hover {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.week-chip b {
+  display: block;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.week-chip span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.week-often {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.week-often .week-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.week-often b {
+  flex: none;
+}
+
+.week-often span {
+  -webkit-line-clamp: 1;
+}
+
+.week-often .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--text-soft);
+}
+
+.auto-cards {
+  display: grid;
+  gap: 12px;
+}
+
+.auto-card {
+  min-width: 0;
+  font-size: 14px;
+}
+
+.auto-card:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.auto-top,
+.auto-when,
+.auto-runs,
+.auto-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.auto-top .toggle {
+  margin: 0;
+}
+
+.auto-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.auto-status .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.auto-status.working {
+  color: var(--st-working);
+}
+
+.auto-status.blocked {
+  color: var(--st-blocked);
+}
+
+.auto-status.failed {
+  color: var(--danger);
+}
+
+.auto-when {
+  margin-top: 12px;
+}
+
+.auto-when b {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.week-dots {
+  display: flex;
+  gap: 3px;
+}
+
+.week-dots span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.week-dots .on {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.paused .auto-title,
+.paused .auto-when,
+.paused .auto-what {
+  opacity: 0.6;
+}
+
+.auto-card > .auto-what {
+  margin: 8px 0 0;
+}
+
+.auto-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.auto-meta span:not(.agent-badge) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.auto-meta .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.auto-runs {
+  flex-wrap: wrap;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.run-track {
+  display: flex;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-track li {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+
+.run-track .icon {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.6;
+}
+
+.run-track .skipped {
+  background: var(--bg-hover);
+  color: var(--text-soft);
+}
+
+.run-track .failed {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger);
+}
+
+.auto-last {
+  flex: 1 1 220px;
+  color: var(--text-soft);
+}
+
+.auto-last.failed div {
+  color: var(--danger);
+}
+
+.auto-acts {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.auto-rules {
+  margin-top: 12px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.auto-rules summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.auto-rules p {
+  max-width: 68ch;
+  margin: 6px 0 0;
+}
+
+.auto-examples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.auto-example {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-example:hover {
+  background: var(--bg-hover);
+}
+
+.auto-example .icon {
+  width: 18px;
+  height: 18px;
+  margin-bottom: 6px;
+  color: var(--text-soft);
+}
+
+.auto-example strong {
+  font-weight: 550;
+}
+
+.auto-example .faint {
+  font-size: 13px;
+}
+
+.flow {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow li {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.flow li + li {
+  padding-top: 16px;
+}
+
+/* The line from the step before. */
+.flow li + li::before {
+  content: '';
+  position: absolute;
+  top: -100%;
+  bottom: calc(100% - 16px);
+  left: 13px;
+  width: 2px;
+  background: var(--line-strong);
+}
+
+.flow {
+  overflow: hidden;
+}
+
+.flow-icon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+}
+
+.flow-when .flow-icon {
+  border-color: transparent;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-raised));
+  color: var(--accent);
+}
+
+.flow-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.flow .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.flow-when .grow {
+  padding-top: 4px;
+}
+
+.flow .faint {
+  font-size: 13px;
+}
+
 .auto-row {
   display: flex;
   align-items: flex-start;
@@ -2356,12 +2785,7 @@ div.step,
   margin-top: -2px;
 }
 
-.auto-row .err {
-  color: var(--danger);
-}
-
-.auto-row .faint,
-.auto-row .err {
+.auto-row .faint {
   font-size: 13px;
 }
 
@@ -2371,10 +2795,6 @@ div.step,
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-}
-
-.paused .grow {
-  opacity: 0.55;
 }
 
 .det .auto-row {
@@ -3055,8 +3475,10 @@ input.toggle:checked::after {
   white-space: nowrap;
 }
 
-.key {
+i.key {
   display: inline-block;
+  min-width: 0;
+  padding: 0;
   width: 9px;
   height: 9px;
   margin-right: 6px;
@@ -3515,6 +3937,48 @@ input.toggle:checked::after {
 
   .page {
     padding: 8px 14px 48px;
+  }
+
+  /* The week as a list; days with nothing to do only take room. */
+  .week {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .week-day {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    min-height: 0;
+    padding: 10px 12px;
+  }
+
+  .week-day.none:not(.today) {
+    display: none;
+  }
+
+  .week-day + .week-day {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .week-head {
+    padding: 4px 0 0;
+  }
+
+  .week-chip {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 10px;
+    padding: 8px 10px;
+    font-size: 13.5px;
+  }
+
+  .auto-top {
+    flex-wrap: wrap;
+  }
+
+  .auto-title {
+    flex-basis: calc(100% - 60px);
+    white-space: normal;
   }
 
   .new-thread {

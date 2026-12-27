@@ -11,6 +11,7 @@ import path from 'node:path';
 import { ensureDir } from '../config.js';
 import { hasSecret } from '../memory/gate.js';
 import { logger } from '../log.js';
+import { taskOutcome } from '../../web/js/outcomes.js';
 
 const log = logger('history');
 const MAX_TEXT = 20_000;
@@ -24,6 +25,26 @@ const clean = (text) => {
 
 /** All words somewhere in the text; small and capital letters are the same. */
 export const wordsIn = (query) => String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+
+/** How many came out how on each day in `zone`, oldest first: [{ day, ms, done, open, stopped, failed }]. `ms`: the time they took. */
+export function perDay(items, zone, outcomeOf) {
+  const opts = { year: 'numeric', month: '2-digit', day: '2-digit' };
+  let format;
+  try {
+    format = new Intl.DateTimeFormat('en-CA', { ...opts, timeZone: zone || undefined });
+  } catch {
+    format = new Intl.DateTimeFormat('en-CA', opts);
+  }
+  const days = new Map();
+  for (const r of items) {
+    const day = format.format(r.at);
+    if (!days.has(day)) days.set(day, { day, ms: 0, done: 0, open: 0, stopped: 0, failed: 0 });
+    const d = days.get(day);
+    d[outcomeOf(r)]++;
+    if (r.endedAt) d.ms += r.endedAt - r.at;
+  }
+  return [...days.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+}
 
 export class History {
   constructor(dir) {
@@ -126,9 +147,10 @@ export class History {
 
   /**
    * Newest first. `type`: task | talk; `before`: only older than this moment;
-   * `since`: not older than this one. Gives { items, more }.
+   * `since`: not older than this one; `outcome`: only tasks that came out so
+   * (web/js/outcomes.js). Gives { items, more }.
    */
-  find({ query = '', type = null, before = Infinity, since = 0, limit = 50 } = {}) {
+  find({ query = '', type = null, before = Infinity, since = 0, outcome = null, limit = 50 } = {}) {
     const words = wordsIn(query);
     const hits = [];
     for (const file of this.files()) {
@@ -138,6 +160,7 @@ export class History {
       for (const r of this.read(file)) last.set(r.id, r);
       const found = [...last.values()].filter((r) => {
         if (r.gone || (type && r.type !== type) || !(r.at < before) || r.at < since) return false;
+        if (outcome && taskOutcome(r) !== outcome) return false;
         if (!words.length) return true;
         const text = [r.text, r.result, r.label, r.cwd, r.machine].filter(Boolean).join('\n').toLowerCase();
         return words.every((w) => text.includes(w));

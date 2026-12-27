@@ -135,7 +135,7 @@ Not touched: what you type into a thread, answers to questions, and the orchestr
 
 ## Tasks and history
 
-When the orchestrator gives out work, a task is recorded (`data/tasks.json`). The list keeps the recent ones, shortened. `orchestrator/history.js` keeps every task with its whole text and answer, and the conversation, in one file per month (`data/history/`) for the History view and `list_tasks`. Text that looks like credentials is left out.
+When the orchestrator gives out work, a task is recorded (`data/tasks.json`). The list keeps the recent ones, shortened. `orchestrator/history.js` keeps every task with its whole text and answer, and the conversation, in one file per month (`data/history/`) for the History view and `list_tasks`. The chart there gets its sums per day from `GET /api/history/days`; `web/js/outcomes.js` says what counts as done, stopped or failed. Text that looks like credentials is left out.
 
 ## Changes, copies, overlaps
 

@@ -1610,20 +1610,174 @@ textarea.input.sf-input {
   flex: 0 1 200px;
 }
 
-.hist {
-  padding: 12px 0;
-  border-bottom: 1px solid var(--line);
+/* Only for screen readers. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.hist-chart {
+  margin-bottom: 20px;
+}
+
+.o-done {
+  background: var(--st-done);
+}
+
+.o-one {
+  background: var(--accent);
+}
+
+.o-open {
+  background: var(--st-working);
+}
+
+.o-stopped {
+  background: var(--text-faint);
+}
+
+.o-failed {
+  background: var(--danger);
+}
+
+.hist-chart .chart-plot {
+  height: 110px;
+}
+
+.hist-chart .cols,
+.hist-chart .chart-days {
+  padding-left: 32px;
+}
+
+.hist-chart .col {
+  cursor: pointer;
+}
+
+.hist-chart .col:disabled {
+  cursor: default;
+}
+
+.hist-chart .col.on {
+  background: var(--bg-hover);
+  box-shadow: inset 0 -2px var(--text);
+}
+
+.hist-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 18px;
+}
+
+.hist-sum b {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.hist-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
   font-size: 14px;
 }
 
-.hist .row {
-  flex-wrap: wrap;
-  gap: 4px 10px;
+.hist-only[hidden] {
+  display: none;
 }
 
-.hist strong.grow {
+.hist-day {
+  margin-bottom: 20px;
+}
+
+.page-inner .hist-day h2 {
+  margin: 0 0 6px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.hist {
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px 24px minmax(0, 1fr);
+  gap: 0 12px;
+  padding-bottom: 20px;
+  font-size: 14px;
+}
+
+.hist:last-child {
+  padding-bottom: 0;
+}
+
+/* The line to the next one of the day. */
+.hist:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 26px;
+  bottom: -2px;
+  left: 67px;
+  width: 2px;
+  background: var(--line);
+}
+
+.hist-time {
+  padding-top: 3px;
+  color: var(--text-faint);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.hist-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+}
+
+.hist-mark .icon {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.4;
+}
+
+.hist-mark.done {
+  background: color-mix(in srgb, var(--st-done) 18%, var(--bg));
+  color: var(--st-done);
+}
+
+.hist-mark.open {
+  background: color-mix(in srgb, var(--st-working) 20%, var(--bg));
+  color: var(--st-working);
+}
+
+.hist-mark.failed {
+  background: color-mix(in srgb, var(--danger) 20%, var(--bg));
+  color: var(--danger);
+}
+
+.hist-body {
   min-width: 0;
+  padding-top: 2px;
+}
+
+.hist-title {
+  font-weight: 550;
   overflow-wrap: anywhere;
+}
+
+.hist-who {
+  color: var(--text-soft);
+  font-size: 13px;
 }
 
 .hist-text {
@@ -1633,23 +1787,125 @@ textarea.input.sf-input {
 }
 
 .hist-long > summary {
-  margin-top: 4px;
   cursor: pointer;
-  overflow-wrap: anywhere;
+}
+
+.hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.hist-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hist-meta .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.hist-meta .link {
+  padding: 0;
+  font-size: 13px;
+}
+
+.hist-word.open {
+  color: var(--st-working);
+}
+
+.hist-word.failed {
+  color: var(--danger);
+}
+
+.hist-answer {
+  margin-top: 6px;
+}
+
+.hist-answer > summary {
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.hist-answer > summary b {
+  margin-right: 8px;
+  font-weight: 550;
+}
+
+.hist-answer[open] > summary span {
+  display: none;
+}
+
+.hist-answer .md {
+  margin-top: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-sunken);
 }
 
 .hist-args {
   display: block;
   max-height: 160px;
-  margin-top: 4px;
+  margin: 4px 0 0;
   overflow: auto;
-  font-size: 12px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-.hist-meta {
-  margin-top: 4px;
-  font-size: 12px;
+dl.hist-args {
+  display: grid;
+  grid-template-columns: fit-content(130px) minmax(0, 1fr);
+  gap: 2px 12px;
+}
+
+.hist-args dt {
+  color: var(--text-faint);
+}
+
+.hist-args dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 560px) {
+  .hist-bar .input,
+  .hist-bar .hist-pick {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
+  .hist {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .hist-time {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 2px 0 0;
+    text-align: left;
+  }
+
+  .hist-mark {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .hist-body {
+    grid-column: 2;
+  }
+
+  .hist:not(:last-child)::before {
+    left: 11px;
+  }
 }
 
 .hist-foot {

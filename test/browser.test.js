@@ -358,6 +358,12 @@ test('the history shows what was done, and the forms for chains, copies and mach
   new History(paths.historyDir).task({ id: 't_1', state: 'done', createdAt: Date.now(), sessionLabel: 'claude' }, { text: 'polish the checkout', cwd: dir });
   await b.ev(`location.hash = '#/history'`);
   await until(() => b.ev(`[...document.querySelectorAll('.hist')].some((x) => x.textContent.includes('polish the checkout'))`));
+  // A click on its day in the chart shows only that day, a second one all again.
+  await until(() => b.ev(`Boolean(document.querySelector('.hist-chart .col:not(:disabled)'))`));
+  await b.ev(`document.querySelector('.hist-chart .col:not(:disabled)').click()`);
+  await until(() => b.ev(`!document.querySelector('.hist-only').hidden && document.querySelectorAll('.hist-chart .col.on').length === 1`));
+  await b.ev(`document.querySelector('.hist-only button').click()`);
+  await until(() => b.ev(`document.querySelector('.hist-only').hidden && document.querySelectorAll('.hist').length === 1`));
   await b.focus('.hist-bar input');
   await b.type('no such words');
   await until(() => b.ev(`document.querySelector('.hist-list').textContent.includes('Nothing found')`));

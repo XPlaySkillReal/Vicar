@@ -20,6 +20,7 @@ const log = logger('schedules');
 export const MAX_SCHEDULES = 20;
 const GRACE_MIN = 10; // a run may start this late, not later
 const MAX_FAILS = 3;
+const MAX_RUNS = 14; // the last ones, for the page
 const TEXTS = ['machine', 'cwd', 'kind', 'model', 'effort', 'name', 'prompt', 'zone'];
 
 /** What a request may set, checked. Throws with what is wrong. */
@@ -154,6 +155,7 @@ export class Schedules extends EventEmitter {
       let session = null;
       session = await this.start(s, (err) => this.failed(s, err, session));
       s.last = { at: Date.now(), state: 'started', session };
+      this.keepRun(s, s.last);
       if (before && before !== session && status && s.closeLast) await this.closeSession(before).catch((err) => log.warn(`closing the last run: ${err.message}`));
       return session;
     } catch (err) {
@@ -168,11 +170,19 @@ export class Schedules extends EventEmitter {
   failed(s, err, session = null) {
     s.fails = (s.fails ?? 0) + 1;
     if (s.fails >= MAX_FAILS) s.enabled = false;
-    this.note(s, 'failed', err.message, session ?? s.last?.session ?? null);
+    // Went wrong after it had started: that run failed, it is not another one.
+    const run = session && s.runs?.findLast((r) => r.session === session && r.state === 'started');
+    if (run) Object.assign(run, { state: 'failed', text: String(err.message).slice(0, 200) });
+    this.note(s, 'failed', err.message, session ?? s.last?.session ?? null, !run);
   }
 
-  note(s, state, text, session) {
+  keepRun(s, run) {
+    s.runs = [...(s.runs ?? []), { ...run, ...(run.text ? { text: String(run.text).slice(0, 200) } : {}) }].slice(-MAX_RUNS);
+  }
+
+  note(s, state, text, session, another = true) {
     s.last = { at: Date.now(), state, text, ...(session ? { session } : {}) };
+    if (another) this.keepRun(s, s.last);
     this.changed();
     this.emit('trouble', { schedule: s, state, text, paused: state === 'failed' && !s.enabled });
   }
