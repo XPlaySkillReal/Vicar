@@ -1,4 +1,4 @@
-// Vicar's German voice: Supertonic 3 (Supertone), a small multilingual
+// Vicar's default German voice: Supertonic 3 (Supertone), a small multilingual
 // text-to-speech model with ten built-in voices. sherpa-onnx (already used for
 // Kroko) runs it on the CPU faster than real time, at 44.1 kHz. It reads plain
 // text, so no phonemizer is needed.
@@ -44,7 +44,7 @@ export const SUPERTONIC_SIZE = Object.values(SUPERTONIC_FILES).reduce((n, [, siz
 export const GERMAN_VOICES = Object.fromEntries(
   ['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'].map((name, sid) => [name, { sid, female: name[0] === 'F', n: Number(name[1]) }]),
 );
-export const DEFAULT_GERMAN_VOICE = 'M1';
+export const DEFAULT_GERMAN_VOICE = 'F1';
 
 export function supertonicDir() {
   return path.join(paths.voiceDir, 'supertonic');

@@ -1084,7 +1084,7 @@ export async function createApp() {
     }
     return { ok: true, voice: voiceStatus() };
   });
-  // The German voice: one model with all its voices.
+  // The German voice: the model of the voice picked.
   r.on('POST', '/api/voice/tts/german', () => {
     tts.installGermanVoice().catch(() => {}); // progress and errors go out over the socket
     return { ok: true, voice: voiceStatus() };
@@ -1227,6 +1227,7 @@ export async function createApp() {
     orchestrator.stop();
     kroko.stop();
     parakeet.unload();
+    tts.unload();
     fleet.stopAll();
     vault.lock();
     noteStopped();

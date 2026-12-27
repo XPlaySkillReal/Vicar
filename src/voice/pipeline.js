@@ -79,14 +79,21 @@ export class VoicePipeline {
     // Nobody would hear it: don't load the model or spend CPU on it.
     if (!this.hub.hasListeners) return;
     const gen = this.gen;
-    const job = this.tts.synth(text, { stale: () => gen !== this.gen });
+    const stale = () => gen !== this.gen;
+    let heard = false;
+    // One sentence is synthesized after the other, so their sound comes in order.
+    const onAudio = (pcm, sampleRate) => {
+      if (stale()) return;
+      heard = true;
+      this.hub.sendAudio(pcm, sampleRate);
+    };
+    const job = this.tts.synth(text, { stale, onAudio });
     this.queue = this.queue.then(async () => {
       try {
-        const audio = await job;
-        if (gen !== this.gen) return;
-        this.hub.sendAudio(audio.pcm, audio.sampleRate);
+        await job;
       } catch (err) {
-        if (gen !== this.gen) return;
+        if (stale()) return;
+        if (heard) return log.warn(`TTS broke off: ${err.message}`); // not the same sentence twice
         log.warn(`TTS failed, falling back to browser speech: ${err.message}`);
         this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });
       }

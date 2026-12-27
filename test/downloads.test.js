@@ -15,6 +15,7 @@ delete process.env.VICAR_TLS_CERT;
 const { download } = await import('../src/voice/download.js');
 const { KROKO_MODELS, KROKO_MODEL_BASE, KROKO_SHA256 } = await import('../src/voice/kroko-models.js');
 const { PARAKEET_BASE, PARAKEET_FILES } = await import('../src/voice/parakeet.js');
+const { POCKET_FILES, POCKET_PROGRAMS } = await import('../src/voice/pocket.js');
 const { SUPERTONIC_FILES } = await import('../src/voice/supertonic.js');
 const { certificateState, loadTls, retireCertificate } = await import('../src/tls.js');
 const { paths } = await import('../src/config.js');
@@ -43,10 +44,11 @@ test('every speech model has its checksum, at a fixed revision', () => {
   assert.equal(new Set(Object.values(KROKO_SHA256)).size, Object.keys(KROKO_MODELS).length);
   assert.match(PARAKEET_BASE, /\/resolve\/[0-9a-f]{40}\/$/);
   for (const [, , sum] of Object.values(PARAKEET_FILES)) assert.match(sum, /^[0-9a-f]{64}$/);
-  for (const [, , sum, from] of Object.values(SUPERTONIC_FILES)) {
+  for (const [, , sum, from] of [...Object.values(SUPERTONIC_FILES), ...Object.values(POCKET_FILES)]) {
     assert.match(sum, /^[0-9a-f]{64}$/);
     assert.match(from, /\/resolve\/[0-9a-f]{40}\//);
   }
+  for (const [, , sum] of Object.values(POCKET_PROGRAMS)) assert.match(sum, /^[0-9a-f]{64}$/);
 });
 
 test('the certificate says when it ends; a new one only on request', async () => {

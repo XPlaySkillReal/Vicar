@@ -642,7 +642,7 @@ class SettingsModal {
         'div.section',
         { style: { marginTop: '24px' } },
         h('h2', tr('Speaking '), ttsState),
-        h('p', german ? tr('Supertonic speaks German {host}: a small voice model with ten voices, downloaded once.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
+        h('p', german ? tr('German is spoken {host} by one of two voice models, each downloaded once: Pocket TTS, or Supertonic with ten voices. Pick one and play a sample.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
       ),
       h(
         'div.grid2',
@@ -656,7 +656,7 @@ class SettingsModal {
             h('option', { value: 'en', selected: v.tts.language === 'en' }, 'English'),
             h('option', { value: 'de', selected: v.tts.language === 'de' }, 'Deutsch'),
           ),
-          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Supertonic for German.')),
+          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Pocket TTS or Supertonic for German.')),
         ),
         h(
           'div.field',
@@ -664,7 +664,7 @@ class SettingsModal {
           h(
             'select.input',
             { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
-            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('Supertonic (natural, {host})', { host }) : tr('Kokoro (natural, {host})', { host })),
+            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('{name} (natural, {host})', { name: g.name ?? '', host }) : tr('Kokoro (natural, {host})', { host })),
             h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, tr("Browser's built-in voice")),
             h('option', { value: 'off', selected: v.tts.engine === 'off' }, tr('Off (text only)')),
           ),
@@ -676,11 +676,16 @@ class SettingsModal {
               h(
                 'select.input',
                 { onchange: (ev) => save({ tts: { voiceDe: ev.target.value } }) },
-[true, false].map((female) =>
+                h(
+                  'optgroup',
+                  { label: 'Pocket TTS' },
+                  (g.voices ?? []).filter((x) => x.model === 'pocket').map((x) => h('option', { value: x.id, selected: g.voice === x.id }, `${x.label} (${x.female ? tr('female') : tr('male')})`)),
+                ),
+                [true, false].map((female) =>
                   h(
                     'optgroup',
-                    { label: female ? tr('Female voices') : tr('Male voices') },
-                    (g.voices ?? []).filter((x) => x.female === female).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, female ? tr('Female {n}', { n: x.n }) : tr('Male {n}', { n: x.n }))),
+                    { label: `Supertonic: ${female ? tr('Female voices') : tr('Male voices')}` },
+                    (g.voices ?? []).filter((x) => x.model !== 'pocket' && x.female === female).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, female ? tr('Female {n}', { n: x.n }) : tr('Male {n}', { n: x.n }))),
                   ),
                 ),
               ),
@@ -721,7 +726,7 @@ class SettingsModal {
       ),
       st.tts.error ? h('div.callout.bad', st.tts.error) : null,
       h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), tr('Play a sample')),
-      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo. Parakeet Ultra by Moondream and NVIDIA: CC BY 4.0.')),
+      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Pocket TTS by Kyutai: CC BY 4.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo. Parakeet Ultra by Moondream and NVIDIA: CC BY 4.0.')),
     ];
   }
 

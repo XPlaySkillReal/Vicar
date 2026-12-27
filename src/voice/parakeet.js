@@ -144,12 +144,15 @@ export class ParakeetService extends EventEmitter {
   /** What was said in `samples` (16 kHz); rejects after a while, so nobody waits for it in vain. */
   async transcribe(samples) {
     const seconds = samples.length / 16000;
+    const started = Date.now();
     let timer;
     const late = new Promise((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('The second pass took too long.')), 6000 + seconds * 500);
     });
     try {
-      return await Promise.race([this.load().then((engine) => engine.request({ type: 'transcribe', samples }, 60_000)).then((r) => r.text), late]);
+      const text = await Promise.race([this.load().then((engine) => engine.request({ type: 'transcribe', samples }, 60_000)).then((r) => r.text), late]);
+      log.info(`second pass: ${seconds.toFixed(1)} s of speech written again in ${Date.now() - started} ms`); // never what was said
+      return text;
     } finally {
       clearTimeout(timer);
     }

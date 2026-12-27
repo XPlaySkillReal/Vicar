@@ -52,7 +52,7 @@ const FIELDS = {
     tts: {
       engine: oneOf('server', 'browser', 'off'),
       voice: text(/^[a-z]{2}_[a-z]{1,30}$/),
-      voiceDe: text(/^[FM]\d{1,2}$/),
+      voiceDe: text(/^([FM]\d{1,2}|[a-z]{2,20})$/),
       language: (v) => v === '' || lang(v),
       speed: between(0.5, 2),
       dtype: oneOf('fp32', 'q8'),

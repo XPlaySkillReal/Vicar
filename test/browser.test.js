@@ -332,6 +332,18 @@ test('Settings → Voice: the second pass can be turned off, then its model can 
   await until(() => b.ev(`import('/js/store.js').then(({ state }) => state.settings.voice.stt.secondPass === false)`));
   await told({ install: null, installed: true });
   await until(() => b.ev(`!${toggle}.checked && Boolean(${button('Delete Parakeet')})`));
+  // German: the voices of both models to pick from. Only the page is told, so nothing is fetched.
+  await b.ev(`import('/js/store.js').then(({ state, set }) => {
+    const { voice } = state.settings;
+    set('settings', { ...state.settings, voice: { ...voice, tts: { ...voice.tts, language: 'de' } } });
+    set('voice', { ...state.voice, tts: { ...state.voice.tts, german: { ...state.voice.tts.german, installed: true } } });
+  })`);
+  await until(() => b.ev(`document.querySelector('optgroup[label="Pocket TTS"]')?.children.length === 5 && document.querySelectorAll('optgroup[label^="Supertonic"] option').length === 10`));
+  assert.equal(await b.ev(`document.querySelector('optgroup[label="Pocket TTS"]').parentElement.value`), 'F1');
+  if (process.env.SHOT_GERMAN) {
+    await b.ev(`document.querySelector('optgroup[label="Pocket TTS"]').scrollIntoView({ block: 'center' })`);
+    await b.shot(process.env.SHOT_GERMAN);
+  }
   await b.ev(`document.querySelector('.modal-backdrop').click()`);
   assert.deepEqual(b.errors, []);
 });

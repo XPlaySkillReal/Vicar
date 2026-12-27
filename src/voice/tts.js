@@ -2,7 +2,8 @@
 //   English: Kokoro-82M (Apache-2.0 weights) via ONNX Runtime (kokoro-js),
 //            24 kHz. fp32 runs about 2x faster than real time on a small x86
 //            server; q8 needs less RAM but is slower there.
-//   German:  Supertonic 3 (see supertonic.js), downloaded once on request.
+//   German:  Supertonic 3 (see supertonic.js) or Pocket TTS (see pocket.js),
+//            by the voice picked; each downloaded once.
 // The models take hundreds of MB, so they are loaded only when someone can
 // hear them and unloaded again after a while without speech
 // (voice.unloadAfterMinutes).
@@ -15,6 +16,7 @@ import { paths, ensureDir } from '../config.js';
 import { logger } from '../log.js';
 import { spellOutGerman } from './speech.js';
 import { tr } from '../../web/js/i18n.js';
+import { POCKET_SIZE, POCKET_VOICES, PocketEngine, installPocket, isPocketInstalled, pocketAvailable, removePocket } from './pocket.js';
 import { DEFAULT_GERMAN_VOICE, GERMAN_VOICES, SUPERTONIC_SIZE, SupertonicEngine, installSupertonic, isSupertonicInstalled, removeSupertonic, supertonicAvailable } from './supertonic.js';
 
 const log = logger('tts');
@@ -35,6 +37,13 @@ export const KOKORO_VOICES = [
   { id: 'bm_fable', label: 'Fable (UK, male)' },
 ];
 
+/** The German models. Pocket TTS loads one voice at a time, Supertonic all of them. */
+const GERMAN_MODELS = {
+  pocket: { name: 'Pocket TTS', size: POCKET_SIZE, available: pocketAvailable, installed: isPocketInstalled, install: installPocket, remove: removePocket, load: (voice) => PocketEngine.load(voice), loadedAs: (voice) => `pocket ${voice}` },
+  supertonic: { name: 'Supertonic', size: SUPERTONIC_SIZE, available: supertonicAvailable, installed: isSupertonicInstalled, install: installSupertonic, remove: removeSupertonic, load: () => SupertonicEngine.load(), loadedAs: () => 'supertonic' },
+};
+const modelOf = (voice) => (Object.hasOwn(POCKET_VOICES, voice) ? 'pocket' : 'supertonic');
+
 /** 'en' or 'de': what Vicar speaks (and the orchestrator answers) in. */
 export function spokenLanguage(settings) {
   const own = settings.voice?.tts?.language;
@@ -54,6 +63,7 @@ export class TtsService extends EventEmitter {
     this.loadedDtype = null;
     this.error = null;
     this.german = null; // the loaded German voice
+    this.germanAs = null; // which one it is
     this.germanLoading = null;
     this.germanError = null;
     this.install = null; // { done, total } while the German voice downloads
@@ -74,13 +84,19 @@ export class TtsService extends EventEmitter {
 
   get germanVoice() {
     const id = this.config.voiceDe;
+    if (Object.hasOwn(POCKET_VOICES, id) && pocketAvailable()) return id;
     return Object.hasOwn(GERMAN_VOICES, id) ? id : DEFAULT_GERMAN_VOICE;
+  }
+
+  /** The model the German voice belongs to. */
+  get germanModel() {
+    return GERMAN_MODELS[modelOf(this.germanVoice)];
   }
 
   /** Whether Vicar's own voice speaks this language right now (else the browser's voice steps in). */
   canSpeak(lang = this.language) {
     if (lang === 'en') return true;
-    if (lang === 'de') return supertonicAvailable() && isSupertonicInstalled();
+    if (lang === 'de') return this.germanModel.available() && this.germanModel.installed();
     return false;
   }
 
@@ -88,16 +104,20 @@ export class TtsService extends EventEmitter {
     const german = this.language === 'de';
     return {
       engine: this.config.engine,
-      ready: Boolean(german ? this.german?.alive : this.tts),
+      ready: Boolean(german ? this.german?.alive && this.germanAs === this.germanModel.loadedAs(this.germanVoice) : this.tts),
       loading: Boolean(german ? this.germanLoading : this.loading),
       error: german ? this.germanError : this.error,
       voices: KOKORO_VOICES,
       german: {
-        available: supertonicAvailable(),
-        installed: isSupertonicInstalled(),
-        size: SUPERTONIC_SIZE,
+        name: this.germanModel.name,
+        available: this.germanModel.available(),
+        installed: this.germanModel.installed(),
+        size: this.germanModel.size,
         voice: this.germanVoice,
-        voices: Object.entries(GERMAN_VOICES).map(([id, v]) => ({ id, female: v.female, n: v.n })),
+        voices: [
+          ...(pocketAvailable() ? Object.entries(POCKET_VOICES).map(([id, v]) => ({ id, model: 'pocket', ...v })) : []),
+          ...Object.entries(GERMAN_VOICES).map(([id, v]) => ({ id, model: 'supertonic', female: v.female, n: v.n })),
+        ],
         install: this.install,
       },
     };
@@ -110,21 +130,29 @@ export class TtsService extends EventEmitter {
 
   async loadGerman() {
     this.armIdle();
-    if (this.german?.alive) return this.german;
+    while (this.germanLoading && this.germanLoadingAs !== this.germanModel.loadedAs(this.germanVoice)) await this.germanLoading.catch(() => {}); // another voice, picked before
     if (this.germanLoading) return this.germanLoading;
+    const voice = this.germanVoice;
+    const model = this.germanModel;
+    const as = model.loadedAs(voice);
+    if (this.german?.alive && this.germanAs === as) return this.german;
+    this.german?.dispose();
+    this.german = null;
+    this.germanLoadingAs = as;
     const generation = this.generation;
     this.germanLoading = (async () => {
       try {
-        if (!supertonicAvailable()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
+        if (!model.available()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
         const started = Date.now();
-        const engine = await SupertonicEngine.load();
+        const engine = await model.load(voice);
         if (generation !== this.generation) {
           engine.dispose();
           throw new Error('The voice model was unloaded while loading');
         }
         this.german = engine;
+        this.germanAs = as;
         this.germanError = null;
-        log.info(`German voice ready in ${Date.now() - started} ms`);
+        log.info(`German voice (${as}) ready in ${Date.now() - started} ms`);
         return engine;
       } catch (err) {
         this.germanError = err.message;
@@ -183,13 +211,22 @@ export class TtsService extends EventEmitter {
   /**
    * Synthesize one sentence. Calls are serialized; returns { pcm: Int16Array,
    * sampleRate }, or null when `stale()` says it is no longer wanted by its turn.
+   * `onAudio(pcm, sampleRate)` gets the same sound as soon as it is there: in
+   * pieces from a voice that streams, else in one.
    */
-  synth(text, { stale } = {}) {
+  synth(text, { stale, onAudio } = {}) {
     const job = this.chain.then(async () => {
       if (stale?.()) return null;
+      const whole = (audio) => {
+        onAudio?.(audio.pcm, audio.sampleRate);
+        return audio;
+      };
       if (this.language === 'de') {
         const engine = await this.loadGerman();
-        return engine.synth(spellOutGerman(text), { voice: this.germanVoice, speed: this.config.speed });
+        const options = { voice: this.germanVoice, speed: this.config.speed };
+        const words = spellOutGerman(text);
+        if (engine instanceof PocketEngine) return engine.synth(words, { ...options, stale, onAudio: (pcm) => onAudio?.(pcm, 24000) });
+        return whole(await engine.synth(words, options));
       }
       const tts = await this.loadKokoro();
       const { voice, speed } = this.config;
@@ -200,7 +237,7 @@ export class TtsService extends EventEmitter {
         const s = Math.max(-1, Math.min(1, f[i]));
         pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
       }
-      return { pcm, sampleRate: audio.sampling_rate };
+      return whole({ pcm, sampleRate: audio.sampling_rate });
     });
     this.chain = job.catch(() => {});
     return job;
@@ -241,23 +278,24 @@ export class TtsService extends EventEmitter {
    */
   ensureGermanVoice() {
     if (this.language !== 'de' || this.config.engine !== 'server' || this.installing) return;
-    if (!supertonicAvailable() || isSupertonicInstalled()) return;
+    if (!this.germanModel.available() || this.germanModel.installed()) return;
     log.info('German is on: fetching the German voice');
     this.installGermanVoice().catch(() => {});
   }
 
   installGermanVoice() {
     if (this.installing) return this.installing;
-    this.install = { done: 0, total: SUPERTONIC_SIZE };
+    const model = this.germanModel;
+    this.install = { done: 0, total: model.size };
     this.emit('status');
-    this.installing = installSupertonic({
+    this.installing = model.install({
       onProgress: (p) => {
         this.install = p;
         this.emit('progress', this.install);
       },
     })
       .then(() => {
-        log.info('installed the German voice');
+        log.info(`installed the German voice (${model.name})`);
         this.germanError = null;
       })
       .catch((err) => {
@@ -269,6 +307,7 @@ export class TtsService extends EventEmitter {
         this.install = null;
         this.installing = null;
         this.emit('status');
+        if (this.germanModel !== model) this.ensureGermanVoice(); // picked meanwhile
       });
     return this.installing;
   }
@@ -277,7 +316,7 @@ export class TtsService extends EventEmitter {
     if (this.installing) throw new Error(tr('The voice is downloading right now.'));
     this.german?.dispose();
     this.german = null;
-    removeSupertonic();
+    this.germanModel.remove();
     this.emit('status');
   }
 }
