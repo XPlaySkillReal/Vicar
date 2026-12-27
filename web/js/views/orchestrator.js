@@ -18,7 +18,7 @@ import { Composer } from './composer.js';
 import { copyButton } from './items.js';
 import { agentBadge, tokensText } from './parts.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
-import { endedTasks, openTasks, taskEl } from './task-list.js';
+import { agentsAtWork, endedTasks, taskEl } from './task-list.js';
 import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
@@ -292,7 +292,7 @@ export class OrchestratorView {
   renderBelow() {
     const near = this.atEnd();
     const { held, question, confirms = [], brainSession } = state.orchestrator;
-    const open = openTasks(state.tasks);
+    const open = agentsAtWork(state.tasks);
     const cards = new Map();
     for (const t of allThreads({ own: true })) {
       if (t.role && t.id !== brainSession) continue;

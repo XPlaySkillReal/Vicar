@@ -108,6 +108,15 @@ test('a finished task keeps its answer and how long it took, and can be taken of
   assert.deepEqual(tasks.recent().map((t) => t.text), ['b']);
 });
 
+test('an agent with several tasks is one agent at work, with the task that matters now', async () => {
+  const { agentsAtWork } = await import('../web/js/views/task-list.js');
+  const t = (id, sessionId, state) => ({ id, sessionId, state });
+  // As the page has them: the newest first.
+  const list = [t(6, 'a', 'sent'), t(5, 'b', 'working'), t(4, 'a', 'working'), t(3, 'b', 'blocked'), t(2, 'a', 'working'), t(1, 'c', 'done')];
+  assert.deepEqual(agentsAtWork(list).map((x) => x.id), [4, 3]);
+  assert.deepEqual(agentsAtWork([]), []);
+});
+
 test('a task that ended while Vicar was away is closed and told about', async () => {
   const id = await world.thread({ agent: 'codex', cwd: shop, text: 'hold' });
   const driver = await until(() => world.drivers.find((d) => d.thread.id === id.slice(6) && d.finish));

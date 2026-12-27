@@ -11,6 +11,16 @@ const OPEN = ['sent', 'working', 'blocked'];
 const unfolded = new Set(); // tasks whose result you opened; survives redraws
 
 export const openTasks = (tasks) => tasks.filter((t) => OPEN.includes(t.state));
+/**
+ * The agents at work, each once however many tasks it was given: the task that
+ * waits for you, else the one it works on, else the newest that waits in line.
+ */
+export function agentsAtWork(tasks) {
+  const urgency = (t) => ['sent', 'working', 'blocked'].indexOf(t.state);
+  const by = new Map();
+  for (const t of openTasks(tasks)) if (!by.has(t.sessionId) || urgency(t) > urgency(by.get(t.sessionId))) by.set(t.sessionId, t);
+  return [...by.values()];
+}
 export const endedTasks = (tasks) => tasks.filter((t) => !OPEN.includes(t.state));
 
 export function taskEl(t, open) {
