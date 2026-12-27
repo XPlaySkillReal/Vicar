@@ -10,6 +10,7 @@ import { HistoryView } from './views/history.js';
 import { MemoryView } from './views/memory.js';
 import { NewThreadView } from './views/new-thread.js';
 import { OrchestratorView } from './views/orchestrator.js';
+import { knownActions, runAction } from './views/actions.js';
 import { openSettings } from './views/settings.js';
 import { Sidebar } from './views/sidebar.js';
 import { SouffleurView } from './views/souffleur.js';
@@ -415,10 +416,18 @@ function goNext() {
   else toast(tr('No other thread needs you.'), { timeout: 2500 });
 }
 
+/** The commands of the project you are looking at. */
+function commandsHere() {
+  const t = state.view.kind === 'thread' && findThread(state.view.id);
+  if (!t) return [];
+  return knownActions(t).map((a) => ({ title: tr('Run: {name}', { name: a.name }), icon: 'terminal', fields: [a.command], run: () => runAction(t.id, a) }));
+}
+
 function quickSwitch() {
   openSwitcher({
     navigate,
     actions: [
+      ...commandsHere(),
       { title: tr('New thread'), icon: 'plus', keys: 'Ctrl+J', run: () => navigate('#/new') },
       { title: tr('Next thread that needs you'), icon: 'focus', keys: 'Ctrl+G', run: goNext },
       { title: 'Orchestrator', icon: 'conductor', run: () => navigate('#/') },

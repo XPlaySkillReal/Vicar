@@ -291,7 +291,7 @@ const IMPL = {
   },
 
   async start_thread(input, ctx) {
-    const { fleet, settings, souffleur, signal, worktrees, attachments, tasks } = ctx;
+    const { fleet, settings, souffleur, signal, worktrees, actions, attachments, tasks } = ctx;
     const machine = pickMachine(fleet, input.machine);
     let cwd = String(input.folder ?? '').trim();
     if (!/^[/~]/.test(cwd)) throw new Error('The folder must be a full path or start with ~');
@@ -319,12 +319,16 @@ const IMPL = {
     }
 
     let copy = null;
+    let setup = [];
     if (input.worktree) {
       if (!worktrees) throw new Error('Copies of a project are not available here.');
       copy = await worktrees.create(machine, cwd, slug(title || words) || agent);
       cwd = copy.cwd;
       note += ` It works in a copy of the project (git worktree ${copy.path}, branch ${copy.branch}).`;
       if (copy.dirty) note += ' Changes in the project that are not committed are not in that copy.';
+      const first = await actions?.forCopy(machine, cwd);
+      setup = first?.setup ?? [];
+      note += first?.note ?? '';
     }
     let t;
     let task = null;
@@ -341,6 +345,7 @@ const IMPL = {
         autoContinue: Boolean(settings.get().sessions?.continueAfterLimit),
         origin,
         ...(copy ? { copy: { path: copy.path, branch: copy.branch } } : {}),
+        ...(setup.length ? { setup } : {}),
       });
       if (text.trim()) {
         // The task first: the agent may be done by the time the call returns.

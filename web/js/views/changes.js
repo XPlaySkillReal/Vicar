@@ -11,6 +11,7 @@ import { dropNotes, lineKey, notesOf, reviewPrompt, setNote } from '../review.js
 import { findThread, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { tr } from '../i18n.js';
+import { BranchBar } from './publish.js';
 
 const MAX_LINES = 1500; // per file; more only on request
 const OPEN_LINES = 400; // together: a small change shows opened up
@@ -22,11 +23,14 @@ export class ChangesPane {
     this.url = `/api/threads/${encodeURIComponent(id)}/changes`;
     this.sendBar = h('div.chg-send', { hidden: true });
     this.content = h('div');
-    this.el = h('div.chg', this.content, this.sendBar);
+    this.branch = new BranchBar(this);
+    this.el = h('div.chg', this.branch.el, this.content, this.sendBar);
     this.renderSend();
   }
 
   async load() {
+    this.branch.load();
+    if (this.whole) return this.loadWhole();
     const turn = (this.turn = (this.turn ?? 0) + 1);
     if (!this.content.childNodes.length) clear(this.content, h('div.empty', tr('Loading…')));
     let c;
@@ -46,6 +50,42 @@ export class ChangesPane {
     // Not under your hands while you write a comment.
     if (this.content.querySelector('.chg-note textarea')) this.waiting = c;
     else this.render(c);
+  }
+
+  /** Everything on the branch, committed, against the one it goes into. */
+  async loadWhole() {
+    const turn = (this.turn = (this.turn ?? 0) + 1);
+    this.sig = null;
+    try {
+      const b = await get(`${this.url.replace(/changes$/, 'branch')}?diff=1`);
+      if (turn !== this.turn || this.content.querySelector('.chg-note textarea')) return;
+      const again = () => this.whole && this.drawWhole(b);
+      this.drawWhole(b);
+      this.redraw = again;
+    } catch (err) {
+      if (turn === this.turn) clear(this.content, h('div.empty', err.message));
+    }
+  }
+
+  drawWhole(b) {
+    const files = this.filesOf(b.diff);
+    clear(
+      this.content,
+      h('p.faint', tr(b.count === 1 ? '1 commit on {branch}, compared with {base}' : '{n} commits on {branch}, compared with {base}', { n: b.count, branch: b.branch ?? '?', base: b.base ?? '?' })),
+      files.length ? this.fileEls(files, `branch:${b.head.slice(0, 10)}`) : h('p.faint', tr('No lines to show.')),
+      b.truncated ? h('p.faint', tr('There is more: only the first part is shown.')) : null,
+      b.commits.length ? h('h3.chg-head', tr('Commits')) : null,
+      b.commits.map((k) => this.commitEl(k)),
+    );
+  }
+
+  showWhole(on) {
+    this.whole = on;
+    this.redraw = null;
+    this.sig = null;
+    this.turn = (this.turn ?? 0) + 1; // an answer still on its way is not for this view
+    clear(this.content, h('div.empty', tr('Loading…')));
+    this.load();
   }
 
   render(c) {
@@ -231,7 +271,8 @@ export class ChangesPane {
     }
     dropNotes(this.id);
     this.renderSend();
-    if (this.waiting || this.shown) this.render(this.waiting ?? this.shown);
+    if (this.redraw) this.redraw();
+    else if (this.waiting || this.shown) this.render(this.waiting ?? this.shown);
     toast(later ? tr('The agent gets your comments when its turn is over.') : tr('Your comments are with the agent.'), { timeout: 4000 });
   }
 
@@ -273,6 +314,7 @@ export class ChangesPane {
 export class TurnChanges extends ChangesPane {
   constructor(id, item, file = null) {
     super(id);
+    this.branch.el.remove(); // a turn is not a branch
     this.item = item;
     this.file = file;
   }

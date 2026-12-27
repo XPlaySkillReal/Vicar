@@ -176,6 +176,10 @@ export class RemoteMachine extends EventEmitter {
     return null;
   }
 
+  can(feature) {
+    return this.local.can(feature);
+  }
+
   /** Of this machine's agents, those that can work over there. */
   async agents(opts) {
     return (await this.local.agents(opts)).filter((a) => AGENT_ARGS[a.id]).map((a) => ({ ...a, modes: a.modes.filter((m) => MODES[a.id].includes(m)) }));

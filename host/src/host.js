@@ -134,7 +134,7 @@ export class Host extends EventEmitter {
 
   /** Every method Vicar can call. `client` is its connection (server.js). */
   methods = {
-    hello: async () => ({ version: VERSION, hostname: os.hostname(), home: os.homedir(), user: os.userInfo().username, platform: process.platform, pid: process.pid, threads: [...this.threads.values()].map((t) => t.summary()), limits: this.agents.knownLimits() }),
+    hello: async () => ({ version: VERSION, features: ['run'], hostname: os.hostname(), home: os.homedir(), user: os.userInfo().username, platform: process.platform, pid: process.pid, threads: [...this.threads.values()].map((t) => t.summary()), limits: this.agents.knownLimits() }),
     'agents.list': ({ refresh }) => this.agents.list({ refresh }),
     'agents.limits': ({ refresh }) => this.agents.limits({ refresh }),
     'usage.stats': (p) => this.usage.stats(p),
@@ -145,10 +145,10 @@ export class Host extends EventEmitter {
     'thread.create': async (p) => {
       const def = this.agents.get(p.agent);
       const cwd = p.via ? p.cwd : path.resolve(expandHome(String(p.cwd ?? '')) || '/');
-      if (!p.via && !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`There is no folder ${cwd}`);
+      if (!p.via && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder ${cwd}`);
       const mode = fitting(def, p.mode ?? 'auto');
       const now = Date.now();
-      const keep = ['title', 'model', 'effort', 'mode', 'plan', 'fast', 'parent', 'origin', 'toolkit', 'system', 'allowed', 'disallowed', 'autoContinue', 'role', 'copy', 'via', 'systemKey'];
+      const keep = ['title', 'model', 'effort', 'mode', 'plan', 'fast', 'parent', 'origin', 'toolkit', 'system', 'allowed', 'disallowed', 'autoContinue', 'role', 'copy', 'via', 'systemKey', 'setup'];
       const meta = { id: newId('t_'), agent: def.id, cwd, created: now, updated: now, ...Object.fromEntries(keep.filter((k) => p[k] !== undefined).map((k) => [k, p[k]])), mode };
       if (meta.title) meta.titleBy = 'user';
       const t = this.adopt(new Thread(this.threadOptions(meta)));
@@ -196,6 +196,12 @@ export class Host extends EventEmitter {
       if (!driver?.stopAgent) throw new Error('This subagent cannot be stopped on its own');
       return driver.stopAgent(item);
     },
+    /** A command of the project, next to the agent: { name, command, dir, url }. Whether it may run is Vicar's business. */
+    'thread.run': ({ thread, name, command, dir, url }) => {
+      if (![name, command].every((x) => typeof x === 'string' && x.trim())) throw new Error('A command needs a name and what to run');
+      return { id: this.get(thread).startRun({ name, command, dir, url }).id };
+    },
+    'thread.stopRun': ({ thread, item }) => this.get(thread).stopRun(item),
     'thread.compact': ({ thread }) => {
       const t = this.get(thread);
       return t.driver?.compact ? t.driver.compact() : t.send({ text: '/compact' });

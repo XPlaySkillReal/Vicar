@@ -21,12 +21,19 @@ export function layout(items) {
 
 function turnsOf(items) {
   const turns = [];
+  const byTurn = new Map();
   let last;
   for (const i of items) {
     // What came between two turns (a notice, a compaction) stands alone.
     const id = i.turn ?? null;
+    // A command of the project you ran meanwhile does not cut a turn in two.
+    if (id && byTurn.has(id)) {
+      byTurn.get(id).push(i);
+      continue;
+    }
     if (!turns.length || id !== last) turns.push([]);
     turns.at(-1).push(i);
+    if (id) byTurn.set(id, turns.at(-1));
     last = id;
   }
   return turns;

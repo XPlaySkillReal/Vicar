@@ -27,7 +27,7 @@ export class Worktrees extends EventEmitter {
   constructor(file = paths.worktrees) {
     super();
     this.file = file;
-    this.items = readKept(file, [], Array.isArray); // { machineId, root, path, branch, base, at, keep?, gone? }
+    this.items = readKept(file, [], Array.isArray); // { machineId, root, path, branch, base, from, at, keep?, gone? }: `from` is the branch it was made from
   }
 
   save() {
@@ -52,20 +52,21 @@ export class Worktrees extends EventEmitter {
         // From inside a worktree, still next to the project itself.
         `main=$(${GIT} worktree list --porcelain | sed -n '1s/^worktree //p')`,
         `base=$(${GIT} rev-parse -q --verify HEAD) || { printf 'fail\\036%s' "nocommit"; exit 0; }`,
+        `from=$(${GIT} symbolic-ref --short -q HEAD)`,
         `n=${shQuote(name)}; i=1`,
         `while [ -e "$main-worktrees/$n" ] || ${GIT} show-ref -q --verify "refs/heads/vicar/$n"; do i=$((i+1)); n=${shQuote(name)}-$i; done`,
         `dirty=$(${GIT} status --porcelain --ignore-submodules=dirty | head -n 1)`,
         `if err=$(git worktree add -q -b "vicar/$n" "$main-worktrees/$n" "$base" 2>&1 </dev/null); then`,
         '  p="$main-worktrees/$n"; d="$p/$at"; [ -d "$d" ] || d="$p"',
-        `  printf 'ok\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s' "$main" "$p" "\${d%/}" "vicar/$n" "$base" "\${dirty:+1}"`,
+        `  printf 'ok\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s' "$main" "$p" "\${d%/}" "vicar/$n" "$base" "\${dirty:+1}" "$from"`,
         `else printf 'fail\\036%s' "$err"; fi`,
       ].join('\n'),
       120_000,
     );
-    const [state, root, path, dir, branch, base, dirty] = out.split(MARK);
+    const [state, root, path, dir, branch, base, dirty, from] = out.split(MARK);
     if (state !== 'ok') throw new Error(root === 'nocommit' ? tr('A copy needs at least one commit in the project.') : tr('git could not make the copy: {error}', { error: String(root ?? '').trim().slice(-400) }));
     this.items = this.items.filter((w) => w.machineId !== machine.id || w.path !== path);
-    const item = { machineId: machine.id, root, path, branch, base, at: Date.now() };
+    const item = { machineId: machine.id, root, path, branch, base, at: Date.now(), ...(from ? { from } : {}) };
     this.items.push(item);
     this.save();
     log.info(`${path} on ${machine.label}, branch ${branch}`);
@@ -96,7 +97,7 @@ export class Worktrees extends EventEmitter {
           `${GIT} rev-list --count ${shQuote(w.base)}..HEAD`,
           "printf '\\036'",
           `tip=$(${GIT} rev-parse HEAD); ref=$(${GIT} symbolic-ref -q --short HEAD)`,
-          `for b in "$(${GIT} -C "$main" rev-parse -q --verify HEAD)" refs/remotes/origin/HEAD refs/heads/main refs/heads/master; do`,
+          `for b in "$(${GIT} -C "$main" rev-parse -q --verify HEAD)" refs/remotes/origin/HEAD refs/heads/main refs/heads/master ${w.from ? shQuote(`refs/heads/${w.from}`) : ''}; do`,
           `  [ -n "$b" ] && b=$(${GIT} rev-parse -q --verify "$b^{commit}") || continue`,
           // Squashed into one commit, it is no ancestor, but merging it would change nothing (asked without merge programs of the config).
           `  if ${GIT} merge-base --is-ancestor HEAD "$b" || { ! ${GIT} config --get-regexp '^merge\\..*\\.driver$' >/dev/null && t=$(${SAFE_GIT} merge-tree --write-tree "$b" HEAD 2>/dev/null) && [ "$t" = "$(${GIT} rev-parse "$b^{tree}")" ]; }; then printf 1; break; fi`,
@@ -134,7 +135,8 @@ export class Worktrees extends EventEmitter {
     }
     this.items = this.items.filter((x) => x !== w);
     this.save();
-    const gone = await inGit(machine, w.root, `git branch -d ${shQuote(w.branch)}`).then(() => true, () => false);
+    // Not `branch -d`: for that, pushed is as good as merged.
+    const gone = await inGit(machine, w.root, `git merge-base --is-ancestor ${shQuote(`refs/heads/${w.branch}`)} HEAD && git branch -q -D ${shQuote(w.branch)}`).then(() => true, () => false);
     return { path: w.path, removed: true, branch: gone ? 'gone' : 'kept', name: w.branch };
   }
 
@@ -198,7 +200,7 @@ export class Worktrees extends EventEmitter {
     // Only with the threads of the machine at hand: without them every copy would look left over.
     if (machine?.status !== 'online' || w.keep || now - (w.at ?? 0) < REST_MS) return;
     const users = () => this.fleet.list().flatMap((m) => [...m.threads.values()]).filter((t) => t.copy?.path === w.path || inside(t.cwd, w.path));
-    const rests = (t) => t.status === 'idle' && !t.running && !t.queue?.length && !(t.limitedUntil > now) && now - Math.max(t.lastTurnAt ?? 0, t.doneAt ?? 0, t.created ?? 0) > REST_MS;
+    const rests = (t) => t.status === 'idle' && !t.running && !t.runs?.length && !t.queue?.length && !(t.limitedUntil > now) && now - Math.max(t.lastTurnAt ?? 0, t.doneAt ?? 0, t.created ?? 0) > REST_MS;
     const free = () => !this.wanted(w.machineId, w.path) && users().every(rests) && now - (w.at ?? 0) >= REST_MS;
     if (!free() || (w.gone && users().length)) return;
     if (!w.gone) {

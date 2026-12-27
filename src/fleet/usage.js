@@ -54,7 +54,8 @@ export class Usage extends EventEmitter {
   async stats(range) {
     const rows = await Promise.all(this.machines().map((m) => (m.status === 'online' ? m.call('usage.stats', range).then((list) => list.map((r) => ({ ...r, machineId: m.id, machine: m.label })), () => []) : [])));
     const all = rows.flat();
-    await this.projects?.learn(all);
-    return all.map((r) => ({ ...r, project: this.projects?.of(r.machineId, r.cwd) ?? r.cwd }));
+    if (!this.projects) return all;
+    await this.projects.learn(all);
+    return all.map((r) => ({ ...r, project: this.projects.of(r.machineId, r.cwd) ?? r.cwd }));
   }
 }

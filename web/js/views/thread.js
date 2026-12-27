@@ -7,8 +7,10 @@ import { del, get, post, put } from '../api.js';
 import { latestTodos } from '../blocks.js';
 import { menuItem, menuLine, popover } from '../menu.js';
 import { agentName, agentsOf, allThreads, findThread, knownAgent, on, STATE_LABEL, state, threadState, threadTitle, tildify, projectName } from '../store.js';
+import { saidBefore } from '../mention.js';
 import { toast, toastError } from '../toast.js';
 import { cacheText } from './cache.js';
+import { askActions, loadActions } from './actions.js';
 import { ChangesPane, TurnChanges } from './changes.js';
 import { Composer } from './composer.js';
 import { askDeleteThread, askRenameThread } from './thread-dialogs.js';
@@ -37,6 +39,7 @@ const actions = (id, view) => ({
       toastError(err);
     }
   },
+  stopRun: (item) => post(url(id, '/stop-run'), { item }).catch(toastError),
   openAgent: (item) => view.openPanel({ kind: 'agent', item }),
   openChanges: (item, file) => view.openPanel({ kind: 'turn', item, file }),
 });
@@ -69,6 +72,8 @@ export class ThreadView {
       label: tr('Message'),
       tools: [this.model, this.mode, this.plan],
       commands: () => this.commands,
+      mentions: () => ({ machine: this.thread?.machine.id, cwd: this.thread?.cwd, thread: id }),
+      earlier: () => saidBefore([...this.list.items.values()]),
       onSend: (msg) => this.send(msg),
       onStop: () => post(url(id, '/interrupt')).catch(toastError),
     });
@@ -93,6 +98,8 @@ export class ThreadView {
     agentsOf(machine).then(() => !this.dead && this.render(), () => {});
     this.watch();
     this.render();
+    // For the quick switcher; what is wrong with the file shows in its dialog.
+    if (t) loadActions({ machine: t.machine.id, cwd: t.cwd }).catch(() => {});
   }
 
   get thread() {
@@ -249,6 +256,7 @@ export class ThreadView {
           menuItem({ label: t.settled ? tr('Make it active') : tr('Move to earlier sessions'), icon: 'archive', disabled: t.status !== 'idle', run: () => (close(), put(url(this.id), { settled: !t.settled }).catch(toastError)) }),
           menuItem({ label: tr('New thread in this folder'), icon: 'plus', run: () => (close(), this.ctx.navigate(`#/new?${new URLSearchParams({ machine: t.machine.id, cwd: t.cwd, agent: t.agent })}`)) }),
           menuItem({ label: tr('When it is done…'), icon: 'branch', run: () => (close(), import('./automations.js').then((m) => m.askChain({ thread: this.id }))) }),
+          menuItem({ label: tr('Project commands'), icon: 'terminal', run: () => (close(), askActions(this.id)) }),
           menuItem({ label: tr('Compact the context'), icon: 'archive', disabled: t.status !== 'idle' || !t.session, run: () => (close(), call('/compact')) }),
           menuLine(),
           menuItem({ label: tr('Delete thread'), icon: 'trash', danger: true, run: () => (close(), askDeleteThread(this.id)) }),
@@ -337,6 +345,7 @@ export class ThreadView {
       threadLimits(t.machine.id, t.agent),
       todos?.length ? h('div.det-block', h('div.det-title', tr('Tasks')), todoList(todos)) : null,
       t.agents.length ? h('div.det-block', h('div.det-title', tr('Subagents')), t.agents.map((a) => h('button.det-row', { type: 'button', onclick: () => this.openPanel({ kind: 'agent', item: a.id }) }, h('span.spin'), h('span', a.title || a.kind)))) : null,
+      t.runs?.length ? h('div.det-block', h('div.det-title', tr('Running')), t.runs.map((r) => h('div.det-row.det-run', h('span.spin'), h('span.grow', r.title), r.url ? h('a.link', { href: r.url, target: '_blank', rel: 'noopener' }, tr('Open')) : null, h('button.btn.small.ghost', { type: 'button', onclick: () => post(url(this.id, '/stop-run'), { item: r.id }).catch(toastError) }, tr('Stop'))))) : null,
       kids.length ? h('div.det-block', h('div.det-title', tr('Threads from here')), kids.map((k) => h('button.det-row', { type: 'button', onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(k.id)}`) }, h(`span.dot.${threadState(k)}`), h('span', threadTitle(k))))) : null,
     );
   }

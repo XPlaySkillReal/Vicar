@@ -19,7 +19,7 @@ export class ItemList {
   /**
    * @param {object} o
    * @param {string} o.cwd      paths below it are shown short
-   * @param {object} o.act      what buttons do: answer(ask, reply), implement(item, fresh), openAgent(id), openChanges(item), stopAgent(id)
+   * @param {object} o.act      what buttons do: answer(ask, reply), implement(item, fresh), openAgent(id), openChanges(item), stopRun(id)
    */
   constructor({ cwd = '', act = {} } = {}) {
     this.cwd = cwd;
@@ -186,6 +186,8 @@ export class ItemList {
       i.del ? h('span.minus', `−${i.del}`) : null,
       i.background ? h('span.tag', tr('in the background')) : null,
       i.status === 'error' ? h('span.tag.bad', tr('failed')) : i.status === 'stopped' ? h('span.tag', tr('stopped')) : null,
+      i.action && i.url && running ? h('a.link', { href: i.url, target: '_blank', rel: 'noopener', onclick: (ev) => ev.stopPropagation() }, tr('Open')) : null,
+      i.action && running && this.act.stopRun ? h('button.btn.small', { type: 'button', onclick: (ev) => (ev.preventDefault(), this.act.stopRun(i.id)) }, tr('Stop')) : null,
       running ? h('span.spin', { 'aria-label': tr('running') }) : i.ms > 2000 ? h('span.step-time', duration(i.ms)) : null,
     ];
     const cls = `step${i.status === 'error' ? '.failed' : ''}`;

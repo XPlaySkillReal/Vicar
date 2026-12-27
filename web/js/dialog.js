@@ -6,7 +6,7 @@ import { toastError } from './toast.js';
 import { onPasswordNeeded, post } from './api.js';
 import { tr } from './i18n.js';
 
-export function dialog(title, body, { submit = tr('Save'), onSubmit, onClose, danger = false }) {
+export function dialog(title, body, { submit = tr('Save'), cancel = tr('Cancel'), onSubmit, onClose, danger = false }) {
   const close = () => {
     backdrop.remove();
     document.removeEventListener('keydown', onKey, true);
@@ -37,7 +37,7 @@ export function dialog(title, body, { submit = tr('Save'), onSubmit, onClose, da
     },
     h('h4', title),
     body,
-    h('div.row', h('span.grow'), h('button.btn', { type: 'button', onclick: close }, tr('Cancel')), go),
+    h('div.row', h('span.grow'), h('button.btn', { type: 'button', onclick: close }, cancel), go),
   );
   const backdrop = h('div.modal-backdrop', { onclick: (ev) => ev.target === backdrop && close() }, form);
   document.addEventListener('keydown', onKey, true);
