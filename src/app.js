@@ -54,6 +54,8 @@ import { LANGUAGES, setLanguage, tr } from '../web/js/i18n.js';
 const log = logger('vicar');
 export const VERSION = '0.2.0';
 
+const LIMITS_MS = 5 * 60_000; // how often the usage limits are read while a page is open
+
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 const validZone = (zone) => {
@@ -197,6 +199,9 @@ export async function createApp() {
   // cannot run right now.
   const shouldReport = ({ report }, task) => (report === 'all' || (report === 'tasks' && Boolean(task))) && orchestrator.canReport();
   usage.on('change', () => hub.broadcast({ type: 'usage', usage: usage.list() }));
+  fleet.on('machine-online', () => usage.refresh({ refresh: false }));
+  const limitsTimer = setInterval(() => hub.clients.size && usage.refresh({ refresh: false }), LIMITS_MS);
+  limitsTimer.unref();
   fleet.on('agent-status', ({ session, to }) => {
     const { thread } = fleet.locate(session.id);
     if (thread?.turnTasks.length && (to === 'working' || to === 'blocked')) tasks.onStatus(thread.turnTasks, to);
@@ -636,7 +641,8 @@ export async function createApp() {
     const offset = Number(ctx.query.get('offset')) || 0;
     return { rows: await usage.stats({ since: Date.now() - days * 86_400_000, offset }), limits: usage.list() };
   });
-  r.on('POST', '/api/usage/limits', async () => ({ limits: await usage.refresh() }));
+  // `auto`: a page that opens, not somebody who asked for it; what was just read is good enough then.
+  r.on('POST', '/api/usage/limits', async (ctx) => ({ limits: await usage.refresh({ refresh: !ctx.body?.auto }) }));
 
   r.on('PUT', '/api/settings', (ctx) => {
     const clean = checkSettings(ctx.body ?? {});
@@ -1221,6 +1227,7 @@ export async function createApp() {
     overlap.stop();
     schedules.stop();
     plans.stop();
+    clearInterval(limitsTimer);
     reflector.stop();
     notifier.closeAll();
     hub.closeAll();

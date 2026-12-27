@@ -54,7 +54,8 @@ function codex(args) {
   const { notify, ask } = rpc({
     initialize: () => ({}),
     'model/list': () => ({ data: [{ model: 'gpt-b', displayName: 'B', description: 'Small', hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }, { model: 'gpt-a', displayName: 'A', description: 'Large', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }, { model: 'gpt-x', hidden: true }] }),
-    'account/rateLimits/read': () => ({ rateLimits: limits }),
+    'account/rateLimits/read': () => ({ rateLimits: limits, rateLimitResetCredits: { availableCount: 2 } }),
+    'account/read': () => ({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'me@example.com', planType: 'plus' } }),
     'thread/start': () => ({ thread: { id: threadId }, model: 'gpt-a' }),
     'thread/resume': (p) => {
       if (p.threadId !== threadId) throw new Error(`no rollout found for thread id ${p.threadId}`);

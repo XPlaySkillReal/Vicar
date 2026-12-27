@@ -9,7 +9,7 @@ import { tempDir } from './helpers.js';
 process.env.VICAR_DATA_DIR = tempDir();
 const { latestTodos, layout } = await import('../web/js/blocks.js');
 const { niceMax, perDay, sumBy } = await import('../web/js/usage-sums.js');
-const { limitName } = await import('../web/js/limits.js');
+const { limitName, poolsOf, resetsIn, windowsOf } = await import('../web/js/limits.js');
 const { askTitle, choicesOf, describeAsk, replyFrom, replyText } = await import('../src/fleet/asks.js');
 const { Usage } = await import('../src/fleet/usage.js');
 
@@ -89,4 +89,32 @@ test('limits of the accounts: in words, and which one is nearly used up', async 
   await usage.refresh();
   assert.equal(usage.full('local', 'claude'), null, 'one model only');
   assert.ok(limitName('300m', (t) => t) && limitName('10080m:x', (t) => t));
+});
+
+test('limits: how much is left over all accounts, the pace and the next refill', () => {
+  const now = Date.parse('2026-03-01T12:00:00Z');
+  const h = 3600e3;
+  const account = (machine, email, plan, limits, at = now) => ({ machineId: machine, machine, agent: 'claude', plan, at, account: email ? { email } : null, limits });
+  const five = (used, inHours) => ({ id: 'five_hour', used, resetsAt: now + inHours * h });
+  const week = (used, inHours) => ({ id: 'seven_day', used, resetsAt: now + inHours * h });
+
+  // One account on two machines is one, with the newer reading.
+  const [one] = poolsOf([account('a', 'Me@example.com', 'max', [week(10, 84), five(80, 2.5)]), account('b', 'me@example.com', 'max', [five(90, 2.5)], now - h)], now);
+  assert.deepEqual(one.accounts.map((a) => a.machines), [['a', 'b']]);
+  assert.deepEqual(one.windows.map((w) => [w.kind, w.left, w.pace, w.columns.length]), [['session', 20, 'ahead', 1], ['weekly', 90, 'under', 1]]);
+
+  // Two accounts: sessions count by the size of the plan (1 and 5), the soonest reset is first.
+  const [two] = poolsOf([account('a', '', 'max', [five(0, 4)]), account('b', '', 'pro', [five(60, 1)])], now);
+  const [session] = two.windows;
+  assert.deepEqual([session.left, session.next, session.columns.map((c) => c.account.machine)], [90, { at: now + h, percent: 10 }, ['b', 'a']]);
+
+  // The week is used up: the session is of no use until that resets.
+  const [spent] = poolsOf([account('a', '', 'pro', [five(10, 2), week(100, 30)])], now);
+  assert.deepEqual([spent.windows[0].left, spent.windows[0].columns[0].window.resetsAt], [0, now + 30 * h]);
+
+  // Not started yet, a model's own limit, money, and names nobody knows.
+  const read = windowsOf({ limits: [{ id: 'monthly_spend', used: 3 }, { id: 'seven_day_fable', label: 'Fable', used: 5, resetsAt: 0 }, { id: '300m:Claude and GPT', used: 0 }, { id: '43200m', used: 1 }, { id: 'odd_one', used: 120 }] });
+  assert.deepEqual(read.map((w) => [w.kind, w.label, w.used, resetsIn(w, now)]), [['weekly', 'Fable', 5, null], ['monthly', 'Monthly spend', 3, null], ['monthly', 'Monthly', 1, null], ['other', 'odd one', 100, null], ['session', 'Claude and GPT session', 0, null]]);
+  assert.deepEqual([26 * h, 125 * 60e3, 90e3, 30e3, 0].map((ms) => resetsIn({ resetsAt: now + ms }, now)), ['resets in 1d 2h', 'resets in 2h 5m', 'resets in 1m', 'resets in a moment', 'resets now']);
+  assert.deepEqual(poolsOf([account('a', '', null, [])], now), []);
 });

@@ -6,7 +6,7 @@ import { h, icon } from './dom.js';
 let closeOpen = null;
 
 /** `content(close)` gives what is in it. A second call for the same button closes it. */
-export function popover(anchor, content, { cls = '', align = 'start' } = {}) {
+export function popover(anchor, content, { cls = '', align = 'start', side = 'bottom', role = 'menu' } = {}) {
   const same = closeOpen?.anchor === anchor;
   closeOpen?.();
   if (same) return null;
@@ -35,7 +35,7 @@ export function popover(anchor, content, { cls = '', align = 'start' } = {}) {
     ev.preventDefault();
     items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
   };
-  const el = h('div.pop', { role: 'menu' });
+  const el = h('div.pop', { role });
   if (cls) el.classList.add(cls);
   el.append(...[content(close)].flat(Infinity).filter(Boolean));
   document.body.append(el);
@@ -44,7 +44,7 @@ export function popover(anchor, content, { cls = '', align = 'start' } = {}) {
   const left = align === 'end' ? a.right - w : a.left;
   el.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
   const below = innerHeight - a.bottom;
-  if (below >= height + 12 || below > a.top) {
+  if (!(side === 'top' && a.top >= height + 12) && (below >= height + 12 || below > a.top)) {
     el.style.top = `${a.bottom + 6}px`;
     el.style.maxHeight = `${below - 14}px`;
   } else {

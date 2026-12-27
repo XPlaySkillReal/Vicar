@@ -2445,39 +2445,529 @@ input.toggle:checked::after {
 
 /* ---------- usage ---------- */
 
-.limit-cards {
-  display: grid;
-  gap: 10px;
+.page-inner.wide {
+  max-width: 1024px;
 }
 
-.limit-line {
-  display: grid;
-  grid-template-columns: 130px minmax(60px, 1fr) 48px 150px;
-  gap: 12px;
-  align-items: center;
-  min-height: 30px;
-  font-size: 14px;
-}
-
-.limit-line .faint {
-  font-size: 13px;
-  text-align: right;
-}
-
-.limit-card p {
-  margin: 0;
-  font-size: 14px;
-}
-
-.usage-bar {
+.usage-tools {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
   gap: 8px;
 }
 
-.page-inner .usage-bar h2 {
+.usage-pick {
+  display: none;
+  width: auto;
+  height: 30px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font-size: 13px;
+}
+
+.turning .icon {
+  animation: spin 0.9s linear infinite;
+}
+
+.limit-pools,
+.limit-pool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.limit-pools {
+  gap: 32px;
+}
+
+/* The agents' colors here; the bars themselves are a light shade of them. */
+.of-claude {
+  --agent: #d97757;
+}
+
+.of-codex {
+  --agent: var(--text);
+}
+
+.of-agy {
+  --agent: #8c7bd1;
+}
+
+.of-opencode {
+  --agent: #5b9bbd;
+}
+
+.page-inner .limit-pool h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.limit-card {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px 24px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.limit-head {
+  display: grid;
+  gap: 4px;
+}
+
+.limit-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.limit-left {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.limit-left b {
+  color: var(--text);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 36px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pace .icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+
+.limit-next {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.limit-next b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.limit-bar {
+  container: limit-bar / inline-size;
+  min-width: 0;
+}
+
+.limit-grid {
+  display: grid;
+  gap: 4px;
+}
+
+.limit-seg {
+  position: relative;
+  min-width: 0;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.limit-seg[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.limit-seg:focus-visible,
+.limit-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.seg-fill,
+.seg-hatch {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 6px;
+  background: var(--agent);
+  opacity: 0.35;
+}
+
+/* What the next reset brings back. */
+.seg-hatch {
+  inset: 0 0 0 auto;
+  border-radius: 0;
+  background: repeating-linear-gradient(135deg, transparent 0 1px, var(--agent) 1px 2px, transparent 2px 50%) 0 0 / 7px 7px;
+  opacity: 0.2;
+}
+
+/* Where the bar would end if the limit were used evenly. */
+.seg-even {
+  position: absolute;
+  inset: 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 6px;
+  translate: -50% 0;
+}
+
+.seg-even i {
+  height: 4px;
+  padding: 0 2px 1px;
+  background: var(--bg);
+}
+
+.seg-even i + i {
+  padding: 1px 2px 0;
+}
+
+.seg-even i::before {
+  content: '';
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--text);
+}
+
+.seg-n {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.seg-text {
+  display: none;
+}
+
+.limit-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.limit-row:hover {
+  background: var(--bg-hover);
+}
+
+.limit-row b,
+.seg-text b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-n {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--agent) 35%, transparent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.row-reset {
+  margin-left: auto;
+  color: var(--text-soft);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-chip {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.account-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banked {
+  font-weight: 600;
+}
+
+.banked .icon {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+  vertical-align: -2px;
+}
+
+@container limit-bar (min-width: 640px) {
+  .limit-seg {
+    height: 32px;
+  }
+
+  .limit-row,
+  .seg-n {
+    display: none;
+  }
+
+  .seg-even i {
+    height: 6px;
+  }
+
+  .single .seg-even i {
+    height: 100%;
+    padding: 2px;
+  }
+
+  .single .seg-even i + i {
+    display: none;
+  }
+
+  .seg-text {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .seg-reset {
+    margin-left: auto;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    font-size: 11px;
+    line-height: 14px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* On the half without the mark. */
+  .seg-reset.start {
+    margin: 0 auto 0 0;
+  }
+}
+
+.limit-problems {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--st-blocked) 40%, transparent);
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.limit-problems .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--st-blocked);
+}
+
+.limit-problems p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.limit-pop {
+  width: 312px;
+  padding: 12px;
+  font-size: 12.5px;
+}
+
+.limit-who {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.limit-who strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.hidden-mail {
+  max-width: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  filter: blur(4px);
+  overflow-wrap: anywhere;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hidden-mail.shown {
+  filter: none;
+}
+
+.limit-pop dl {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.limit-pop dl > div {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.limit-pop dt {
+  color: var(--text-soft);
+}
+
+.limit-pop dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.det-limits summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 14px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.det-limits summary::-webkit-details-marker {
+  display: none;
+}
+
+.det-limits summary .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--text-faint);
+  rotate: -90deg;
+}
+
+.det-limits[open] summary .icon {
+  rotate: none;
+}
+
+.det-limits[open] .when-folded {
+  display: none;
+}
+
+.det-limits .num {
+  display: flex;
+  gap: 10px;
+}
+
+.det-limit-rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 6px;
+}
+
+.limit-tile {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1 1 45%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  text-decoration: none;
+  overflow: hidden;
+}
+
+.limit-tile.long {
+  flex-basis: 100%;
+}
+
+.limit-tile:hover {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.tile-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.warn .tile-fill {
+  background: color-mix(in srgb, var(--st-blocked) 16%, transparent);
+}
+
+.bad .tile-fill {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+.tile-even {
+  position: absolute;
+  inset: 5px auto;
+  z-index: -1;
+  width: 1px;
+  background: color-mix(in srgb, var(--text) 50%, transparent);
+}
+
+.limit-value {
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.limit-value .icon {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+  vertical-align: -1px;
+}
+
+.warn .limit-value,
+.limit-value.warn {
+  color: var(--st-blocked);
+}
+
+.bad .limit-value,
+.limit-value.bad {
+  color: var(--danger);
 }
 
 .segmented {
@@ -2882,6 +3372,20 @@ input.toggle:checked::after {
   }
 }
 
+@media (max-width: 1000px) {
+  .usage-tools {
+    gap: 2px;
+  }
+
+  .usage-tools .segmented {
+    display: none;
+  }
+
+  .usage-pick {
+    display: block;
+  }
+}
+
 @media (max-width: 760px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
@@ -3030,20 +3534,8 @@ input.toggle:checked::after {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .limit-line {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 3px 12px;
-    padding: 6px 0;
-  }
-
-  .limit-line .meter {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .limit-line > .faint {
-    grid-column: 1 / -1;
-    text-align: left;
+  .limit-card {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .auto-row {

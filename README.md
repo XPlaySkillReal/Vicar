@@ -19,7 +19,7 @@
 - **All machines in one place**, local and over SSH. Agents go on working while your browser, or Vicar, is off.
 - **Talk or type**, to the orchestrator or straight to an agent.
 - **Your own accounts.** The agents run as you installed them; Vicar needs no API keys.
-- **Usage at a glance:** the limits of each account, and what went into which project.
+- **Usage at a glance:** what is left of each account's limits, and what went into which project.
 - **Speech runs on your hardware**, secrets are encrypted, and Vicar learns your preferences.
 
 ## Quick start
@@ -94,7 +94,7 @@ sequenceDiagram
 
 **Go on with earlier conversations.** *Continue an earlier conversation* on the *New thread* page, or *Earlier sessions* in the sidebar, lists what you did with Claude Code or Codex in a terminal, also by server and folder. One click makes an active thread of it.
 
-**Usage** shows how full each account's limits are and when they reset, and tokens, turns and costs per day, model and project. With a subscription the costs are what the same work would cost at API prices.
+**Usage** shows how much is left of the limits of each agent, over all of its accounts, whether they are used faster than their time passes (the line in the bar is where even use would be), and when they reset. The other tabs show tokens, turns and costs per day, model and project. With a subscription the costs are what the same work would cost at API prices.
 
 **Talk.** Hold the mic button or Space while you speak, or switch to *Hands-free*. What you said lands in the message box when you let go; only hands-free sends by itself when you pause. Talk over Vicar to interrupt; Esc stops it. Try with the orchestrator:
 

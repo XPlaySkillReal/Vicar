@@ -381,7 +381,16 @@ function commandStep(item) {
   return { kind: 'command', title: detail, detail, output };
 }
 
-const windows = (r) => [r?.primary, r?.secondary].filter((w) => w?.windowDurationMins && w.resetsAt).map((w) => ({ id: `${w.windowDurationMins}m`, used: w.usedPercent, resetsAt: w.resetsAt * 1000 }));
+/** Its limits. Paid plans have 5 hours and a week where it does not say, the others a month. */
+export function windows(r) {
+  // A model with an allowance of its own is told apart by its id.
+  if (r?.limitId && r.limitId !== 'codex') return [];
+  const first = ['free', 'go'].includes(r?.planType) ? 43200 : 300;
+  const list = [[r?.primary, first], [r?.secondary, 10080]].filter(([w]) => Number.isFinite(w?.usedPercent)).map(([w, min]) => ({ id: `${w.windowDurationMins || min}m`, used: w.usedPercent, resetsAt: (w.resetsAt ?? 0) * 1000 }));
+  const own = r?.individualLimit;
+  if (own && own.limit !== 'unlimited' && Number.isFinite(own.remainingPercent)) list.push({ id: 'monthly_credits', used: 100 - own.remainingPercent, resetsAt: (own.resetsAt ?? 0) * 1000 });
+  return list;
+}
 const loginCode = (s) => (/401|unauthorized|not logged in|login|sign in/i.test(s) ? 'login' : null);
 const friendly = (s) => (loginCode(s) ? `Codex is not signed in on this server. ${s}` : s).slice(0, 2000);
 
@@ -469,8 +478,9 @@ export const codex = {
   },
 
   async limits() {
-    const r = await control((rpc) => rpc.call('account/rateLimits/read', undefined, 20_000));
-    return { plan: r.rateLimits.planType ?? null, limits: windows(r.rateLimits) };
+    const [r, who] = await control((rpc) => Promise.all([rpc.call('account/rateLimits/read', undefined, 20_000), rpc.call('account/read', {}, 20_000).catch(() => null)]));
+    const email = who?.account?.email;
+    return { plan: r.rateLimits.planType ?? null, account: email ? { email, org: who.account.workspaceName ?? null } : null, credits: r.rateLimitResetCredits?.availableCount ?? 0, limits: windows(r.rateLimitsByLimitId?.codex ?? r.rateLimits) };
   },
 
   /** One answer as JSON, in the shape `claude -p` gives. It can read this machine, but change nothing. */

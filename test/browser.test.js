@@ -62,6 +62,7 @@ async function browser() {
   return {
     ev,
     errors,
+    size: (width, height) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 }, sessionId),
     go: (to) => call('Page.navigate', { url: to }, sessionId),
     shot: async (file) => fs.writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {}, sessionId)).data, 'base64')),
     type: (text) => call('Input.insertText', { text }, sessionId),
@@ -175,6 +176,71 @@ test('a plan is a card; carried out in a new thread, that one opens', opts, asyn
   await until(() => b.ev(`location.hash.startsWith('#/t/') && !location.hash.includes(encodeURIComponent(${JSON.stringify(one)}))`));
   await until(async () => (await chat()).includes('You said'));
   await until(() => b.ev(`document.querySelectorAll('.thread-list .thread-row').length === 3`));
+});
+
+test('the usage page: what is left of the limits, on a wide and a narrow page, read when it opens', opts, async () => {
+  const h = 3600e3;
+  const now = Date.now();
+  world.agents.known = [
+    { agent: 'claude', at: now, plan: 'max', account: { email: 'me@example.com' }, limits: [{ id: 'five_hour', used: 64, resetsAt: now + 3.2 * h }, { id: 'seven_day', used: 38, resetsAt: now + 80 * h }, { id: 'seven_day_fable', label: 'Fable', used: 12, resetsAt: now + 80 * h }] },
+    { agent: 'codex', at: now, plan: 'plus', credits: 2, limits: [{ id: '300m', used: 0, resetsAt: 0 }, { id: '10080m', used: 91, resetsAt: now + 30 * h }] },
+  ];
+  const shot = async (name) => {
+    if (!process.env.SHOTS) return;
+    await b.ev(`document.querySelectorAll('.toast').forEach((x) => x.remove()); new Promise((r) => setTimeout(r, 300))`);
+    await b.shot(path.join(process.env.SHOTS, `${name}.png`));
+  };
+  const lefts = () => b.ev(`[...document.querySelectorAll('.limit-card .limit-left b')].map((x) => x.textContent).join(' ')`);
+  const fits = async () => assert.equal(await b.ev(`(() => { const p = document.querySelector('.page'); return p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()`), true, 'nothing sticks out');
+  await b.ev(`location.hash = '#/usage'`);
+  await until(async () => (await lefts()) === '36% 62% 88% 100% 9%');
+  await fits();
+  await shot('wide');
+
+  // One click keeps the details open; the address is hidden until asked for.
+  await b.ev(`document.querySelector('.limit-seg').click()`);
+  assert.match(await b.ev(`document.querySelector('.limit-pop').innerText`), /36%/);
+  assert.match(await b.ev(`getComputedStyle(document.querySelector('.hidden-mail')).filter`), /blur/);
+  await shot('details');
+  await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await until(() => b.ev(`!document.querySelector('.limit-pop')`));
+
+  await b.size(390, 844);
+  await until(() => b.ev(`getComputedStyle(document.querySelector('.limit-row')).display === 'flex' && getComputedStyle(document.querySelector('.usage-pick')).display === 'block'`));
+  await fits();
+  await shot('narrow');
+  await b.ev(`document.querySelector('.limit-row').click()`);
+  assert.equal(await b.ev(`(() => { const r = document.querySelector('.limit-pop').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()`), true);
+  await shot('narrow-details');
+  await b.size(1400, 900);
+
+  // Refresh asks the agents; the other tabs are a key away, and the page remembers the last one.
+  world.agents.known[0].limits[0].used = 70;
+  await b.ev(`document.querySelector('.usage-tools .icon-btn').click()`);
+  await until(async () => (await lefts()).startsWith('30%'));
+  await b.ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`);
+  await until(() => b.ev(`Boolean(document.querySelector('.figures'))`));
+  await shot('cost');
+  await open(one);
+  await until(() => b.ev(`Boolean(document.querySelector('.det-limits'))`));
+  await b.ev(`document.querySelector('.det-limits summary').click()`);
+  await until(() => b.ev(`document.querySelectorAll('.det-limits[open] .limit-tile').length === 3`));
+  await shot('thread');
+  await b.ev(`document.querySelector('.limit-tile').click()`);
+  await until(async () => (await lefts()).startsWith('30%'));
+  if (process.env.SHOTS) {
+    // Several accounts and a failure, in German.
+    await b.ev(`Promise.all([import('/js/store.js'), import('/js/i18n.js')]).then(([s, i]) => { i.setLanguage('de'); const u = structuredClone(s.state.usage); s.set('usage', [...u, { ...u[0], machineId: 'm2', machine: 'server-two', account: { email: 'team@example.org' }, plan: 'pro', limits: [{ id: 'five_hour', used: 20, resetsAt: Date.now() + ${h} }, { id: 'seven_day', used: 100, resetsAt: Date.now() + ${50 * h} }] }, { machineId: 'm2', machine: 'server-two', agent: 'agy', at: 1, limits: [], error: 'Antigravity did not tell its limits' }]); })`);
+    await shot('pooled');
+    await b.size(390, 844);
+    await shot('pooled-narrow');
+    await b.ev(`document.documentElement.dataset.theme = 'neutral-dark'`);
+    await b.size(1400, 900);
+    await shot('dark');
+    await b.size(1400, 900);
+    await b.ev(`import('/js/i18n.js').then((i) => i.setLanguage('en'))`);
+  }
+  assert.deepEqual(b.errors, []);
 });
 
 test('the sidebar: active threads by server and folder; one put aside is an earlier session', opts, async () => {

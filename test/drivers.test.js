@@ -16,7 +16,7 @@ const { Host } = await import('../host/src/host.js');
 const { Store } = await import('../host/src/store.js');
 const { UsageLog } = await import('../host/src/usage.js');
 const { AGENTS } = await import('../host/src/agents/index.js');
-const { strict, unwrap } = await import('../host/src/agents/codex.js');
+const { strict, unwrap, windows } = await import('../host/src/agents/codex.js');
 const { rules } = await import('../host/src/agents/opencode.js');
 
 let n = 0;
@@ -159,7 +159,11 @@ test('codex: subagents, todos, compacting and a used up limit', async () => {
 test('codex: models with the default first, limits, and one answer as JSON', async () => {
   process.env.FAKE_LOG = path.join(dir, 'think');
   assert.deepEqual((await AGENTS.codex.models()).map((m) => [m.id, m.label, m.efforts]), [['', 'A', ['high']], ['gpt-b', 'B', ['low']]]);
-  assert.deepEqual((await AGENTS.codex.limits()).limits.map((l) => [l.id, l.used]), [['300m', 40], ['10080m', 100]]);
+  const { limits, ...account } = await AGENTS.codex.limits();
+  assert.deepEqual(limits.map((l) => [l.id, l.used]), [['300m', 40], ['10080m', 100]]);
+  assert.deepEqual(account, { plan: 'plus', account: { email: 'me@example.com', org: null }, credits: 2 });
+  assert.deepEqual(windows({ limitId: 'one-model', primary: { usedPercent: 1 } }), []);
+  assert.deepEqual(windows({ planType: 'free', primary: { usedPercent: 1 }, individualLimit: { limit: '10', remainingPercent: 75, resetsAt: 5 } }), [{ id: '43200m', used: 1, resetsAt: 0 }, { id: 'monthly_credits', used: 25, resetsAt: 5000 }]);
   assert.equal(await AGENTS.codex.signedIn(), true);
   const schema = { type: 'object', properties: { title: { type: 'string', maxLength: 9 }, note: { type: 'string' } }, required: ['title'] };
   const r = await AGENTS.codex.think({ system: 'S', input: 'I', schema });
@@ -288,4 +292,31 @@ test('Claude: what a subagent in the background found, not the notice that it wa
   task('task_notification', { status: 'completed', summary: "This agent's report was delivered to you as a message from x." });
   const item = rec.items.get('a');
   assert.deepEqual([item.status, item.result, rec.items.has('h')], ['done', 'The word is x.', false]);
+});
+
+test('claude: its limits, also of a single model, not started ones and money', async () => {
+  const { limitsFrom } = await import('../host/src/agents/claude.js');
+  const at = '2030-01-01T00:00:00Z';
+  const week = { utilization: 5, resets_at: at };
+  assert.deepEqual(
+    limitsFrom({ five_hour: { utilization: 0, resets_at: null }, seven_day: { utilization: 41, utilization_precise: 41.3, resets_at: at }, seven_day_opus: null, seven_day_other: week, model_scoped: [{ display_name: 'Fable', ...week }, { display_name: 'X', utilization: null, resets_at: null }], extra_usage: { is_enabled: true, monthly_limit: 50, used_credits: 10, utilization: null } }),
+    [{ id: 'five_hour', used: 0, resetsAt: 0 }, { id: 'seven_day', used: 41.3, resetsAt: Date.parse(at) }, { id: 'seven_day_fable', label: 'Fable', used: 5, resetsAt: Date.parse(at) }, { id: 'monthly_spend', used: 20, resetsAt: 0 }],
+  );
+  assert.deepEqual(limitsFrom({}), []);
+});
+
+test('limits are asked for once at a time, and a failure keeps the last reading', async () => {
+  const { Agents } = await import('../host/src/agents/index.js');
+  let asked = 0;
+  let fail = false;
+  const agents = new Agents({ x: { id: 'x', limits: async () => (asked++, await new Promise((r) => setTimeout(r, 5)), fail ? Promise.reject(new Error('no answer')) : { limits: [{ id: 'five_hour', used: 1, resetsAt: 0 }] }) } });
+  agents.list = async () => [{ id: 'x', installed: true, signedIn: true }];
+  await Promise.all([agents.limits(), agents.limits()]);
+  agents.heard({ agent: 'x', limits: [{ id: 'five_hour', used: 2, resetsAt: 0 }] });
+  await agents.limits();
+  assert.equal(asked, 1);
+  fail = true;
+  agents.limitInfo.get('x').asked = 0;
+  const [known] = await agents.limits({ refresh: true });
+  assert.deepEqual([asked, known.error, known.limits[0].used, 'asked' in known], [2, 'no answer', 2, false]);
 });

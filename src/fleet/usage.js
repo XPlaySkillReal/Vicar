@@ -22,7 +22,7 @@ export class Usage extends EventEmitter {
     return this.fleet.list().filter((m) => m.kind !== 'remote');
   }
 
-  /** [{ machineId, machine, agent, plan, at, error, limits: [{ id, used, resetsAt }] }] */
+  /** [{ machineId, machine, agent, plan, account: { email, org }, credits, at, error, limits: [{ id, label, used, resetsAt }] }]; without a reset (0) it has not started. */
   list() {
     return this.machines().flatMap((m) => m.limits.map((l) => ({ machineId: m.id, machine: m.label, ...l })));
   }
@@ -43,10 +43,10 @@ export class Usage extends EventEmitter {
     return lines.length ? `Usage limits: ${lines.join(' | ')}` : '';
   }
 
-  /** The limit of an account that is nearly used up, or null. Limits of a single model do not count. */
+  /** The limit of an account that is nearly used up, or null. Those of a single model and of paid extras do not count. */
   full(machineId, agent) {
     const a = this.list().find((x) => x.machineId === machineId && x.agent === agent);
-    return a?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && !/opus|sonnet|haiku|fable/i.test(l.id)) ?? null;
+    return a?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && !/^(seven_day|monthly)_/.test(l.id)) ?? null;
   }
 
   /** What was used, per day, agent, model and project of each machine. */

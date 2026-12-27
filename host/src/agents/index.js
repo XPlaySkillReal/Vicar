@@ -16,7 +16,8 @@ export class Agents {
   constructor(defs = AGENTS) {
     this.defs = defs;
     this.known = new Map(); // id -> { at, info }
-    this.limitInfo = new Map(); // id -> { at, plan, limits, error }
+    this.asking = new Map(); // id -> the question for its limits that is on its way
+    this.limitInfo = new Map(); // id -> { at, asked, plan, account, credits, limits, error }
   }
 
   get(id) {
@@ -98,22 +99,27 @@ export class Agents {
   async limits({ refresh = false } = {}) {
     const agents = (await this.list()).filter((a) => a.installed && a.signedIn !== false && this.defs[a.id].limits);
     await Promise.all(
-      agents.map(async ({ id }) => {
-        const old = this.limitInfo.get(id);
-        if (old?.asked && !refresh && Date.now() - old.at < LIMITS_MS) return;
-        if (old?.asked && refresh && Date.now() - old.at < 5000) return;
-        try {
-          const { limits, plan = null } = await this.defs[id].limits();
-          this.limitInfo.set(id, { at: Date.now(), asked: true, plan, limits, error: null });
-        } catch (err) {
-          this.limitInfo.set(id, { ...(old ?? { limits: [] }), at: Date.now(), asked: true, error: err.message });
-        }
+      agents.map(({ id }) => {
+        // What it told while working is only a part, so that does not count as asked.
+        if (Date.now() - (this.limitInfo.get(id)?.asked ?? 0) < (refresh ? 5000 : LIMITS_MS)) return;
+        if (!this.asking.has(id)) this.asking.set(id, this.askLimits(id).finally(() => this.asking.delete(id)));
+        return this.asking.get(id);
       }),
     );
     return this.knownLimits();
   }
 
+  /** After a failure the last good reading stays, with the error next to it. */
+  async askLimits(id) {
+    try {
+      const { limits, plan = null, account = null, credits = 0 } = await this.defs[id].limits();
+      this.limitInfo.set(id, { at: Date.now(), asked: Date.now(), plan, account, credits, limits, error: null });
+    } catch (err) {
+      this.limitInfo.set(id, { at: Date.now(), limits: [], ...this.limitInfo.get(id), asked: Date.now(), error: err.message });
+    }
+  }
+
   knownLimits() {
-    return [...this.limitInfo].map(([agent, { at, plan, limits, error }]) => ({ agent, at, plan, limits, error }));
+    return [...this.limitInfo].map(([agent, { asked, ...known }]) => ({ agent, ...known }));
   }
 }

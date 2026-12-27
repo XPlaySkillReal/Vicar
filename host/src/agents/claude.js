@@ -440,8 +440,30 @@ export class ClaudeDriver {
   onLimits(info) {
     this.rejected = info.status === 'rejected' ? (info.resetsAt ?? 0) * 1000 : null;
     const windows = info.unifiedWindows ?? (info.rateLimitType ? { [info.rateLimitType]: info } : {});
-    this.thread.emit('limits', { agent: 'claude', limits: Object.entries(windows).filter(([, w]) => w?.utilization != null).map(([k, w]) => ({ id: k, used: Math.round(w.utilization * 1000) / 10, resetsAt: (w.resetsAt ?? 0) * 1000 })) });
+    const limits = Object.entries(windows)
+      .filter(([, w]) => w?.utilization != null)
+      // The limit of a single model comes without its name here; the full answer before had it.
+      .map(([k, w]) => ({ ...(k === 'seven_day_overage_included' ? scoped : { id: k }), used: Math.round(w.utilization * 1000) / 10, resetsAt: (w.resetsAt ?? 0) * 1000 }))
+      .filter((l) => LIMITS.includes(l.id) || l.label);
+    this.thread.emit('limits', { agent: 'claude', limits });
   }
+}
+
+const LIMITS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'];
+let scoped = null; // { id, label } of the model with a weekly limit of its own
+
+/** The answer to "how much is used" as limits. One that has not started yet has no reset (0). */
+export function limitsFrom(rate) {
+  const of = (w, more) => ({ ...more, used: w.utilization_precise ?? w.utilization, resetsAt: Date.parse(w.resets_at) || 0 });
+  const known = (w) => typeof w?.utilization === 'number';
+  const out = new Map(LIMITS.filter((id) => known(rate[id])).map((id) => [id, of(rate[id], { id })]));
+  const models = (Array.isArray(rate.model_scoped) ? rate.model_scoped : []).filter((w) => known(w) && w.display_name).map((w) => of(w, { id: `seven_day_${w.display_name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, label: w.display_name }));
+  for (const m of models) out.set(m.id, m);
+  scoped = models[0] ? { id: models[0].id, label: models[0].label } : null;
+  const extra = rate.extra_usage;
+  const spent = extra?.monthly_limit > 0 && extra.used_credits >= 0 ? (extra.used_credits / extra.monthly_limit) * 100 : extra?.utilization;
+  if (extra?.is_enabled && typeof spent === 'number') out.set('monthly_spend', { id: 'monthly_spend', used: Math.min(100, spent), resetsAt: 0 });
+  return [...out.values()];
 }
 
 const TODO = { pending: 'open', in_progress: 'running', completed: 'done' };
@@ -586,11 +608,9 @@ export const claude = {
   },
 
   async limits() {
-    const u = await control((q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+    const [u, who] = await control((q) => Promise.all([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), q.accountInfo().catch(() => null)]));
     if (!u.rate_limits_available) return { limits: [] };
-    const limits = Object.entries(u.rate_limits)
-      .filter(([, w]) => w && typeof w === 'object' && typeof w.utilization === 'number' && w.resets_at)
-      .map(([id, w]) => ({ id, used: w.utilization_precise ?? w.utilization, resetsAt: Date.parse(w.resets_at) }));
-    return { plan: u.subscription_type ?? null, limits };
+    if (!u.rate_limits) throw new Error('Claude Code could not read its limits');
+    return { plan: u.subscription_type ?? null, account: who?.email ? { email: who.email, org: who.organization ?? null } : null, limits: limitsFrom(u.rate_limits) };
   },
 };

@@ -128,7 +128,7 @@ Not touched: what you type into a thread, answers to questions, and the orchestr
 ## Titles, limits, unread
 
 - **Titles:** a thread starts with the first words of its first message. Then `agents/index.js` asks Claude Code's smallest model for two to five words (Codex, where Claude Code is not signed in). A title you or the orchestrator gave stays.
-- **Usage limits** come from the agents' own interfaces (all but OpenCode, which has none of its own), per account and server. The orchestrator's snapshot lists what is above half.
+- **Usage limits** come from the agents' own interfaces (all but OpenCode, which has none of its own), per account and server. The orchestrator's snapshot lists what is above half. The host keeps the last good reading after a failure. Vicar reads them when a server comes online, every five minutes while a page is open, when the Usage page opens (at most every five minutes) and with its refresh button. `web/js/limits.js` puts the accounts of an agent together: the same address on several servers is one account, and plans of known size count by their size.
 - **Unread:** a turn that ended is unread until a browser shows the thread in a visible tab. The host keeps it, so it holds for all your devices.
 
 ## Tasks and history

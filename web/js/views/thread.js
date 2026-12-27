@@ -15,7 +15,7 @@ import { askDeleteThread, askRenameThread } from './thread-dialogs.js';
 import { ItemList, todoList } from './items.js';
 import { modelPicker, modePicker, planToggle } from './pickers.js';
 import { agentBadge, meter, tokensText } from './parts.js';
-import { limitsOf } from './usage.js';
+import { threadLimits } from './limit-cards.js';
 import { tr } from '../i18n.js';
 
 const url = (id, what = '') => `/api/threads/${encodeURIComponent(id)}${what}`;
@@ -322,7 +322,6 @@ export class ThreadView {
     const kids = allThreads().filter((x) => x.parent === t.threadId && x.machine.id === t.machine.id);
     const todos = t.status === 'idle' && t.todos?.done === t.todos?.total ? null : latestTodos([...this.list.items.values()]);
     const { used, max } = t.context ?? {};
-    const limits = limitsOf(t.machine.id, t.agent).slice(0, 2);
     const cache = cacheText(t);
     return h(
       'div.det',
@@ -335,7 +334,7 @@ export class ThreadView {
         ? h('div.det-block', h('div.det-line', h('span', tr('Context')), h('span.det-value', max ? `${Math.round((used / max) * 100)} % ${tr('of')} ${tokensText(max)}` : tokensText(used))), max ? meter(used / max, tr('Context')) : null, cache ? h('div.det-note', cache) : null)
         : null,
       t.usage?.tokens ? line(tr('Used so far'), h('span', { title: tr('What it would cost at API prices. A subscription is not charged this.') }, `${tokensText(t.usage.tokens)}${t.usage.cost ? ` · ≈ ${money(t.usage.cost)}` : ''}`)) : null,
-      limits.length ? h('div.det-block', limits.map((l) => [h('div.det-line', h('span', l.name), h('span.det-value', `${Math.round(l.used)} %`)), meter(l.used / 100, l.name)])) : null,
+      threadLimits(t.machine.id, t.agent),
       todos?.length ? h('div.det-block', h('div.det-title', tr('Tasks')), todoList(todos)) : null,
       t.agents.length ? h('div.det-block', h('div.det-title', tr('Subagents')), t.agents.map((a) => h('button.det-row', { type: 'button', onclick: () => this.openPanel({ kind: 'agent', item: a.id }) }, h('span.spin'), h('span', a.title || a.kind)))) : null,
       kids.length ? h('div.det-block', h('div.det-title', tr('Threads from here')), kids.map((k) => h('button.det-row', { type: 'button', onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(k.id)}`) }, h(`span.dot.${threadState(k)}`), h('span', threadTitle(k))))) : null,

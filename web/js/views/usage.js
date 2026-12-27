@@ -1,98 +1,126 @@
-// The usage page: how much of each account's limits is used, and what the
-// agents' turns took per day, model and project (src/fleet/usage.js).
+// The usage page: how much is left of the accounts' limits (limit-cards.js), or
+// what the agents' turns took per day, model and project (src/fleet/usage.js).
 
-import { h, clear, icon, timeAgo } from '../dom.js';
+import { h, clear, icon } from '../dom.js';
 import { get, post } from '../api.js';
-import { limitName } from '../limits.js';
-import { agentName, folderName, on, state } from '../store.js';
+import { agentName, folderName, on, set, state } from '../store.js';
 import { toastError } from '../toast.js';
 import { niceMax, perDay, sumBy } from '../usage-sums.js';
-import { agentBadge, meter, page, tokensText, topbar } from './parts.js';
+import { RANGES, TABS, usagePrefs } from '../usage-prefs.js';
+import { LimitCards } from './limit-cards.js';
+import { agentBadge, page, tokensText, topbar } from './parts.js';
 import { locale, tr } from '../i18n.js';
 
-const RANGES = [7, 30, 90];
 const ORDER = ['claude', 'codex', 'agy', 'opencode']; // an agent keeps its color
+const KEYS = { c: 'cost', t: 'tokens', l: 'limits' };
+const AUTO_MS = 5 * 60_000; // opening the page reads the limits again at most this often
 const VALUE = { cost: 'Cost', tokens: 'Tokens', turns: 'Turns' };
-
-/** The limits of an agent's account there, with names, soonest reset first. */
-export function limitsOf(machineId, agent) {
-  const a = state.usage.find((x) => x.machineId === machineId && x.agent === agent);
-  return (a?.limits ?? []).filter((l) => l.resetsAt > Date.now()).map((l) => ({ ...l, name: limitName(l.id) })).sort((x, y) => x.resetsAt - y.resetsAt);
-}
-
-function resetText(at) {
-  const min = Math.max(1, Math.round((at - Date.now()) / 60_000));
-  const hours = Math.floor(min / 60);
-  const span = hours >= 24 ? tr('{d} d {h} h', { d: Math.floor(hours / 24), h: hours % 24 }) : hours ? tr('{h} h {m} min', { h: hours, m: min % 60 }) : tr('{m} min', { m: min });
-  return tr('resets in {span}', { span });
-}
 
 const show = (measure, n) => (measure === 'cost' ? n.toLocaleString(locale(), { style: 'currency', currency: 'USD', maximumFractionDigits: n >= 100 ? 0 : 2 }) : measure === 'tokens' ? tokensText(n) : n.toLocaleString(locale()));
 
+let readLimits = { at: 0, of: '' }; // when, and of which machines
+
 export class UsageView {
   constructor(ctx) {
-    this.days = 30;
-    this.measure = 'cost';
+    Object.assign(this, usagePrefs());
     this.rows = null;
-    this.limits = h('div.limit-cards');
+    this.cards = new LimitCards();
+    this.tools = h('div.usage-tools');
     this.body = h('div');
-    this.refreshBtn = h('button.btn.small.ghost', { type: 'button', onclick: () => this.refresh() }, icon('refresh'), tr('Refresh'));
-    this.el = page(topbar(ctx, tr('Usage'), h('span.grow'), this.refreshBtn), h('section', h('h2', tr('Limits')), this.limits), this.body);
-    this.off = on('usage', () => this.renderLimits());
-    this.renderLimits();
-    this.load();
+    this.el = page(topbar(ctx, tr('Usage'), h('span.grow'), this.tools), this.body);
+    this.el.querySelector('.page-inner').classList.add('wide');
+    this.offs = [on('usage', () => this.tab === 'limits' && this.cards.render()), on('fleet', () => this.autoRead())];
+    this.onKey = (ev) => {
+      const tab = KEYS[ev.key];
+      if (!tab || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat || ev.target.closest?.('input, textarea, select, [contenteditable]') || document.querySelector('.modal-backdrop')) return;
+      ev.preventDefault();
+      this.show({ tab });
+    };
+    window.addEventListener('keydown', this.onKey);
+    this.show({});
   }
 
   destroy() {
     this.dead = true;
-    this.off();
+    this.cards.close();
+    this.offs.forEach((off) => off());
+    window.removeEventListener('keydown', this.onKey);
+  }
+
+  show(change) {
+    Object.assign(this, usagePrefs(change));
+    this.renderTools();
+    this.render();
+    if (this.tab === 'limits') this.autoRead();
+    else if (!this.rows && !this.loading) this.load();
   }
 
   async load() {
+    this.loading = true;
     try {
       const { rows } = await get(`/api/usage?days=${Math.max(...RANGES)}&offset=${new Date().getTimezoneOffset()}`);
       this.rows = rows;
     } catch (err) {
-      this.rows = [];
+      this.rows ??= [];
       toastError(err);
     }
+    this.loading = false;
     if (!this.dead) this.render();
   }
 
-  async refresh() {
-    this.refreshBtn.disabled = true;
-    await Promise.all([this.load(), post('/api/usage/limits').then((r) => (state.usage = r.limits)).catch(toastError)]);
-    this.refreshBtn.disabled = false;
-    if (!this.dead) this.renderLimits();
+  /** The limits, when the page opens or a machine has come online; not again within five minutes. */
+  autoRead() {
+    if (this.tab !== 'limits') return;
+    const of = state.fleet.tree.filter((m) => m.status === 'online').map((m) => m.id).sort().join('\n');
+    if (!of || (of === readLimits.of && Date.now() - readLimits.at < AUTO_MS)) return;
+    readLimits = { at: Date.now(), of };
+    this.readLimits(true).catch(() => (readLimits.at = 0));
   }
 
-  renderLimits() {
-    const many = state.fleet.tree.length > 1;
+  async readLimits(auto) {
+    const { limits } = await post('/api/usage/limits', { auto });
+    set('usage', limits);
+  }
+
+  async refresh() {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    this.renderTools();
+    await (this.tab === 'limits' ? this.readLimits(false).catch(toastError) : this.load());
+    this.refreshing = false;
+    if (!this.dead) this.renderTools();
+  }
+
+  /** What is shown and of which time: buttons, on a narrow page lists. */
+  renderTools() {
+    const pick = (label, list, now, name, change) => [
+      h('div.segmented', { role: 'group', 'aria-label': label }, list.map((v) => h('button', { type: 'button', class: v === now ? 'on' : '', 'aria-pressed': String(v === now), onclick: () => this.show(change(v)) }, name(v)))),
+      h('select.usage-pick', { 'aria-label': label, onchange: (ev) => this.show(change(list[ev.target.selectedIndex])) }, list.map((v) => h('option', { selected: v === now }, name(v)))),
+    ];
+    const label = tr(this.tab === 'limits' ? 'Refresh limits' : 'Refresh usage');
     clear(
-      this.limits,
-      state.usage.length
-        ? state.usage.map((a) => {
-            const limits = limitsOf(a.machineId, a.agent);
-            return h(
-              'article.card.limit-card',
-              h('div.card-head', agentBadge(a.agent), h('strong', agentName(a.agent)), a.plan ? h('span.tag', a.plan) : null, h('span.grow'), h('span.faint', [many ? a.machine : null, a.at ? timeAgo(a.at) : null].filter(Boolean).join(' · '))),
-              limits.map((l) => h('div.limit-line', h('span', l.name), meter(l.used / 100, l.name), h('span.num', `${Math.round(l.used)} %`), h('span.faint', resetText(l.resetsAt)))),
-              limits.length ? null : h('p.faint', a.error || tr('This account reports no limits.')),
-            );
-          })
-        : h('p.faint', tr('No limits known yet. They appear once an agent has worked, or with “Refresh”.')),
+      this.tools,
+      // Limits are always those of now. The time comes first, so the rest stays where it is without it.
+      this.tab === 'limits' ? null : pick(tr('Period'), RANGES, this.days, (n) => tr('Last {n} days', { n }), (days) => ({ days })),
+      pick(tr('Show'), Object.keys(TABS), this.tab, (t) => tr(TABS[t]), (tab) => ({ tab })),
+      h(`button.icon-btn${this.refreshing ? '.turning' : ''}`, { type: 'button', title: label, 'aria-label': label, 'aria-busy': String(Boolean(this.refreshing)), disabled: this.refreshing, onclick: () => this.refresh() }, icon('refresh')),
     );
   }
 
   render() {
+    this.cards.close();
+    if (this.tab === 'limits') {
+      this.cards.render();
+      return void clear(this.body, this.cards.el);
+    }
+    if (!this.rows) return void clear(this.body, h('p.faint', tr('Loading…')));
+    this.measure = this.tab;
     const since = new Date(Date.now() - (this.days - 1) * 86_400_000);
     const first = [since.getFullYear(), since.getMonth() + 1, since.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
     const rows = this.rows.filter((r) => r.day >= first);
-    const seg = (list, now, label, pick) => h('div.segmented', list.map((v) => h('button', { type: 'button', class: v === now ? 'on' : '', 'aria-pressed': String(v === now), onclick: () => (pick(v), this.render()) }, label(v))));
     const total = (m) => sumBy(rows, () => 'all', m)[0]?.total ?? 0;
     clear(
       this.body,
-      h('div.usage-bar', h('h2.grow', tr('What was used')), seg(Object.keys(VALUE), this.measure, (m) => tr(VALUE[m]), (m) => (this.measure = m)), seg(RANGES, this.days, (n) => tr('Last {n} days', { n }), (n) => (this.days = n))),
       h('div.figures', Object.keys(VALUE).map((m) => h('div', h('b', show(m, total(m))), h('span', m === 'cost' ? tr('at API prices, estimated') : tr(VALUE[m]))))),
       rows.length ? this.chart(rows) : h('p.faint', tr('Nothing used in this time.')),
       rows.length ? h('div.usage-tables', this.table(tr('By model'), rows, (r) => `${r.agent}\n${r.model || ''}`, (key) => [agentBadge(key.split('\n')[0]), key.split('\n')[1] || agentName(key.split('\n')[0])]), this.table(tr('By project'), rows, (r) => r.cwd, (cwd) => h('span', { title: cwd }, folderName(cwd)))) : null,
