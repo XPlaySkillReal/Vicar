@@ -13,7 +13,7 @@ import { Vault } from './vault.js';
 import { Auth, sessionCookie } from './auth.js';
 import { Fleet, LOCAL_ID } from './fleet/fleet.js';
 import { Machine, statusOf } from './fleet/machine.js';
-import { askTitle, choicesOf, describeAsk } from './fleet/asks.js';
+import { askTitle, choicesOf, describeAsk, shownAsk, spokenAsk } from './fleet/asks.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './fleet/usage.js';
 import { commitChanges, discardFile, readChanges, readCommit } from './fleet/changes.js';
@@ -184,10 +184,10 @@ export async function createApp() {
   tts.on('status', () => hub.broadcast({ type: 'voice', voice: voiceStatus() }));
   tts.on('progress', (install) => hub.broadcast({ type: 'voice.tts-install', install }));
 
-  /** `text`: a string, or a function for a text that is spoken in another language than shown. */
-  function notice(text, { speak = true, level = 'info', urgent = false } = {}) {
+  /** `text`: a string, or a function for a text that is spoken in another language than shown. `said`: spoken in its place. */
+  function notice(text, { speak = true, level = 'info', urgent = false, said = text } = {}) {
     hub.broadcast({ type: 'notice', text: typeof text === 'function' ? text() : text, level });
-    if (speak && voice.maySpeakUp(urgent)) voice.speak(text);
+    if (speak && voice.maySpeakUp(urgent)) voice.speak(said);
   }
 
   // What agents do -> task ledger, notices, orchestrator reports.
@@ -269,23 +269,18 @@ export async function createApp() {
     const task = fleet.locate(session.id).thread?.turnTasks.length;
     if (!n.announceBlocked || (!task && hub.isWatched(session.id)) || noticedRecently(`${session.id}:${item.id}`)) return;
     const title = askTitle(item);
-    if (!shouldReport(n, task)) return notice(() => spokenAsk(sessionLabel(session), item), { level: 'warn', urgent: true });
-    const ask = tr('Tell the user in one or two short sentences what it asks and the choices. Answer only after they decide, with answer_thread (thread {id}, ask {ask}).', { id: session.id, ask: item.id });
+    if (!shouldReport(n, task)) return notice(() => shownAsk(sessionLabel(session), item), { level: 'warn', urgent: true, said: () => spokenAsk(sessionLabel(session), item) });
+    const ask = tr('Tell the user: in the headline only that it asks and what about, below it the details and the choices. Answer only after they decide, with answer_thread (thread {id}, ask {ask}).', { id: session.id, ask: item.id });
     orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (thread {id}) is waiting for an answer.', at(session))}\n${quoted(describeAsk(item))}\n${ask}`), {
       // Answered before the orchestrator gets to it: nothing to report.
       valid: () => Boolean(fleet.locate(session.id).thread?.asks.some((a) => a.id === item.id)),
       label: tr('{label} on {machine} asks: {title}', { ...at(session), title }),
       session: session.id,
       urgent: true,
+      // A permission is announced in fixed words: the command is for reading.
+      said: item.kind === 'approval' ? () => spokenAsk(sessionLabel(session), item) : null,
     });
   });
-
-  function spokenAsk(label, item) {
-    const labels = choicesOf(item).map((c) => c.label);
-    const text = tr('{label} asks: {title}', { label, title: askTitle(item) });
-    if (!labels.length || labels.length > 4 || labels.some((l) => l.length > 40)) return text;
-    return `${text} ${tr('{first} or {last}?', { first: labels.slice(0, -1).join(', '), last: labels.at(-1) })}`;
-  }
 
   /** Start a thread as the page, or a schedule, describes it. Gives its id. */
   const startSession = (args) => orchestrator.runner.startForUser(args);

@@ -2,6 +2,7 @@
 // item, host/src/thread.js), and an answer in words back into a reply.
 
 import { tr } from '../../web/js/i18n.js';
+import { spokenQuestion } from '../voice/speech.js';
 
 /** The ask as text for the orchestrator, options numbered. */
 export function describeAsk(item) {
@@ -21,6 +22,24 @@ export function describeAsk(item) {
 export function askTitle(item) {
   if (item.kind === 'approval') return tr('Approve: {what}', { what: oneLine(item.title || item.detail || item.what) });
   return oneLine(item.questions?.[0]?.question ?? item.title);
+}
+
+/** The ask with its choices, for a notice on the screen. */
+export function shownAsk(label, item) {
+  return [tr('{label} asks: {title}', { label, title: askTitle(item) }), choicesInWords(item)].filter(Boolean).join(' ');
+}
+
+/** The ask aloud: of a permission only that it is needed, of a question the question. */
+export function spokenAsk(label, item) {
+  if (item.kind === 'approval') return tr('{label} needs your permission.', { label });
+  if (item.questions?.length > 1) return tr('{label} has {n} questions for you.', { label, n: item.questions.length });
+  return spokenQuestion(tr('{label} asks: {title}', { label, title: askTitle(item) }), choicesInWords(item));
+}
+
+function choicesInWords(item) {
+  const labels = choicesOf(item).map((c) => c.label);
+  if (labels.length < 2 || labels.length > 4 || labels.some((l) => l.length > 40)) return '';
+  return tr('{first} or {last}?', { first: labels.slice(0, -1).join(', '), last: labels.at(-1) });
 }
 
 const oneLine = (t) => {

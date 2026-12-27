@@ -1,7 +1,7 @@
 // Connects the headline of the orchestrator's streamed reply to the speaker, and each
 // client's microphone to Kroko.
 
-import { HeadlineStream, speakable } from './speech.js';
+import { HeadlineStream, spokenLine } from './speech.js';
 import { logger } from '../log.js';
 import { mayInterrupt } from '../../web/js/quiet.js';
 import { LANGUAGES, getLanguage, inLanguage, tr } from '../../web/js/i18n.js';
@@ -16,29 +16,35 @@ export class VoicePipeline {
     this.tts = tts;
     this.hub = hub;
     this.gen = 0;
-    this.sentences = new Map(); // turn id -> HeadlineStream
+    this.headlines = new Map(); // turn id -> HeadlineStream
     this.queue = Promise.resolve();
     this.listening = new Map(); // client -> { stream, finals, partial }
 
-    orchestrator.on('speech.start', ({ id, unasked, urgent }) => {
-      if (!unasked || this.maySpeakUp(urgent)) this.sentences.set(id, new HeadlineStream());
+    // `said`: what is announced in place of the answer, which is then only shown.
+    orchestrator.on('speech.start', ({ id, unasked, urgent, said }) => {
+      if (unasked && !this.maySpeakUp(urgent)) return;
+      const headline = new HeadlineStream();
+      this.headlines.set(id, headline);
+      if (!said) return;
+      headline.close();
+      this.speak(said);
     });
     orchestrator.on('speech.delta', ({ id, delta }) => {
-      const s = this.sentences.get(id);
+      const s = this.headlines.get(id);
       if (!s) return;
-      // Vicar's own text (a question to you) is heard whole, also below details.
-      const own = typeof delta === 'function';
-      for (const sentence of own ? s.end() : s.push(delta)) this.speak(sentence);
-      if (own) this.speak(delta);
+      if (typeof delta === 'function') {
+        // Vicar's own text (a question to you) takes the place of the answer.
+        s.close();
+        return this.speak(delta);
+      }
+      const line = s.push(delta);
+      if (line) this.speak(line);
     });
-    orchestrator.on('speech.flush', ({ id }) => {
-      const s = this.sentences.get(id);
-      if (s) for (const sentence of s.end()) this.speak(sentence);
-    });
+    orchestrator.on('speech.flush', ({ id }) => this.headlines.get(id)?.end());
     orchestrator.on('speech.end', ({ id, cancelled }) => {
-      const s = this.sentences.get(id);
-      this.sentences.delete(id);
-      if (s && !cancelled) for (const sentence of s.flush()) this.speak(sentence);
+      const line = this.headlines.get(id)?.finish();
+      this.headlines.delete(id);
+      if (line && !cancelled) this.speak(line);
     });
     orchestrator.on('speech.say', ({ text, unasked, urgent }) => {
       if (!unasked || this.maySpeakUp(urgent)) this.speak(text);
@@ -69,12 +75,13 @@ export class VoicePipeline {
   }
 
   /**
-   * Queue one sentence for playback on every client with its speaker on.
+   * Queue a text for playback on every client with its speaker on: whatever
+   * comes in, only one short line of it is spoken (`spokenLine`).
    * Vicar's own texts come as a function: built in the language it speaks,
    * which need not be the one the app shows.
    */
   speak(raw) {
-    const text = this.inSpoken(() => speakable(typeof raw === 'function' ? raw() : raw));
+    const text = this.inSpoken(() => spokenLine(typeof raw === 'function' ? raw() : raw));
     if (!text || this.engine === 'off') return;
     if (this.engine === 'browser') {
       this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });
@@ -85,7 +92,7 @@ export class VoicePipeline {
     const gen = this.gen;
     const stale = () => gen !== this.gen;
     let heard = false;
-    // One sentence is synthesized after the other, so their sound comes in order.
+    // One line is synthesized after the other, so their sound comes in order.
     const onAudio = (pcm, sampleRate) => {
       if (stale()) return;
       heard = true;
@@ -97,7 +104,7 @@ export class VoicePipeline {
         await job;
       } catch (err) {
         if (stale()) return;
-        if (heard) return log.warn(`TTS broke off: ${err.message}`); // not the same sentence twice
+        if (heard) return log.warn(`TTS broke off: ${err.message}`); // not the same line twice
         log.warn(`TTS failed, falling back to browser speech: ${err.message}`);
         this.hub.broadcast({ type: 'speak', text, lang: this.locale }, { audio: true });
       }
@@ -107,7 +114,7 @@ export class VoicePipeline {
   /** Stop talking now (barge-in, stop button, new utterance). */
   silence() {
     this.gen += 1;
-    for (const s of this.sentences.values()) s.flush();
+    for (const s of this.headlines.values()) s.skip();
     this.hub.stopSpeaking();
   }
 

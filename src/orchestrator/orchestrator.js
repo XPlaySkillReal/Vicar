@@ -13,7 +13,7 @@ import { LOCAL_ID } from '../fleet/fleet.js';
 import { readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 import { logger } from '../log.js';
-import { spokenHeadline } from '../voice/speech.js';
+import { spokenLine, spokenQuestion } from '../voice/speech.js';
 import { spokenLanguage } from '../voice/tts.js';
 import { tr, trError } from '../../web/js/i18n.js';
 import { MAX_FILES } from '../attachments.js';
@@ -23,7 +23,7 @@ const TRANSCRIPT_MAX = 200;
 const SAVE_MS = 1000;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const FULL_CONTEXT_TURNS = 30; // a long conversation gets compacted: the whole snapshot again
-const MAX_ALOUD = 160; // characters of what a confirmation is about
+const MAX_TITLE = 80; // characters spoken of a confirmation's title, so that "yes or no" always follows
 const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
@@ -236,8 +236,8 @@ export class Orchestrator extends EventEmitter {
     if (turn.item.question && !turn.unsent) return no('the user has just answered one. Take the most sensible reading, give out the task, and say in one sentence what you assumed.');
     turn.asked = true;
     this.question = { id: 'q_' + randomToken(6), text, why, options, request: turn.item.kind === 'user' ? turn.item.text : '', entry: turn.entry.id };
-    const choices = () => (options.length ? ` ${options.slice(0, -1).join(', ')} ${tr('or')} ${options.at(-1)}?` : '');
-    this.currentEmit({ type: 'text', delta: text, spoken: () => text + choices() });
+    const choices = () => (options.length ? `${options.slice(0, -1).join(', ')} ${tr('or')} ${options.at(-1)}?` : '');
+    this.currentEmit({ type: 'text', delta: text, spoken: () => spokenQuestion(text, choices()) });
     this.currentEmit({ type: 'break' });
     this.emit('question.ask', this.question);
     this.emitState();
@@ -277,10 +277,11 @@ export class Orchestrator extends EventEmitter {
    * come in while it is busy are reported together; `valid` says whether one
    * still matters when its turn comes (a question answered meanwhile does not).
    * `urgent`: someone waits for an answer, which counts in quiet hours.
+   * `said()`: what is spoken in place of the orchestrator's report, which is then only shown.
    * `session`: the one it is about, which may get its next task in that turn.
    */
-  notify(text, { valid = null, label = null, urgent = false, session = null } = {}) {
-    const part = { text, valid, label, urgent, session };
+  notify(text, { valid = null, label = null, urgent = false, said = null, session = null } = {}) {
+    const part = { text, valid, label, urgent, said, session };
     const last = this.queue.at(-1);
     if (last?.kind === 'event') last.parts.push(part);
     else this.queue.push({ kind: 'event', parts: [part] });
@@ -338,6 +339,7 @@ export class Orchestrator extends EventEmitter {
       // What you see of it in the conversation: one line per event.
       item.label = parts.map((p) => p.label ?? p.text.replace(/^\[Vicar event\]\s*/gm, '')).join('\n');
       item.urgent = parts.some((p) => p.urgent);
+      item.said = parts.length && parts.every((p) => p.said) ? () => parts.map((p) => p.said()).join(' ') : null;
       item.sessions = parts.map((p) => p.session).filter(Boolean);
       if (item.text) break;
       item = this.queue.shift();
@@ -384,7 +386,7 @@ export class Orchestrator extends EventEmitter {
     const entry = this.addEntry({ role: 'assistant', text: '', tools: [], state: 'streaming' });
     const abort = new AbortController();
     this.current = { entry, abort, item };
-    this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event', urgent: Boolean(item.urgent) });
+    this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event', urgent: Boolean(item.urgent), said: item.said ?? null });
     const started = Date.now();
 
     let between = false; // one message is complete, the next one not begun
@@ -468,7 +470,7 @@ export class Orchestrator extends EventEmitter {
     const { do: tool, text, args } = plan.run;
     if (tool === 'say') {
       this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
-      this.emit('speech.say', { text: spokenHeadline(text), unasked: true });
+      this.emit('speech.say', { text, unasked: true });
       this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
@@ -539,6 +541,7 @@ export class Orchestrator extends EventEmitter {
 
   /**
    * `spoken()`: { title, detail } built anew, for the language Vicar speaks.
+   * Only the title is said; the detail (a command, a prompt) is on the screen.
    * One at a time, so that a yes is never taken for another one.
    */
   requestConfirm({ title, detail, spoken = () => ({ title, detail }) }) {
@@ -560,7 +563,8 @@ export class Orchestrator extends EventEmitter {
     this.emit('speech.say', {
       text: () => {
         const s = spoken();
-        return tr('{title}? Say yes or no.', { title: [s.title, aloud(s.detail)].filter(Boolean).join(': ') });
+        const title = spokenLine(s.title, MAX_TITLE);
+        return s.detail ? tr('{title}? Details are on the screen. Say yes or no.', { title }) : tr('{title}? Say yes or no.', { title });
       },
       unasked,
       urgent: true,
@@ -677,12 +681,6 @@ function askProblem({ text, why, options }) {
   if (text.length > 300 || why.length > 200) return 'too long. One short question of at most 300 characters, and why of at most 200.';
   if (options.length === 1 || options.length > 4 || options.some((o) => o.length > 80)) return 'give two to four options of at most 80 characters each, or none.';
   return null;
-}
-
-/** What a confirmation is about, short enough to hear; what does not fit is said to be missing. */
-function aloud(detail) {
-  const text = String(detail ?? '').replace(/\s+/g, ' ').trim();
-  return text.length > MAX_ALOUD ? `${text.slice(0, MAX_ALOUD)} … ${tr('and more, see the screen')}` : text;
 }
 
 /** `promise`, or an error as soon as the user stops the turn. */

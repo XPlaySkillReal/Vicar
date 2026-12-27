@@ -170,10 +170,11 @@ test('a no that says more is passed on; confirmations are asked one after the ot
   const a = o.requestConfirm({ title: 'Run a', detail: 'rm -rf build' });
   const b = o.requestConfirm({ title: 'Run b', detail: '' });
   assert.deepEqual(asked, ['Run a']);
-  assert.match(said[0], /rm -rf build/, 'the command is said, not only that there is one');
+  assert.equal(said[0], 'Run a? Details are on the screen. Say yes or no.', 'the command is on the screen, not read out');
   o.say('yes');
   assert.equal(await a, true);
   assert.deepEqual(asked, ['Run a', 'Run b']);
+  assert.equal(said[1], 'Run b? Say yes or no.');
   o.say('No, run the tests first');
   assert.equal(await b, false);
   assert.equal(o.queue.at(-1).text, 'No, run the tests first');

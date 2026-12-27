@@ -6,6 +6,7 @@ import path from 'node:path';
 import { tempDir } from './helpers.js';
 
 const dir = (process.env.VICAR_DATA_DIR = tempDir('vicar-plans-'));
+const { spokenLine } = await import('../src/voice/speech.js');
 const { Plans, answers, parseSpan, parseWhen } = await import('../src/orchestrator/plans.js');
 const { ToolRunner, contextChanges } = await import('../src/orchestrator/tools.js');
 const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
@@ -184,7 +185,7 @@ test('the orchestrator runs a plan: only what needs it costs a turn', async () =
   const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: {}, tasks: {} });
   o.pump = () => {};
   const said = [];
-  o.on('speech.say', (s) => said.push(s.text));
+  o.on('speech.say', (s) => said.push(spokenLine(s.text)));
   const plan = (run) => ({ run, command: run.do, what: 'x' });
   await o.runPlan(plan(say('Stand up\n\nYou have been sitting for two hours.')));
   assert.deepEqual([said, o.queue.length], [['Stand up'], 0]);
