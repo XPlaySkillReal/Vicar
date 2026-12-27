@@ -1,24 +1,50 @@
 // What happens without you: tasks at a set time (schedules.js on the server),
 // and what waits for something, a moment or an agent to be done (plans.js).
 
-import { h, clear, icon, clockTime } from '../dom.js';
+import { h, clear, icon, clockTime, duration } from '../dom.js';
+import { agenda, chains, scheduleTimes, steady } from '../agenda.js';
 import { del, post, put } from '../api.js';
 import { ownZone } from '../clock.js';
 import { dialog } from '../dialog.js';
 import { planWhen } from '../plans.js';
-import { agentsOf, allThreads, findThread, on, state, threadTitle, tildify } from '../store.js';
+import { STATE_LABEL, agentName, agentsOf, allThreads, findThread, folderName, on, state, threadState, threadTitle, tildify } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { projects } from './folder-picker.js';
 import { effortLabel } from './pickers.js';
-import { page, topbar } from './parts.js';
+import { agentBadge, page, topbar } from './parts.js';
 import { getLanguage, locale, tr } from '../i18n.js';
 
 const WHAT = { start_thread: 'Start an agent', send_message: 'Send a task', say: 'Reminder', wake: 'Vicar takes a look', run_command: 'Run a command', delete_thread: 'Delete a thread', interrupt_thread: 'Stop an agent' };
+const WHAT_ICON = { start_thread: 'plus', send_message: 'send', say: 'info', wake: 'overview', run_command: 'terminal', delete_thread: 'trash', interrupt_thread: 'stop' };
 const STATES = { started: 'Started', skipped: 'Skipped', failed: 'Failed' };
 /** Monday first; the numbers are those of Date.getDay(). */
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
 export const dayName = (d, weekday = 'short') => new Date(Date.UTC(2026, 1, 1 + d)).toLocaleDateString(locale(), { weekday, timeZone: 'UTC' });
 const time = (ms) => new Date(ms).toLocaleString(getLanguage(), { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+const RUN_ICON = { started: 'check', skipped: 'more', failed: 'close' };
+const MAX_CHIPS = 5; // on one day of the week strip
+const DAY = 86_400_000;
+
+const planEvery = (p) => p.every && planWhen({ every: p.every }, { time, day: dayName });
+const scheduleTitle = (s) => s.name || s.prompt.trim().split('\n')[0];
+/** "in 3 h", from a day on "Tue 08:00". */
+const nextText = (at) => (at - Date.now() < 60_000 ? tr('now') : at - Date.now() < DAY ? tr('in {time}', { time: duration(at - Date.now()) }) : time(at));
+
+/** Go to the card of a run in the week; a later step of a chain is on the card of the first. */
+function showCard(id) {
+  const chain = chains(state.plans).find((c) => c.some((p) => p.id === id));
+  const card = document.getElementById(`auto-${chain?.[0].id ?? id}`);
+  card?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  card?.focus({ preventScroll: true });
+}
+
+/** To begin with, when there is none yet. */
+const examples = () => [
+  { icon: 'check', name: tr('Nightly tests'), time: '03:00', days: [1, 2, 3, 4, 5], prompt: tr('Run all tests. If one fails, find the cause and tell me what you would change. Do not change anything yet.') },
+  { icon: 'shield', name: tr('Check dependencies'), time: '08:00', days: [1], prompt: tr('Look for outdated and vulnerable dependencies. List what is safe to update and what needs changes. Do not update anything yet.') },
+  { icon: 'file', name: tr('Weekly summary'), time: '16:00', days: [5], prompt: tr('Summarize what changed in this project in the last seven days, and what is still unfinished.') },
+];
 
 export class AutomationsView {
   constructor(ctx) {
@@ -26,25 +52,68 @@ export class AutomationsView {
     this.body = h('div');
     this.el = page(topbar(ctx, tr('Automations')), this.body);
     this.off = on(['schedules', 'plans', 'fleet'], () => this.render());
+    this.timer = setInterval(() => this.render(), 30_000); // "in 3 min"
     this.render();
   }
 
   destroy() {
     this.off();
+    clearInterval(this.timer);
   }
 
   render() {
     const { schedules, plans } = state;
+    // Drawn anew while you may be on one of its buttons: that one keeps the focus.
+    const focus = this.body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     clear(
       this.body,
-      h('section', h('div.section-head', h('h2.grow', tr('Scheduled tasks')), h('button.btn.small', { type: 'button', onclick: () => askSchedule() }, icon('plus'), tr('New'))), schedules.length ? h('div.rows', schedules.map((s) => this.schedule(s))) : h('p.empty-note', tr('An agent gets a task at a set time, for example every morning: run the tests and report.'))),
+      this.week(),
       h(
         'section',
-        h('div.section-head', h('h2.grow', tr('Planned')), h('button.btn.small', { type: 'button', onclick: () => askChain() }, icon('plus'), tr('When an agent is done…'))),
-        plans.length ? h('div.rows', planRows()) : h('p.empty-note', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')),
+        h('div.section-head', h('h2.grow', tr('Scheduled tasks')), h('button.btn.small', { type: 'button', dataset: { key: 'new' }, onclick: () => askSchedule() }, icon('plus'), tr('New'))),
+        schedules.length ? h('div.auto-cards', schedules.map((s) => this.schedule(s))) : [h('p.empty-note', tr('An agent gets a task at a set time, for example every morning: run the tests and report.')), this.examples()],
+        h('details.auto-rules', h('summary', tr('When a run is skipped')), h('p', tr('A scheduled task runs at most once a day. It is skipped while its last run still works or waits for you, when the usage limit is nearly used up, or when Vicar was off at the time. Three failures in a row pause it.'))),
       ),
-      h('p.faint.usage-note', tr('A scheduled task runs at most once a day. It is skipped while its last run still works or waits for you, when the usage limit is nearly used up, or when Vicar was off at the time. Three failures in a row pause it.')),
+      h(
+        'section',
+        h('div.section-head', h('h2.grow', tr('Planned')), h('button.btn.small', { type: 'button', dataset: { key: 'chain' }, onclick: () => askChain() }, icon('plus'), tr('When an agent is done…'))),
+        plans.length ? h('div.auto-cards', chains(plans).map((c) => this.chain(c))) : h('p.empty-note', tr('Tell Vicar what should happen later: at a time, again and again, when a server is reachable again, or when an agent is done.')),
+      ),
     );
+    if (focus) this.body.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  }
+
+  examples() {
+    return h('div.auto-examples', examples().map(({ icon: name, ...x }, i) => h('button.auto-example', { type: 'button', dataset: { key: `example ${i}` }, onclick: () => askSchedule(null, x) }, icon(name), h('strong', x.name), h('span.faint', `${daysText(x.days)}, ${x.time}`))));
+  }
+
+  /** The coming seven days, with what runs on each. */
+  week() {
+    const days = agenda(state.schedules, state.plans);
+    const often = state.plans.filter(steady);
+    if (!often.length && !days.some((d) => d.items.length)) return null;
+    const label = (d, i) => (i === 0 ? tr('Today') : i === 1 ? tr('Tomorrow') : new Date(d.start).toLocaleDateString(locale(), { weekday: 'long' }));
+    return h(
+      'section',
+      h('h2', tr('The next 7 days')),
+      h(
+        'ol.week',
+        days.map((d, i) =>
+          h(
+            `li.week-day${i ? '' : '.today'}${d.items.length ? '' : '.none'}`,
+            h('div.week-head', h('strong', label(d, i)), h('span', new Date(d.start).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }))),
+            h('div.week-items', d.items.slice(0, MAX_CHIPS).map((x) => this.chip(x, i)), d.items.length > MAX_CHIPS ? h('span.week-more', tr('{n} more', { n: d.items.length - MAX_CHIPS })) : null, d.items.length ? null : h('span.week-more', tr('Nothing planned'))),
+          ),
+        ),
+      ),
+      often.length ? h('div.week-often', often.map((p) => h('button.week-chip.plan', { type: 'button', dataset: { key: `often ${p.id}` }, onclick: () => showCard(p.id) }, icon('refresh'), h('b', planEvery(p)), h('span', p.what)))) : null,
+    );
+  }
+
+  chip({ at, id, schedule, plan }, day) {
+    const title = schedule ? scheduleTitle(schedule) : plan.what;
+    const clock = new Date(at).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+    return h(`button.week-chip${schedule ? '' : '.plan'}`, { type: 'button', title, dataset: { key: `chip ${day} ${id}` }, onclick: () => showCard(id) }, h('b', clock), h('span', title));
   }
 
   schedule(s) {
@@ -54,25 +123,88 @@ export class AutomationsView {
       await fn().catch(toastError);
       el.disabled = false;
     };
-    const days = s.days.length === 7 ? tr('every day') : [...s.days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => dayName(d)).join(', ');
+    const key = (name) => ({ key: `${name} ${s.id}` });
+    const next = scheduleTimes(s)[0];
     const last = s.last?.session && findThread(s.last.session);
+    const now = last && s.last.state === 'started' && ['working', 'waiting', 'blocked'].includes(threadState(last)) ? threadState(last) : null;
+    const [tone, status] = s.running
+      ? ['working', tr('Starting…')]
+      : now
+        ? [now === 'working' ? 'working' : 'blocked', tr(now === 'working' ? STATE_LABEL.working : STATE_LABEL.waiting)]
+        : !s.enabled
+          ? s.fails >= 3
+            ? ['failed', tr('Paused after three failures')]
+            : ['', tr('paused')]
+          : ['', next ? tr('Next run {time}', { time: nextText(next) }) : ''];
+    const title = scheduleTitle(s);
     return h(
-      `div.auto-row${s.enabled ? '' : '.paused'}`,
-      h('input.toggle', { type: 'checkbox', role: 'switch', checked: s.enabled, 'aria-label': tr('On'), onchange: act(() => put(`/api/schedules/${s.id}`, { enabled: !s.enabled })) }),
+      `article.card.auto-card${s.enabled ? '' : '.paused'}`,
+      { id: `auto-${s.id}`, tabIndex: -1, 'aria-label': title },
       h(
-        'div.grow',
-        h('div', h('strong', s.time), ` ${days}`),
-        h('div.auto-what', s.prompt),
-        h('div.faint', [tildify(s.cwd), state.fleet.tree.find((m) => m.id === s.machine)?.label].filter(Boolean).join(' · ')),
-        s.last ? h(`div.${s.last.state === 'started' ? 'faint' : 'err'}`, [tr('Last: {state}, {when}', { state: tr(STATES[s.last.state]), when: clockTime(s.last.at) }), s.last.text].filter(Boolean).join(' · ')) : null,
+        'div.auto-top',
+        h('input.toggle', { type: 'checkbox', role: 'switch', checked: s.enabled, 'aria-label': `${tr('On')}: ${title}`, dataset: key('on'), onchange: act(() => put(`/api/schedules/${s.id}`, { enabled: !s.enabled })) }),
+        h('strong.auto-title', { title }, title),
+        status ? h('span.auto-status', { class: tone }, tone ? h('i.dot') : null, status) : null,
       ),
-      last ? h('button.btn.small.ghost', { type: 'button', onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(last.id)}`) }, tr('Open last run')) : null,
-      h('button.btn.small.ghost', { type: 'button', disabled: s.running, onclick: act(() => post(`/api/schedules/${s.id}/run`)) }, tr('Run now')),
-      h('button.icon-btn', { type: 'button', title: tr('Edit'), 'aria-label': tr('Edit'), onclick: () => askSchedule(s) }, icon('edit')),
-      h('button.icon-btn', { type: 'button', title: tr('Delete'), 'aria-label': tr('Delete'), onclick: () => dialog(tr('Delete this scheduled task?'), h('p', s.prompt.slice(0, 200)), { submit: tr('Delete'), danger: true, onSubmit: () => del(`/api/schedules/${s.id}`) }) }, icon('trash')),
+      h('div.auto-when', h('b', s.time), h('span.week-dots', { role: 'img', 'aria-label': daysText(s.days) }, WEEK.map((d) => h('span', { class: s.days.includes(d) ? 'on' : '' }, dayName(d, 'narrow'))))),
+      s.name ? h('p.auto-what', s.prompt) : null,
+      h(
+        'div.auto-meta',
+        h('span', s.kind ? [agentBadge(s.kind), agentName(s.kind)] : tr('Your default agent')),
+        h('span', { title: tildify(s.cwd) }, icon('folder'), folderName(s.cwd)),
+        h('span', icon('server'), state.fleet.tree.find((m) => m.id === s.machine)?.label ?? s.machine),
+      ),
+      this.runs(s),
+      h(
+        'div.auto-acts',
+        h('button.btn.small', { type: 'button', disabled: s.running, dataset: key('run'), onclick: act(() => post(`/api/schedules/${s.id}/run`)) }, tr('Run now')),
+        last ? h('button.btn.small.ghost', { type: 'button', dataset: key('last'), onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(last.id)}`) }, tr('Open last run')) : null,
+        h('span.grow'),
+        h('button.icon-btn', { type: 'button', title: tr('Edit'), 'aria-label': tr('Edit'), dataset: key('edit'), onclick: () => askSchedule(s) }, icon('edit')),
+        h('button.icon-btn', { type: 'button', title: tr('Delete'), 'aria-label': tr('Delete'), dataset: key('delete'), onclick: () => dialog(tr('Delete this scheduled task?'), h('p', s.prompt.slice(0, 200)), { submit: tr('Delete'), danger: true, onSubmit: () => del(`/api/schedules/${s.id}`) }) }, icon('trash')),
+      ),
+    );
+  }
+
+  /** How the last runs went, the newest on the right, and the last one in words. */
+  runs(s) {
+    if (!s.last) return h('div.auto-runs', h('span.faint', tr('Has not run yet')));
+    const say = (r) => [tr(STATES[r.state]), clockTime(r.at), r.text].filter(Boolean).join(' · ');
+    const list = s.runs?.length ? s.runs : [s.last];
+    return h(
+      'div.auto-runs',
+      h('ol.run-track', { 'aria-label': tr('Last runs') }, list.map((r) => h('li', { class: r.state, title: say(r) }, icon(RUN_ICON[r.state]), h('span.sr-only', say(r))))),
+      h('div.auto-last', { class: s.last.state }, tr('Last: {state}, {when}', { state: tr(STATES[s.last.state]), when: clockTime(s.last.at) }), s.last.text ? h('div', s.last.text) : null),
+    );
+  }
+
+  /** What a plan waits for, and then what happens, one step after the other. */
+  chain(plans) {
+    const [first] = plans;
+    const when = planWhen(first, { time, day: dayName });
+    const start = first.done && findThread(first.done.id);
+    return h(
+      'article.card.auto-card',
+      { id: `auto-${first.id}`, tabIndex: -1, 'aria-label': first.what },
+      h(
+        'ol.flow',
+        h('li.flow-when', h('span.flow-icon', icon(first.done ? 'branch' : first.online || first.offline || first.reach ? 'server' : first.every ? 'refresh' : 'clock')), h('div.grow', h('strong', when)), start ? h('button.btn.small.ghost', { type: 'button', dataset: { key: `wait ${first.id}` }, onclick: () => this.ctx.navigate(`#/t/${encodeURIComponent(start.id)}`) }, tr('Open thread')) : null),
+        plans.map((p) => {
+          const who = p.who && (findThread(p.who) ? threadTitle(findThread(p.who)) : p.who);
+          const before = p.after && plans.length > 2 ? tr('after “{name}”', { name: p.after.label }) : null;
+          return h(
+            'li',
+            h('span.flow-icon', icon(WHAT_ICON[p.command] ?? 'send')),
+            h('div.grow', h('div.faint', [tr(WHAT[p.command] ?? p.command), who, before].filter(Boolean).join(' · ')), h('div.auto-what', { title: p.what }, p.what), p.last?.text ? h('div.faint', p.last.text) : null),
+            h('button.icon-btn', { type: 'button', title: tr('Cancel this plan'), 'aria-label': `${tr('Cancel this plan')}: ${p.what}`, dataset: { key: `cancel ${p.id}` }, onclick: () => del(`/api/plans/${p.id}`).catch(toastError) }, icon('close')),
+          );
+        }),
+      ),
     );
   }
 }
+
+const daysText = (days) => (days.length === 7 ? tr('every day') : WEEK.filter((d) => days.includes(d)).map((d) => dayName(d)).join(', '));
 
 /** What is planned, each with a way to take it off. */
 export function planRows() {
@@ -139,10 +271,10 @@ function startFields(v = {}) {
   };
 }
 
-/** A new scheduled task, or one to change. */
-export function askSchedule(old = null) {
+/** A new scheduled task, filled with what `draft` has, or one to change. */
+export function askSchedule(old = null, draft = {}) {
   if (connected() !== true) return;
-  const v = old ?? { time: '08:00', days: [1, 2, 3, 4, 5], closeLast: true, cwd: projects()[0]?.cwd };
+  const v = old ?? { time: '08:00', days: [1, 2, 3, 4, 5], closeLast: true, cwd: projects()[0]?.cwd, ...draft };
   const form = startFields(v);
   const at = h('input.input#st-time', { type: 'time', required: true, value: v.time });
   const days = WEEK.map((d) => [d, h('input', { type: 'checkbox', checked: v.days.includes(d) })]);

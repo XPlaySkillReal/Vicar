@@ -20,9 +20,10 @@ import { commitChanges, discardFile, readChanges, readCommit } from './fleet/cha
 import { Overlap } from './fleet/overlap.js';
 import { Actions } from './fleet/actions.js';
 import { Worktrees, worktreeNote } from './fleet/worktrees.js';
-import { History } from './orchestrator/history.js';
+import { History, perDay } from './orchestrator/history.js';
 import { checkPlan, removeThread } from './orchestrator/tools.js';
 import { mayInterrupt } from '../web/js/quiet.js';
+import { auditOutcome, taskOutcome } from '../web/js/outcomes.js';
 import { Schedules } from './schedules.js';
 import { newKeyPair } from './fleet/keypair.js';
 import { STILL_OPEN, addRemote, listRemotes, plainFolder, remoteKey, removeRemote, testRemote, testShell } from './fleet/remotes.js';
@@ -846,13 +847,21 @@ export async function createApp() {
     }
   });
   // What was done and said (orchestrator/history.js), and what the orchestrator ran (audit.js).
-  const page = (ctx) => ({ query: String(ctx.query.get('q') ?? '').slice(0, 200), before: Number(ctx.query.get('before')) || undefined });
-  r.on('GET', '/api/history', (ctx) => history.find({ ...page(ctx), type: ctx.query.get('type') === 'talk' ? 'talk' : 'task' }));
+  const page = (ctx) => ({ query: String(ctx.query.get('q') ?? '').slice(0, 200), before: Number(ctx.query.get('before')) || undefined, since: Number(ctx.query.get('since')) || undefined, outcome: ctx.query.get('outcome') || null });
+  const kept = (ctx) => (ctx.query.get('type') === 'talk' ? 'talk' : 'task');
+  r.on('GET', '/api/history', (ctx) => history.find({ ...page(ctx), type: kept(ctx) }));
+  r.on('GET', '/api/history/days', (ctx) => {
+    const all = { ...page(ctx), limit: Infinity };
+    const zone = String(ctx.query.get('zone') ?? '');
+    if (ctx.query.get('type') === 'audit') return { days: perDay(orchestrator.audit.find(all).items, zone, auditOutcome) };
+    const type = kept(ctx);
+    return { days: perDay(history.find({ ...all, type }).items, zone, type === 'talk' ? () => 'done' : taskOutcome) };
+  });
   r.on('DELETE', '/api/history', notByPhoneAlone(() => {
     history.clear();
     return { ok: true };
   }));
-  r.on('GET', '/api/audit', (ctx) => orchestrator.audit.find({ ...page(ctx), outcome: ctx.query.get('outcome') || null }));
+  r.on('GET', '/api/audit', (ctx) => orchestrator.audit.find(page(ctx)));
 
   // What the orchestrator planned (automate).
   r.on('DELETE', '/api/plans/:id', (ctx) => ({ ok: plans.remove(ctx.params.id) }));

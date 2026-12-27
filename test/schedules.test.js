@@ -107,3 +107,20 @@ test('what is asked for is checked, and there is a most', () => {
   for (let i = 0; i < MAX_SCHEDULES; i++) s.add(task);
   assert.throws(() => s.add(task), /already 20/);
 });
+
+test('the last runs are kept; one that fails later is that run, not another', async () => {
+  let failLater;
+  const { s, world, go, file } = make({ start: async (item, onFail) => ((failLater = onFail), `local/r${world.started.push(item.id)}`) });
+  const { id } = s.add(task);
+  await go('2026-03-02T08:00:10Z');
+  assert.deepEqual(s.get(id).runs.map((r) => [r.state, r.session]), [['started', 'local/r1']]);
+  failLater(new Error('the agent stopped'));
+  assert.deepEqual(s.get(id).runs.map((r) => [r.state, r.text]), [['failed', 'the agent stopped']]);
+  world.status.set('local/r1', 'working');
+  await go('2026-03-03T08:00:10Z');
+  assert.deepEqual(s.get(id).runs.map((r) => r.state), ['failed', 'skipped']);
+  world.status.clear();
+  for (let i = 0; i < 20; i++) await s.run(id);
+  assert.equal(s.get(id).runs.length, 14);
+  assert.equal(new Schedules({ file }).list()[0].runs.length, 14);
+});

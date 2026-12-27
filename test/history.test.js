@@ -9,7 +9,8 @@ import { tempDir } from './helpers.js';
 const dir = tempDir();
 process.env.VICAR_DATA_DIR = path.join(dir, 'data');
 process.env.VICAR_LOG_LEVEL = 'error';
-const { History } = await import('../src/orchestrator/history.js');
+const { History, perDay } = await import('../src/orchestrator/history.js');
+const { taskOutcome } = await import('../web/js/outcomes.js');
 const { Tasks } = await import('../src/orchestrator/tasks.js');
 const { Audit } = await import('../src/orchestrator/audit.js');
 
@@ -62,6 +63,23 @@ test('the audit is read back newest first, over both files, by outcome', () => {
   assert.deepEqual(a.find().items.map((r) => r.tool), ['delete_thread', 'run_command', 'old']);
   assert.deepEqual(a.find({ outcome: 'asked' }).items.map((r) => r.tool), ['delete_thread', 'run_command']);
   assert.deepEqual(a.find({ query: 'MAKE' }).items.map((r) => r.tool), ['run_command']);
+  assert.equal(a.find({ since: Date.now() + 1000 }).items.length, 0);
   assert.deepEqual([a.find({ limit: 1 }).items.length, a.find({ limit: 1 }).more], [1, true]);
   assert.deepEqual(new Audit(null).find(), { items: [], more: false });
+});
+
+test('tasks by how they came out, and how many a day where the user is', () => {
+  const at = path.join(dir, 'd');
+  fs.mkdirSync(at);
+  const row = (id, time, state, min) => ({ id, type: 'task', at: Date.parse(time), state, text: id, ...(min ? { endedAt: Date.parse(time) + min * 60_000 } : {}) });
+  const rows = [row('a', '2026-03-01T12:00:00Z', 'done', 5), row('b', '2026-03-01T23:30:00Z', 'failed', 2), row('c', '2026-03-02T10:00:00Z', 'closed', 1), row('d', '2026-03-02T11:00:00Z', 'sent')];
+  fs.writeFileSync(path.join(at, '2026-03.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const h = new History(at);
+  const ids = (o) => h.find(o).items.map((r) => r.id);
+  assert.deepEqual([ids({ outcome: 'stopped' }), ids({ outcome: 'open' }), ids({ outcome: 'failed' })], [['c'], ['d'], ['b']]);
+  const { items } = h.find({ limit: Infinity });
+  const day = (d, over) => ({ day: d, ms: 0, done: 0, open: 0, stopped: 0, failed: 0, ...over });
+  assert.deepEqual(perDay(items, 'Europe/Berlin', taskOutcome), [day('2026-03-01', { done: 1, ms: 300_000 }), day('2026-03-02', { failed: 1, stopped: 1, open: 1, ms: 180_000 })]);
+  assert.equal(perDay(items, 'UTC', taskOutcome)[0].failed, 1);
+  assert.equal(perDay(items, 'No/Where', taskOutcome).length > 0, true);
 });

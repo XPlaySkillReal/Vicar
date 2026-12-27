@@ -117,9 +117,9 @@ What has `onCopy` runs in every new copy before the agent begins; if it fails, i
 
 Before risky actions (interrupting, deleting, running a command, full access) Vicar asks. Only a plain yes runs them; "ok, but first…" goes to the orchestrator instead.
 
-**Automations.** Tell Vicar "run the tests every morning at eight", "when the build server is back, check the deploy" or "remind me in two hours", or set it up yourself on that page: a task at a set time, or one that starts when another agent is done. Vicar waits without model calls.
+**Automations.** Tell Vicar "run the tests every morning at eight", "when the build server is back, check the deploy" or "remind me in two hours", or set it up yourself on that page: a task at a set time, or one that starts when another agent is done. Vicar waits without model calls. The page shows what runs in the next seven days, how the last runs went, and which steps follow each other.
 
-**History** finds earlier tasks with their answers, your conversations with Vicar, and everything it ran for you.
+**History** finds earlier tasks with their answers, your conversations with Vicar, and everything it ran for you, by day, with a chart of how it came out.
 
 **Quiet hours** (*Settings → Notifications*) keep Vicar's voice, phones and browser notifications silent at night; questions that wait for you can still come through.
 

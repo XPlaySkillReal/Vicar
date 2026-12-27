@@ -23,13 +23,19 @@ curl -sk https://127.0.0.1:3177/api/status   # in a second shell: JSON with "set
 ```
 
 When you are done, stop its host (`VICAR_HOST_DIR=$T/host node bin/vicar.js host
-stop`), which outlives Vicar, and delete `$T`. `VICAR_SPEECH_MODELS=off` keeps a connecting page
-from downloading and loading the voice (330 MB of files, 900 MB of RAM); leave it
-out only to test speech.
+stop`), which outlives Vicar, and delete `$T`. Never leave out `VICAR_HOST_DIR`
+there: without it this stops the real host with every agent on this machine, maybe
+you too, and as a service it stays off until someone starts it. In a checkout with
+a host version before 0.3.1 it does so even with `VICAR_HOST_DIR`: there, send
+SIGTERM to the pid from `VICAR_HOST_DIR=$T/host node bin/vicar.js host status`.
+`VICAR_SPEECH_MODELS=off` keeps a connecting page from downloading and loading the
+voice (330 MB of files, 900 MB of RAM); leave it out only to test speech.
 
 Threads you start there use the agents and accounts of this machine and count
-towards their limits. After a change in `host/`, run `node bin/vicar.js host stop`:
-Vicar starts it anew. All variables: `node bin/vicar.js help` and the README.
+towards their limits. After a change in `host/`, try it in a test instance. The
+real host gets it with an update: `vicar.service` restarts the one next to it on a
+deploy, other servers are updated in *Settings → Machines*.
+All variables: `node bin/vicar.js help` and the README.
 
 ## Test
 

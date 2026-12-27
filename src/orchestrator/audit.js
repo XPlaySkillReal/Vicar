@@ -39,7 +39,7 @@ export class Audit {
     }
   }
   /** Newest first: { items, more }. `outcome`: only that one, or 'asked' for what you were asked about. */
-  find({ query = '', outcome = null, before = Infinity, limit = 50 } = {}) {
+  find({ query = '', outcome = null, before = Infinity, since = 0, limit = 50 } = {}) {
     const words = wordsIn(query);
     const hits = [];
     for (const file of this.file ? [this.file, `${this.file}.1`] : []) {
@@ -59,7 +59,7 @@ export class Audit {
           continue; // cut off by a crash
         }
         const at = Date.parse(r.at);
-        if (!(at < before)) continue;
+        if (!(at < before) || at < since) continue;
         if (outcome === 'asked' ? !(r.confirmed === 'yes' || r.outcome === 'declined' || r.outcome === 'unanswered') : outcome && r.outcome !== outcome) continue;
         hits.push({ ...r, at });
       }

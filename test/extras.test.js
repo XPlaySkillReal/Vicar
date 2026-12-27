@@ -90,6 +90,9 @@ test('history: found by word, and gone when you say so', async () => {
   new History(paths.historyDir).task({ id: 't_1', state: 'done', createdAt: Date.now(), sessionLabel: 'claude' }, { text: 'polish the checkout', cwd: shop });
   const find = async (q) => (await v.api('GET', `/api/history?type=task&q=${q}`)).body.items;
   assert.equal((await find('CHECKOUT'))[0].cwd, shop);
+  assert.equal((await v.api('GET', '/api/history?type=task&outcome=failed')).body.items.length, 0);
+  assert.deepEqual((await v.api('GET', '/api/history/days?type=task&zone=UTC')).body.days.map((d) => d.done), [1]);
+  assert.deepEqual((await v.api('GET', '/api/history/days?type=audit')).body.days, []);
   assert.deepEqual((await v.api('GET', '/api/audit')).body, { items: [], more: false });
   await v.api('DELETE', '/api/history');
   assert.deepEqual(await find(''), []);
