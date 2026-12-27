@@ -40,66 +40,90 @@ export class SentenceStream {
   }
 }
 
-const MAX_HEADLINE = 200; // characters; a longer first line is read up to the last sentence that fits
+export const MAX_SPOKEN = 140; // characters: about ten seconds
 
 /**
- * Of a streamed answer only its headline, in sentences: the first line. The
- * details below it are for reading. The first sentence is always complete.
+ * The one short line that is spoken of any text: its first line with words in
+ * it, without markup. Too long, it ends after the last sentence that fits, or
+ * else between two words. Everything Vicar says goes through here.
+ */
+export function spokenLine(text, max = MAX_SPOKEN) {
+  const lines = String(text ?? '').replace(/```[\s\S]*?(?:```|$)/g, '\n').split('\n');
+  const line = lines.map((l) => speakable(l.replace(/^\s*[-*+]\s+/, ''))).find((l) => /[\p{L}\p{N}]/u.test(l)) ?? '';
+  if (line.length <= max) return line;
+  const sentences = new SentenceStream();
+  let fits = '';
+  for (const s of [...sentences.push(line), ...sentences.flush()]) {
+    const more = fits ? `${fits} ${s}` : s;
+    if (more.length > max) break;
+    fits = more;
+  }
+  // "The result:" alone says nothing.
+  if (fits && !/[:;]$/.test(fits)) return fits;
+  const cut = line.slice(0, max - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '')}…`;
+}
+
+/** A question to you: with its choices when both are short, else the question alone. */
+export function spokenQuestion(text, choices = '') {
+  const whole = [text, choices].filter(Boolean).join(' ');
+  if (whole.length <= MAX_SPOKEN) return whole;
+  if (text.length <= MAX_SPOKEN) return text;
+  // A long one explains first and asks at its end.
+  const sentences = new SentenceStream();
+  return spokenLine([...sentences.push(text), ...sentences.flush()].findLast((s) => s.endsWith('?')) ?? text);
+}
+
+/**
+ * Picks what is spoken of a turn's streamed messages: the headline of its
+ * answer. With details below it, a headline is given out at once. Without, it
+ * waits for the end of the turn: when another message follows, it was only a
+ * remark on the way ("I'll have a look") and is not spoken.
  */
 export class HeadlineStream {
   constructor() {
-    this.sentences = new SentenceStream();
-    this.reset();
-  }
-
-  reset() {
-    this.sentences.flush();
-    this.started = false;
+    this.buf = '';
     this.done = false; // the rest of this message is not spoken
-    this.length = 0;
+    this.ended = false; // the message is complete
+    this.closed = false; // nothing more of this turn is spoken
   }
 
+  /** The headline, once it is certain; else null. */
   push(delta) {
-    if (this.done) return [];
-    const text = this.started ? delta : delta.trimStart();
-    if (!text) return [];
-    this.started = true;
-    const end = text.indexOf('\n');
-    if (end < 0) return this.fitting(this.sentences.push(text));
-    const out = this.fitting([...this.sentences.push(text.slice(0, end)), ...this.sentences.flush()]);
-    this.done = true;
-    return out;
-  }
-
-  /** What is left of the headline so far. */
-  flush() {
-    const rest = this.sentences.flush();
-    return this.done ? [] : this.fitting(rest);
-  }
-
-  /** The message is complete; the next one has a headline of its own. */
-  end() {
-    const rest = this.flush();
-    this.reset();
-    return rest;
-  }
-
-  fitting(sentences) {
-    const out = [];
-    for (const s of sentences) {
-      if (this.length && this.length + s.length > MAX_HEADLINE) this.done = true;
-      if (this.done) break;
-      this.length += s.length;
-      out.push(s);
+    if (this.ended) {
+      this.buf = '';
+      this.done = this.ended = false;
     }
-    return out;
+    if (this.done || this.closed) return null;
+    this.buf += delta;
+    // Something has to follow the line: a line break at the very end is no details.
+    const last = this.buf.trimEnd().lastIndexOf('\n');
+    const line = last < 0 ? '' : this.buf.slice(0, last);
+    if (!spokenLine(line)) return null;
+    this.done = true;
+    return line;
   }
-}
 
-/** What is spoken of a complete text. */
-export function spokenHeadline(text) {
-  const s = new HeadlineStream();
-  return [...s.push(String(text ?? '')), ...s.end()].join(' ');
+  /** The message is complete. */
+  end() {
+    this.ended = true;
+  }
+
+  /** The turn is over: the headline still waiting, or null. */
+  finish() {
+    return this.done || this.closed || !this.buf.trim() ? null : this.buf;
+  }
+
+  /** Not a word more of the message so far (you interrupted it). */
+  skip() {
+    if (this.buf) this.done = true;
+  }
+
+  /** Something else is said in place of the answer. */
+  close() {
+    this.closed = true;
+  }
 }
 
 const GERMAN_SHORT = [
@@ -137,7 +161,7 @@ export function fixNames(text) {
 /** Remove what a voice should not read: markdown, URLs, ids, long paths. */
 export function speakable(text) {
   return String(text ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/https?:\/\/\S+/g, tr('a link'))
     .replace(/\b[a-z0-9_-]+\/w\d+:p\d+\b/gi, '') // session ids

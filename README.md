@@ -96,7 +96,7 @@ sequenceDiagram
 
 **Usage** shows how much is left of the limits of each agent, over all of its accounts, whether they are used faster than their time passes (the line in the bar is where even use would be), and when they reset. The other tabs show tokens, turns and costs per day, model and project. With a subscription the costs are what the same work would cost at API prices.
 
-**Talk.** Hold the mic button or Space while you speak, or switch to *Hands-free*. What you said lands in the message box when you let go; only hands-free sends by itself when you pause. Vicar speaks only the headline of its answer; the details are in the orchestrator's chat. Talk over it to interrupt; Esc stops it. Try with the orchestrator:
+**Talk.** Hold the mic button or Space while you speak, or switch to *Hands-free*. What you said lands in the message box when you let go; only hands-free sends by itself when you pause. Vicar speaks only the headline of its answer, and announces permissions and confirmations briefly; the details are on the screen. Talk over it to interrupt; Esc stops it. Try with the orchestrator:
 
 > "What's everyone working on?" · "Start Claude in the shop project and have it fix the failing tests." · "Who needs my input?" · "Remember that I always want pnpm."
 
