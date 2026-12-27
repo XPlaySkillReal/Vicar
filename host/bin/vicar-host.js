@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { probe, serve } from '../src/server.js';
+import { stopHost } from '../src/stop.js';
 import { VERSION, log, socketPath, stateDir } from '../src/util.js';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -16,7 +17,8 @@ const HELP = `Vicar host ${VERSION}: runs the coding agents on this server for V
 
   vicar-host run         Run in the foreground
   vicar-host start       Run in the background, unless it runs already
-  vicar-host stop        Stop it; running turns go on after the next start
+  vicar-host stop        Stop it; running turns go on after the next start.
+                         With VICAR_HOST_DIR only the one of that folder
   vicar-host ready       Wait until its service runs in this version; an older one restarts
   vicar-host status      Whether it runs, as JSON
   vicar-host install     Start it now and at every boot (systemd)
@@ -75,12 +77,12 @@ const unitFile = () => (isRoot() ? `/etc/systemd/system/${UNIT}` : path.join(os.
 
 async function install() {
   if (!hasSystemd()) {
-    await stopHost(); // an older version may still run
+    await stop(); // an older version may still run
     await startHost();
     console.log('Started. This server has no systemd: start "vicar-host start" at boot yourself.');
     return;
   }
-  await stopHost();
+  await stopAll();
   const keep = ['VICAR_HOST_DIR', 'VICAR_HOST_SOCKET'].filter((k) => process.env[k]).map((k) => `Environment="${k}=${process.env[k]}"\n`).join('');
   fs.mkdirSync(path.dirname(unitFile()), { recursive: true });
   fs.writeFileSync(
@@ -116,19 +118,30 @@ WantedBy=${isRoot() ? 'multi-user.target' : 'default.target'}
   throw new Error(`The service did not come up. See: journalctl -u ${UNIT}`);
 }
 
-async function stopHost() {
-  if (hasSystemd() && fs.existsSync(unitFile())) {
-    try {
-      systemctl('stop', UNIT);
-    } catch {
-      /* it was not running */
-    }
+/** The service, when it is set up here. */
+const service = () =>
+  hasSystemd() && fs.existsSync(unitFile())
+    ? {
+        mainPid: () => Number(execFileSync('systemctl', [...(isRoot() ? [] : ['--user']), 'show', '-p', 'MainPID', '--value', UNIT], { encoding: 'utf8' })),
+        stop: stopService,
+      }
+    : null;
+
+function stopService() {
+  try {
+    systemctl('stop', UNIT);
+  } catch {
+    /* it was not running */
   }
-  const up = await probe();
-  if (!up) return false;
-  process.kill(up.pid, 'SIGTERM');
-  for (let i = 0; i < 100 && (await probe()); i++) await sleep(100);
-  return true;
+}
+
+/** The host of this state folder; the service only when that is its host. */
+const stop = () => stopHost({ probe, service: service(), ownFolder: Boolean(process.env.VICAR_HOST_DIR || process.env.VICAR_HOST_SOCKET) });
+
+/** Also the service of another folder: there is one per user, and it is about to be replaced or removed. */
+async function stopAll() {
+  service()?.stop();
+  await stop();
 }
 
 /** Before Vicar starts next to a host that is a service of its own (deploy/vicar.service). */
@@ -155,7 +168,7 @@ const commands = {
     console.log(JSON.stringify({ running: true, version: h.version, pid: h.pid, socket: socketPath() }));
   },
   async stop() {
-    console.log((await stopHost()) ? 'Stopped.' : 'It was not running.');
+    console.log((await stop()) ? 'Stopped.' : 'It was not running.');
   },
   async status() {
     const h = await probe();
@@ -163,7 +176,7 @@ const commands = {
   },
   install,
   async uninstall() {
-    await stopHost();
+    await stopAll();
     if (hasSystemd() && fs.existsSync(unitFile())) {
       systemctl('disable', UNIT);
       fs.rmSync(unitFile());
