@@ -82,7 +82,7 @@ Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), sin
 
 ## The web UI
 
-Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message.
+Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message. `mention.js` finds what `@` offers in a message box: files from `GET /api/files` (`fleet/files.js`, what git knows and does not ignore) and threads, whose conversation is attached as Markdown.
 
 ## Orchestrator
 
@@ -140,6 +140,8 @@ When the orchestrator gives out work, a task is recorded (`data/tasks.json`). Th
 ## Changes, copies, overlaps
 
 - `fleet/changes.js` reads a folder's changes and hands out a hash of what it read (`seen`). Commit and discard send it back, and nothing happens if the folder looks different by then. Discarding goes through `git stash push`. The orchestrator can read changes, but has no tool to commit or discard.
+- `fleet/publish.js` reads the whole branch (against the branch the copy was made from, else the remote's default branch), pushes it and opens a pull request: with `gh` where that is signed in, otherwise as the address of the provider's compare page. It pushes exactly the commit you saw, to the branch of the same name, never with force; a push git refuses changes nothing. Only the web UI can do it, the orchestrator has no tool for it.
+- `fleet/actions.js` reads the project's commands from `.vicar.json` and keeps which of them you allowed (`data/actions.json`: SHA-256 per machine and project, so a changed command asks again). They run on the host (`host/src/run.js`) as steps of the thread, with their output and a stop button. The setup of a new copy goes along with `thread.create`; the host runs it before the agent starts (at most 15 minutes) and adds a failure to the agent's first message. Without your OK the copy starts without it and says so.
 - `fleet/worktrees.js` gives a thread its own git worktree (`<project>-worktrees/<name>`, branch `vicar/<name>`) and takes it away when the thread is deleted. It never forces: git refuses to remove one with uncommitted changes.
 - `fleet/overlap.js` finds agents working in the same checkout. A worktree is a checkout of its own.
 
@@ -207,6 +209,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 | `tasks.json` | recent delegated tasks |
 | `history/` | all tasks with their answers and the conversation, one file per month |
 | `worktrees.json` | the copies of projects Vicar made for threads |
+| `actions.json` | which project commands you allowed, as SHA-256 per machine and project |
 | `remote/` | machines whose agents run here: keys and host keys |
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `memory/` | items, projects, journal, ledger |

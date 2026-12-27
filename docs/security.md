@@ -83,6 +83,8 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **Approvals** come through the agents' own interfaces, not from a screen: what a card shows is what the agent asked for, and an answer counts only for that question. One that was answered or withdrawn meanwhile is refused.
 - **OpenCode** listens on `127.0.0.1` with a random password per start, given in the environment. The other agents talk over stdio.
 - **Antigravity** gets a settings folder of its own, so rules you allowed in its terminal do not skip questions here.
+- **Project commands** (`.vicar.json`) come from the repository, so they are someone else's code until you have read them. Vicar shows each one and runs it only after your OK, which counts for this command, project and machine; a changed one asks again. Commands with invisible or control characters are refused. They run with the rights of the host's user, outside of the agent's permission mode. What a command calls (`npm ci`, a script in the project) can change without a new question.
+- **Push and pull request** happen only on your click in the web UI, never with force. They use the git and `gh` sign-in of that machine; Vicar stores no token and shows no remote address with a password in it. The orchestrator has no tool for it, but an agent with a shell and your git sign-in can push by itself.
 - **Changed files** are found with an index of Vicar's own; hooks, external diff tools and the file system monitor of the project's git config are off for it.
 
 ## The orchestrator's reach

@@ -82,13 +82,28 @@ sequenceDiagram
 
 **Answer in the chat.** Approvals and questions are cards with buttons. Type instead of pressing one, and the agent hears why not and what to do. Those of subagents and other threads come up as well; *Needs you* in the sidebar collects them, and Ctrl+G jumps to the next.
 
-**Keep writing while it works.** A message waits until the turn is done, or goes in at once. Esc or the square stops the agent.
+**Keep writing while it works.** A message waits until the turn is done, or goes in at once. Esc or the square stops the agent. `@` names a file of the project or another thread, whose conversation then goes along as a file; ↑ in the empty box brings back what you sent before; a very long text you paste becomes an attachment.
 
 **Subagents** show as rows with what they are doing. Open one to follow its steps next to the chat, or stop it.
 
-**What changed** stands under each answer, with the diff of that turn. *Changes* shows what git says about the folder: comment on lines and send all comments as one message, commit, or discard a file's changes (they stay in the git stash).
+**What changed** stands under each answer, with the diff of that turn. *Changes* shows what git says about the folder: comment on lines and send all comments as one message, commit, or discard a file's changes (they stay in the git stash). *Whole branch* compares everything since the branch began.
+
+**Push and pull request** stand above the changes once there are commits. Vicar suggests title and text, you change or confirm them. If [`gh`](https://cli.github.com) is signed in on that machine, it opens the pull request; otherwise Vicar opens your provider's page with both filled in (GitHub, GitLab, Bitbucket, Gitea). It never forces a push and stores no token.
 
 **A copy of the project per agent.** *Own copy* gives the thread a git worktree with a branch of its own, in `<project>-worktrees/`. Deleting the thread removes the copy; one with changes that are not committed stays. Vicar warns you when two agents work in the same checkout.
+
+**Project commands.** A file `.vicar.json` in the project says how to set up a copy and what you run often:
+
+```json
+{
+  "actions": [
+    { "name": "Setup", "command": "npm ci", "onCopy": true },
+    { "name": "Test", "command": "npm test" }
+  ]
+}
+```
+
+What has `onCopy` runs in every new copy before the agent begins; if it fails, its output is in the thread and the agent hears of it. The rest is in the thread's menu and in the search (Ctrl+K). Vicar shows you each command once per machine and project before it runs, and again when it changes.
 
 **Active and earlier sessions.** The sidebar lists your active threads by server and folder. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
 
