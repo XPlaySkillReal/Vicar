@@ -21,7 +21,7 @@ export class Worktrees extends EventEmitter {
   constructor(file = paths.worktrees) {
     super();
     this.file = file;
-    this.items = readKept(file, [], Array.isArray); // { machineId, root, path, branch, base }
+    this.items = readKept(file, [], Array.isArray); // { machineId, root, path, branch, base, from }: `from` is the branch it was made from
   }
 
   save() {
@@ -46,20 +46,21 @@ export class Worktrees extends EventEmitter {
         // From inside a worktree, still next to the project itself.
         `main=$(${GIT} worktree list --porcelain | sed -n '1s/^worktree //p')`,
         `base=$(${GIT} rev-parse -q --verify HEAD) || { printf 'fail\\036%s' "nocommit"; exit 0; }`,
+        `from=$(${GIT} symbolic-ref --short -q HEAD)`,
         `n=${shQuote(name)}; i=1`,
         `while [ -e "$main-worktrees/$n" ] || ${GIT} show-ref -q --verify "refs/heads/vicar/$n"; do i=$((i+1)); n=${shQuote(name)}-$i; done`,
         `dirty=$(${GIT} status --porcelain --ignore-submodules=dirty | head -n 1)`,
         `if err=$(git worktree add -q -b "vicar/$n" "$main-worktrees/$n" "$base" 2>&1 </dev/null); then`,
         '  p="$main-worktrees/$n"; d="$p/$at"; [ -d "$d" ] || d="$p"',
-        `  printf 'ok\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s' "$main" "$p" "\${d%/}" "vicar/$n" "$base" "\${dirty:+1}"`,
+        `  printf 'ok\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s\\036%s' "$main" "$p" "\${d%/}" "vicar/$n" "$base" "\${dirty:+1}" "$from"`,
         `else printf 'fail\\036%s' "$err"; fi`,
       ].join('\n'),
       120_000,
     );
-    const [state, root, path, dir, branch, base, dirty] = out.split(MARK);
+    const [state, root, path, dir, branch, base, dirty, from] = out.split(MARK);
     if (state !== 'ok') throw new Error(root === 'nocommit' ? tr('A copy needs at least one commit in the project.') : tr('git could not make the copy: {error}', { error: String(root ?? '').trim().slice(-400) }));
     this.items = this.items.filter((w) => w.machineId !== machine.id || w.path !== path);
-    const item = { machineId: machine.id, root, path, branch, base };
+    const item = { machineId: machine.id, root, path, branch, base, ...(from ? { from } : {}) };
     this.items.push(item);
     this.save();
     log.info(`${path} on ${machine.label}, branch ${branch}`);

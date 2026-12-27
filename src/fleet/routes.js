@@ -1,8 +1,10 @@
-// Routes around a thread's project: the commands it offers.
+// Routes around a thread's project: the commands it offers, and its branch on
+// the way to a pull request.
 
 import { httpError } from '../http/http.js';
+import { draftPull, lookForPull, openPull, publicBranch, pushBranch, readBranch } from './publish.js';
 
-export function projectRoutes(r, { threadCall, onMachine, actions }) {
+export function projectRoutes(r, { threadCall, onMachine, actions, worktrees, engine }) {
   // --- commands of the project (.vicar.json) ---------------------------------------
   const there = (id, fn) =>
     onMachine(id, async (m) => {
@@ -30,4 +32,20 @@ export function projectRoutes(r, { threadCall, onMachine, actions }) {
   });
   r.on('POST', '/api/threads/:id/run', threadCall(({ machine, thread, body }) => actions.run(machine, thread, { name: String(body.name ?? ''), command: String(body.command ?? '') })));
   r.on('POST', '/api/threads/:id/stop-run', threadCall(async ({ machine, thread, body }) => void (await machine.call('thread.stopRun', { thread: thread.id, item: String(body.item ?? '') }))));
+
+  // --- its branch --------------------------------------------------------------------
+  const from = (machine, thread) => ({ from: worktrees.of(machine.id, thread.cwd)?.from ?? '' });
+  const shown = (body) => {
+    if (!/^[0-9a-f]{40,64}$/.test(body.head)) throw httpError(400, 'head is required');
+    return body.head;
+  };
+  r.on('GET', '/api/threads/:id/branch', threadCall(async ({ machine, thread, ctx }) => publicBranch(await readBranch(machine, thread.cwd, { ...from(machine, thread), diff: ctx.query.get('diff') === '1' }))));
+  r.on('POST', '/api/threads/:id/push', threadCall(async ({ machine, thread, body }) => publicBranch(await pushBranch(machine, thread.cwd, { head: shown(body) }, from(machine, thread)))));
+  // Whether there is a pull request already, and how one would be opened.
+  r.on('GET', '/api/threads/:id/pull', threadCall(async ({ machine, thread }) => {
+    const { place, gh, pr } = await lookForPull(machine, await readBranch(machine, thread.cwd, from(machine, thread)));
+    return { host: place?.host ?? null, gh, pr };
+  }));
+  r.on('POST', '/api/threads/:id/pull/draft', threadCall(async ({ machine, thread }) => draftPull(engine, await readBranch(machine, thread.cwd, { ...from(machine, thread), diff: true }))));
+  r.on('POST', '/api/threads/:id/pull', threadCall(({ machine, thread, body }) => openPull(machine, thread.cwd, { ...body, head: shown(body) }, from(machine, thread))));
 }

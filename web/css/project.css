@@ -28,3 +28,23 @@
 .det-run {
   cursor: default;
 }
+
+.br-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.br-bar[hidden] {
+  display: none;
+}
+
+.br-bar .grow {
+  min-width: 120px;
+  overflow-wrap: anywhere;
+}

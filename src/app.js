@@ -1005,7 +1005,7 @@ export async function createApp() {
     return { worktree: now ? { path: copy.path, branch: copy.branch, ...now } : null };
   }));
 
-  projectRoutes(r, { threadCall, onMachine, actions });
+  projectRoutes(r, { threadCall, onMachine, actions, worktrees, engine });
 
   // Tasks
   r.on('POST', '/api/tasks/dismiss-finished', () => ({ dismissed: tasks.dismissFinished() }));
