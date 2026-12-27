@@ -112,6 +112,7 @@ input[type='range'] {
 .icon-btn {
   display: inline-grid;
   place-items: center;
+  padding: 0; /* the browser's own would push the icon aside in a small one */
   width: 34px;
   height: 34px;
   border: 1px solid transparent;
