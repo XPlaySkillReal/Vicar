@@ -2,6 +2,7 @@
 // the way to a pull request.
 
 import { httpError } from '../http/http.js';
+import { ProjectFiles } from './files.js';
 import { draftPull, lookForPull, openPull, publicBranch, pushBranch, readBranch } from './publish.js';
 
 export function projectRoutes(r, { threadCall, onMachine, actions, worktrees, engine }) {
@@ -19,6 +20,11 @@ export function projectRoutes(r, { threadCall, onMachine, actions, worktrees, en
     if (!/^[/~]/.test(cwd)) throw httpError(400, 'cwd is required');
     return { machine, cwd };
   };
+  const files = new ProjectFiles();
+  r.on('GET', '/api/files', (ctx) => {
+    const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
+    return there(machine, async (m) => ({ files: await files.find(m, cwd, ctx.query.get('q') ?? '') }));
+  });
   r.on('GET', '/api/actions', (ctx) => {
     const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
     return there(machine, (m) => actions.list(m, cwd));

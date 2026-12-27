@@ -71,7 +71,7 @@ export class ChangesPane {
     const files = this.filesOf(b.diff);
     clear(
       this.content,
-      h('p.faint', tr('{n} commits on {branch}, compared with {base}', { n: b.count, branch: b.branch ?? '?', base: b.base ?? '?' })),
+      h('p.faint', tr(b.count === 1 ? '1 commit on {branch}, compared with {base}' : '{n} commits on {branch}, compared with {base}', { n: b.count, branch: b.branch ?? '?', base: b.base ?? '?' })),
       files.length ? this.fileEls(files, `branch:${b.head.slice(0, 10)}`) : h('p.faint', tr('No lines to show.')),
       b.truncated ? h('p.faint', tr('There is more: only the first part is shown.')) : null,
       b.commits.length ? h('h3.chg-head', tr('Commits')) : null,

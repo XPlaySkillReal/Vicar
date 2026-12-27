@@ -7,6 +7,7 @@ import { del, get, post, put } from '../api.js';
 import { latestTodos } from '../blocks.js';
 import { menuItem, menuLine, popover } from '../menu.js';
 import { agentName, agentsOf, allThreads, findThread, folderName, knownAgent, on, STATE_LABEL, state, threadState, threadTitle, tildify } from '../store.js';
+import { saidBefore } from '../mention.js';
 import { toast, toastError } from '../toast.js';
 import { cacheText } from './cache.js';
 import { askActions, loadActions } from './actions.js';
@@ -71,6 +72,8 @@ export class ThreadView {
       label: tr('Message'),
       tools: [this.model, this.mode, this.plan],
       commands: () => this.commands,
+      mentions: () => ({ machine: this.thread?.machine.id, cwd: this.thread?.cwd, thread: id }),
+      earlier: () => saidBefore([...this.list.items.values()]),
       onSend: (msg) => this.send(msg),
       onStop: () => post(url(id, '/interrupt')).catch(toastError),
     });

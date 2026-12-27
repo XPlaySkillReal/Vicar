@@ -1324,6 +1324,7 @@ export default {
   "A pull request needs a branch of its own.": "Ein Pull Request braucht einen eigenen Branch.",
   "Vicar does not know the web page of this remote.": "Vicar kennt die Webseite dieses Remotes nicht.",
   "The branch is pushed, but the pull request could not be opened: {error}": "Der Branch ist gepusht, aber der Pull Request ließ sich nicht öffnen: {error}",
+  "1 commit on {branch}, compared with {base}": "1 Commit auf {branch}, verglichen mit {base}",
   "{n} commits on {branch}, compared with {base}": "{n} Commits auf {branch}, verglichen mit {base}",
   "Commits": "Commits",
   "1 commit for {base}": "1 Commit für {base}",
@@ -1351,4 +1352,9 @@ export default {
   "Open the page to create the pull request.": "Öffne die Seite, um den Pull Request anzulegen.",
   "Show it": "Ansehen",
   "Open the page": "Seite öffnen",
+  "its conversation goes along as a file": "sein Gespräch geht als Datei mit",
+  "The long text is attached as a file.": "Der lange Text hängt als Datei an.",
+  "Put it in the message": "In die Nachricht einfügen",
+  "“{name}” (attached)": "„{name}“ (angehängt)",
+  "That conversation has nothing to read yet.": "In diesem Gespräch steht noch nichts.",
 };

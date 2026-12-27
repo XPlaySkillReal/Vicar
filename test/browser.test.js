@@ -71,6 +71,9 @@ async function browser() {
       await call('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', ...key }, sessionId);
       await call('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, sessionId);
     },
+    key: async (key, code) => {
+      for (const type of ['rawKeyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code }, sessionId);
+    },
     focus: (sel) => until(() => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e?.focus(); return Boolean(e) && document.activeElement === e; })()`)),
     close: async () => {
       ws.close();
@@ -350,6 +353,145 @@ test('a comment on a changed line goes to the agent, and what you see can be com
   await b.ev(`${button('Commit', "document.querySelector('.dialog')")}.click()`);
   await until(() => git('log', '-1', '--format=%s').trim() === 'shout');
   await until(() => b.ev(`document.querySelector('.chg')?.textContent.includes('Nothing changed since')`));
+});
+
+test('from a new copy with its setup to a pull request', opts, async () => {
+  const at = path.join(dir, 'pr');
+  const [shop, server] = [path.join(at, 'shop'), path.join(at, 'server.git')];
+  fs.mkdirSync(shop, { recursive: true });
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', server]);
+  const git = (...args) => execFileSync('git', ['-C', shop, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const url = 'https://example.com/me/shop.git';
+  for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.name', 'Test'], ['config', 'user.email', 'test@example.com'], ['remote', 'add', 'origin', server]]) git(...args);
+  fs.writeFileSync(path.join(shop, 'shop.js'), 'one\n');
+  fs.writeFileSync(path.join(shop, '.gitignore'), 'made\n');
+  fs.writeFileSync(path.join(shop, '.vicar.json'), JSON.stringify({ actions: [{ name: 'Setup', command: 'echo ready > made', onCopy: true }, { name: 'Greet', command: 'echo hello there' }] }));
+  git('add', '-A');
+  git('commit', '-qm', 'first');
+  git('push', '-q', 'origin', 'main');
+
+  await b.ev(`location.hash = '#/new?' + new URLSearchParams({ machine: 'local', cwd: ${JSON.stringify(shop)}, agent: 'claude' })`);
+  await click('Own copy');
+  await b.focus('.new-thread .composer-input');
+  await b.type('write shop.js two');
+  await until(() => b.ev(`!document.querySelector('.go').disabled`));
+  await b.enter();
+  await until(() => b.ev(`document.querySelector('.dialog')?.innerText.includes('echo ready > made')`));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'setup.png'));
+  await click('Allow and start', "document.querySelector('.dialog')");
+  await until(() => b.ev(`location.hash.startsWith('#/t/')`));
+  await until(async () => (await chat()).includes('You said'));
+  const id = decodeURIComponent((await b.ev('location.hash')).slice(4));
+  const { cwd } = world.get(id).meta;
+  assert.equal(fs.readFileSync(path.join(cwd, 'made'), 'utf8'), 'ready\n');
+
+  // Another command of the project, from the thread's menu.
+  await until(() => b.ev(`Boolean(document.querySelector('.chg-card, .chat')) && !document.querySelector('.bar .state')`));
+  await until(() => world.get(id).summary().status === 'idle');
+  await new Promise((r) => setTimeout(r, 200)); // the header is drawn anew at the end of the turn
+  await b.ev(`document.querySelector('.bar [aria-label="More"]').click()`);
+  await click('Project commands');
+  await until(() => b.ev(`document.querySelectorAll('.act-row').length === 2`));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'commands.png'));
+  await b.ev(`document.querySelectorAll('.act-row button')[1].click()`);
+  await click('Allow and run', "document.querySelector('.dialog')");
+  await until(async () => (await chat()).includes('Greet'));
+  await until(() => [...world.get(id).items.values()].some((i) => i.output === 'hello there\n' && i.status === 'done'));
+
+  await click('Changes');
+  await click('Commit', "document.querySelector('.chg-bar')");
+  await b.focus('#chg-msg');
+  await b.type('Say two');
+  await click('Commit', "document.querySelector('.dialog')");
+  await until(() => b.ev(`document.querySelector('.br-bar')?.innerText.includes('1 commit for main')`));
+  await click('Whole branch');
+  await until(() => b.ev(`document.querySelector('.chg-line.add')?.textContent === '+two'`));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'branch.png'));
+  await click('Push', "document.querySelector('.br-bar')");
+  await click('Push', "document.querySelector('.dialog')");
+  const branch = world.get(id).meta.copy.branch;
+  await until(() => {
+    try {
+      return execFileSync('git', ['-C', server, 'log', '-1', '--format=%s', branch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'Say two';
+    } catch {
+      return false;
+    }
+  });
+  await until(() => b.ev(`document.querySelector('.br-bar').innerText.includes('· pushed')`));
+
+  // The page of the provider, as the remote names it; nothing is asked there.
+  git('remote', 'set-url', 'origin', url);
+  world.agents.answer = () => ({ code: 0, stdout: JSON.stringify({ type: 'result', structured_output: { title: 'Shop: say two', body: 'It said one.' } }), stderr: '' });
+  try {
+    await click('Pull request', "document.querySelector('.br-bar')");
+    await until(() => b.ev(`document.querySelector('#pr-title')?.value === 'Say two' || document.querySelector('#pr-title')?.value === 'Shop: say two'`));
+    await until(() => b.ev(`document.querySelector('.dialog').innerText.includes('example.com')`));
+    if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'pull.png'));
+    await click('Open pull request', "document.querySelector('.dialog')");
+    await until(() => b.ev(`document.querySelector('.dialog a.btn')?.href.startsWith('https://example.com/me/shop/compare/main...')`));
+  } finally {
+    world.agents.answer = null;
+  }
+  await b.ev(`document.querySelector('.modal-backdrop').click()`);
+  await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+  assert.deepEqual(b.errors, []);
+});
+
+test('the message box: "@" for files and threads, the arrow up, and a long text as a file', opts, async () => {
+  const shop = path.join(dir, 'box');
+  fs.mkdirSync(path.join(shop, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(shop, 'src/login form.js'), '');
+  execFileSync('git', ['init', '-q', shop]); // its own: the folder above ignores everything
+  const other = await world.thread({ title: 'Payment talk' });
+  await world.host.call('thread.send', { thread: other.replace('local/', ''), text: 'cards only' });
+  const id = await world.thread({ title: 'Box', cwd: shop });
+  await until(() => b.ev(`document.querySelector('.thread-list').innerText.includes('Box')`));
+  await open(id);
+  await until(() => b.ev(`document.querySelector('.bar-title')?.textContent === 'Box'`));
+  const value = () => b.ev(`document.querySelector('${box}').value`);
+  const offered = (text) => until(() => b.ev(`!document.querySelector('.slash-menu').hidden && document.querySelector('.slash-menu').innerText.includes(${JSON.stringify(text)})`));
+  await b.focus(box);
+  await b.type('see @logi');
+  await offered('login form.js');
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'mention.png'));
+  await b.key('Tab', 9);
+  assert.equal(await value(), 'see @"src/login form.js" ');
+  await b.type('and @paym');
+  await offered('Payment talk');
+  await b.enter();
+  await until(() => b.ev(`document.querySelector('.composer-dock .att-name')?.textContent === 'payment-talk.md' && !document.querySelector('.att-progress')`));
+  await b.enter();
+  await until(async () => (await value()) === '');
+  await until(() => world.got(id).length === 1);
+  const said = world.got(id)[0];
+  assert.match(said, /^see @"src\/login form\.js" and “Payment talk” \(attached\)/);
+  const file = path.join(shop, /(\.vicar\/attachments\/\S+payment-talk\.md)/.exec(said)[1]);
+  assert.match(fs.readFileSync(file, 'utf8'), /## User\n\ncards only[\s\S]*You said: cards only/);
+
+  await b.type('second');
+  await b.enter();
+  await until(() => world.got(id).length === 2);
+  await until(async () => (await value()) === '' && (await b.ev(`document.querySelectorAll('.chat .me').length === 2`)));
+  await b.key('ArrowUp', 38);
+  assert.equal(await value(), 'second');
+  await b.key('ArrowUp', 38);
+  assert.match(await value(), /^see @/);
+  await b.key('ArrowUp', 38);
+  assert.match(await value(), /^see @/, 'the first one stays');
+  await b.key('ArrowDown', 40);
+  await b.key('ArrowDown', 40);
+  assert.equal(await value(), '');
+
+  const paste = (n) => b.ev(`(() => { const d = new DataTransfer(); d.setData('text/plain', 'x'.repeat(${n})); return document.querySelector('${box}').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`);
+  assert.equal(await paste(500), true, 'a short text goes in as always');
+  assert.equal(await paste(30_000), false);
+  await until(() => b.ev(`document.querySelector('.composer-dock .att-name')?.textContent === 'pasted-text.txt'`));
+  await click('Put it in the message');
+  await until(async () => (await value()).length === 30_000);
+  assert.equal(await b.ev(`document.querySelectorAll('.composer-dock .att-chip').length`), 0);
+  await b.ev(`(() => { const i = document.querySelector('${box}'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
+  for (const t of [id, other]) await world.host.call('thread.delete', { thread: t.replace('local/', '') });
+  assert.deepEqual(b.errors, []);
 });
 
 test('the history shows what was done, and the forms for chains, copies and machines open', opts, async () => {

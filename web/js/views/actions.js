@@ -49,7 +49,7 @@ export function askActions(id) {
   const t = findThread(id);
   if (!t) return;
   const list = h('div.act-list', h('p.faint', tr('Loading…')));
-  const close = dialog(tr('Project commands'), list, { submit: null, onSubmit: () => {} });
+  const close = dialog(tr('Project commands'), list, { submit: null, cancel: tr('Close'), onSubmit: () => {} });
   loadActions(placeOf(t)).then(
     (actions) =>
       clear(
@@ -90,7 +90,7 @@ export async function askSetup(place) {
       [
         h('p', tr('The project wants to run this in every new copy, before the agent starts. It comes from its file .vicar.json and runs with your rights. You are asked again when it changes.')),
         wanted.map(commandEl),
-        h('button.link', { type: 'button', onclick: () => ((go = true), close()) }, tr('Start without it')),
+        h('p', h('button.link', { type: 'button', onclick: () => ((go = true), close()) }, tr('Start without it'))),
       ],
       {
         submit: tr('Allow and start'),
