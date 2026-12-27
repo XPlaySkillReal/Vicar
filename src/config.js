@@ -21,6 +21,7 @@ export const paths = {
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
+  actions: path.join(DATA_DIR, 'actions.json'),
   worktrees: path.join(DATA_DIR, 'worktrees.json'),
   historyDir: path.join(DATA_DIR, 'history'),
   remoteDir: path.join(DATA_DIR, 'remote'),

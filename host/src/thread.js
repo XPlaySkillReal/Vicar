@@ -7,6 +7,7 @@
 
 import { EventEmitter } from 'node:events';
 import { branchOf, changedFiles, snapshot } from './git.js';
+import { runCommand } from './run.js';
 import { clip, log, newId } from './util.js';
 
 const MAX_TEXT = 400_000;
@@ -14,6 +15,8 @@ const MAX_OUTPUT = 30_000;
 const FLUSH_MS = 40; // text is passed on in small bundles
 const MAX_QUEUE = 20;
 const MAX_RESUMES = 2;
+const MAX_RUNS = 5;
+const SETUP_MS = 15 * 60_000;
 const LIVE_ITEMS = new Set(['running', 'pending']);
 
 export const CONTINUE_TEXT = 'Continue where you left off. Your last turn was cut short because the app that runs you was restarted. Check what is already done before you repeat a step.';
@@ -42,8 +45,9 @@ export class Thread extends EventEmitter {
     this.asks = new Map(); // item id -> resolve
     this.deltas = new Map(); // item id -> { field, text }
     this.commands = [];
+    this.runs = new Map(); // item id -> { stop }: commands of the project (run.js)
     this.wasOpen = Boolean(this.meta.turnOpen || this.meta.tasks?.length);
-    if (this.wasOpen) this.closeStale();
+    if (this.wasOpen || this.meta.runs?.length) this.closeStale();
   }
 
   get id() {
@@ -56,7 +60,7 @@ export class Thread extends EventEmitter {
 
   /** Nobody looks at it and nothing runs: its conversation need not stay in memory. */
   unload() {
-    if (!this.turn && !this.asks.size && !this.driver) this.loaded = null;
+    if (!this.turn && !this.asks.size && !this.driver && !this.runs.size) this.loaded = null;
   }
 
   // --- what others see --------------------------------------------------------
@@ -67,7 +71,7 @@ export class Thread extends EventEmitter {
   }
 
   summary() {
-    const { turnOpen, resumes, system, tasks, ...meta } = this.meta;
+    const { turnOpen, resumes, system, tasks, setup, ...meta } = this.meta;
     const open = [...this.asks.keys()].map((id) => this.items.get(id)).filter(Boolean);
     return {
       ...meta,
@@ -220,11 +224,73 @@ export class Thread extends EventEmitter {
   }
 
   async launch(turn, m) {
+    const failed = this.meta.setup?.length ? await this.setUp(turn) : '';
+    if (this.turn !== turn) return;
     turn.before = this.meta.via ? null : await snapshot(this.meta.cwd);
     if (this.turn !== turn) return; // stopped meanwhile
     this.driver ??= this.makeDriver(this);
     turn.sent = true;
-    await this.driver.send(m);
+    await this.driver.send(failed ? { ...m, text: m.text + failed } : m);
+  }
+
+  // --- commands of the project --------------------------------------------------
+
+  /**
+   * Run one next to the agent: { name, command, dir, url? }. Its output is a
+   * step of its own in the conversation. Gives { id, done }.
+   */
+  startRun({ name, command, dir, url }, { turn = null } = {}) {
+    if (this.runs.size >= MAX_RUNS) throw new Error('Too many commands are running in this thread already');
+    const id = newId('x_');
+    let output = '';
+    this.item({ id, type: 'tool', kind: 'command', action: true, title: name, detail: command, url, status: 'running', output: '', turn });
+    const run = runCommand({ command, dir: dir ?? this.meta.cwd, via: this.meta.via }, (text) => {
+      if (!this.runs.has(id)) return;
+      output = (output + text).slice(-MAX_OUTPUT);
+      this.delta(id, 'output', text);
+    });
+    this.runs.set(id, run);
+    this.noteRuns();
+    const done = run.done.then(({ code }) => {
+      if (!this.runs.delete(id)) return { code, output, stopped: true };
+      // While it ran the first part of a long output was shown; what counts is its end.
+      this.item({ id, status: run.stopped ? 'stopped' : code === 0 ? 'done' : 'error', code, output });
+      this.noteRuns();
+      return { code, output, stopped: Boolean(run.stopped) };
+    });
+    return { id, done };
+  }
+
+  noteRuns() {
+    this.meta.runs = [...this.runs.keys()].map((id) => this.items.get(id)).map(({ id, title, url, at }) => ({ id, title, url, at }));
+    this.changed();
+  }
+
+  stopRun(id) {
+    const run = this.runs.get(id);
+    if (!run) return false;
+    run.stopped = true;
+    run.stop();
+    return true;
+  }
+
+  /** What a new copy of the project needs before the agent starts. Gives what the agent has to know of a failure. */
+  async setUp(turn) {
+    for (const s of this.meta.setup) {
+      const { id, done } = this.startRun(s, { turn: turn.id });
+      turn.run = id;
+      const timer = setTimeout(() => this.stopRun(id), SETUP_MS);
+      const { code, output, stopped } = await done;
+      clearTimeout(timer);
+      turn.run = null;
+      if (this.turn !== turn) return ''; // you stopped it: the next message sets it up anew
+      if (code === 0 && !stopped) continue;
+      this.meta.setup = null;
+      return `\n\n[Vicar ran the project's setup in this copy before you started, and it ${stopped ? 'was stopped' : `failed with exit code ${code}`}: ${s.command}\nThe end of its output:\n${output.slice(-2000)}]`;
+    }
+    this.meta.setup = null;
+    this.changed();
+    return '';
   }
 
   /** The agent started working without a message of yours, e.g. when a background task ended. */
@@ -241,6 +307,7 @@ export class Thread extends EventEmitter {
     const { turn } = this;
     if (!turn) return;
     this.turn = null;
+    if (turn.run) this.stopRun(turn.run);
     this.closeItems(state === 'done' ? 'done' : 'stopped');
     for (const id of [...this.asks.keys()]) this.withdraw(id);
     const now = Date.now();
@@ -476,13 +543,17 @@ export class Thread extends EventEmitter {
   stop() {
     clearTimeout(this.limitTimer);
     clearTimeout(this.flushTimer);
+    const runs = [...this.runs];
+    this.runs.clear();
+    for (const [, run] of runs) run.stop();
+    this.meta.runs = [];
     this.closeDriver();
   }
 
   /** Items that were being written or ran when it ended. */
   closeItems(status) {
     for (const i of this.items.values()) {
-      const background = i.background && this.driver;
+      const background = i.action ? this.runs.has(i.id) : i.background && this.driver;
       if (i.streaming || (LIVE_ITEMS.has(i.status) && !background)) this.item({ id: i.id, streaming: undefined, ...(LIVE_ITEMS.has(i.status) ? { status } : {}) });
     }
   }
@@ -491,6 +562,7 @@ export class Thread extends EventEmitter {
 
   closeStale() {
     this.meta.turnOpen = false;
+    this.meta.runs = [];
     this.closeItems('stopped');
     for (const i of this.items.values()) if (i.type === 'ask' && i.state === 'open') this.item({ id: i.id, state: 'withdrawn' });
     this.store.saveMeta(this.meta);

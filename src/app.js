@@ -18,6 +18,7 @@ import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './atta
 import { Usage } from './fleet/usage.js';
 import { commitChanges, discardFile, readChanges, readCommit } from './fleet/changes.js';
 import { Overlap } from './fleet/overlap.js';
+import { Actions } from './fleet/actions.js';
 import { Worktrees, worktreeNote } from './fleet/worktrees.js';
 import { History } from './orchestrator/history.js';
 import { checkPlan, removeThread } from './orchestrator/tools.js';
@@ -36,6 +37,7 @@ import { quoted } from './orchestrator/prompt.js';
 import { Souffleur } from './souffleur/souffleur.js';
 import { SouffleurStore } from './souffleur/store.js';
 import { claudeEngine } from './souffleur/engine.js';
+import { projectRoutes } from './fleet/routes.js';
 import { souffleurRoutes } from './souffleur/routes.js';
 import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
 import { ParakeetService } from './voice/parakeet.js';
@@ -84,6 +86,7 @@ export async function createApp() {
   });
   const memory = new Memory({ settings, fleet });
   const worktrees = new Worktrees();
+  const actions = new Actions();
   memory.isCopy = (s) => Boolean(worktrees.of(s.machineId, s.cwd));
   const overlap = new Overlap({ fleet });
   const usage = new Usage({ fleet });
@@ -114,7 +117,7 @@ export async function createApp() {
       return nearLimit({ kind: args.agent === 'default' ? '' : args.agent, machine: fleet.findMachine(args.machine)?.id });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, overlap, history, file: paths.transcript, audit: paths.audit });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit });
   // What waited in the time before threads was made for sessions that no longer exist.
   const left = [
     ...leftBehind(paths.plans, (p) => p && !p.run?.do).map((p) => (Array.isArray(p.argv) ? p.argv.join(' ') : p.command)),
@@ -1001,6 +1004,8 @@ export async function createApp() {
     const now = copy && (await worktrees.look(machine, copy).catch(() => ({ dirty: true, commits: 0 })));
     return { worktree: now ? { path: copy.path, branch: copy.branch, ...now } : null };
   }));
+
+  projectRoutes(r, { threadCall, onMachine, actions });
 
   // Tasks
   r.on('POST', '/api/tasks/dismiss-finished', () => ({ dismissed: tasks.dismissFinished() }));

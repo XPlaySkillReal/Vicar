@@ -33,7 +33,7 @@ const GIVES_WORK = new Set(['send_message', 'start_thread', 'implement_plan', 'r
 const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, usage = null, attachments = null, souffleur = null, plans = null, notes = null, worktrees = null, overlap = null, history = null, file = null, audit = null }) {
+  constructor({ settings, fleet, tasks, memory = null, usage = null, attachments = null, souffleur = null, plans = null, notes = null, worktrees = null, actions = null, overlap = null, history = null, file = null, audit = null }) {
     super();
     this.settings = settings;
     this.fleet = fleet;
@@ -59,6 +59,7 @@ export class Orchestrator extends EventEmitter {
       plans,
       notes,
       worktrees,
+      actions,
       history,
       audit: this.audit,
       confirm: (ask) => this.requestConfirm(ask),

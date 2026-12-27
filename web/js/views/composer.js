@@ -140,7 +140,7 @@ export class Composer {
       if (this.input.value.startsWith(text)) this.set(this.input.value.slice(text.length).trimStart(), { end: true });
       if (!this.to) this.tray.clear();
     } catch (err) {
-      toastError(err); // the text is still in the box
+      if (!err.quiet) toastError(err); // the text is still in the box
     } finally {
       this.sending = false;
       this.update();

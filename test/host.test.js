@@ -334,3 +334,78 @@ test('a thread that works on another machine does not need its folder here', asy
   await assert.rejects(host.call('thread.create', { agent: 'fake', cwd: '/srv/only-there' }), /There is no folder \/srv\/only-there/);
   host.close();
 });
+
+const item = (host, id, x) => host.get(id).items.get(x);
+
+test('a new copy is set up before the agent starts; it hears of a failure', async () => {
+  const { host, cwd, drivers } = world();
+  const setup = [{ name: 'Setup', command: 'echo ready > made; printf "\\033[32mgreen\\033[0m\\n"', dir: cwd }];
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, setup, text: 'go' });
+  assert.deepEqual(drivers, [], 'the agent waits');
+  await once(host, 'ended', id);
+  assert.equal(fs.readFileSync(path.join(cwd, 'made'), 'utf8'), 'ready\n');
+  const [, step] = host.get(id).read().items;
+  assert.deepEqual([step.title, step.status, step.output, step.action], ['Setup', 'done', 'green\n', true]);
+  assert.deepEqual(drivers[0].got, ['go']);
+  await host.call('thread.send', { thread: id, text: 'again' });
+  await once(host, 'ended', id);
+  assert.equal(host.get(id).read().items.filter((i) => i.action).length, 1, 'only once');
+
+  const bad = await host.call('thread.create', { agent: 'fake', cwd, setup: [{ name: 'Setup', command: 'echo no such package; exit 3', dir: cwd }, { name: 'Never', command: 'touch never', dir: cwd }], text: 'go' });
+  await once(host, 'ended', bad.id);
+  assert.match(drivers[1].got[0], /^go\n\n\[Vicar ran .* exit code 3: echo no such package; exit 3\n.*\nno such package/s);
+  assert.equal(host.get(bad.id).read().items[0].text, 'go', 'your words stay yours');
+  assert.equal(host.get(bad.id).read().items[1].status, 'error');
+  assert.equal(fs.existsSync(path.join(cwd, 'never')), false);
+  host.close();
+});
+
+test('stopped while it sets up, the next message does it again', async () => {
+  const { host, cwd, drivers } = world();
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, setup: [{ name: 'Setup', command: 'echo x >> tries; [ -e go ] || sleep 30', dir: cwd }], text: 'one' });
+  await until(() => fs.existsSync(path.join(cwd, 'tries')));
+  await host.call('thread.interrupt', { thread: id });
+  assert.equal((await once(host, 'ended', id)).state, 'interrupted');
+  assert.deepEqual(drivers, []);
+  await until(() => !host.get(id).runs.size);
+  fs.writeFileSync(path.join(cwd, 'go'), '');
+  await host.call('thread.send', { thread: id, text: 'two' });
+  await once(host, 'ended', id);
+  assert.equal(fs.readFileSync(path.join(cwd, 'tries'), 'utf8'), 'x\nx\n');
+  assert.deepEqual(drivers[0].got, ['two']);
+  host.close();
+});
+
+test('a command runs next to the agent until you stop it, with all it started', async () => {
+  const { host, cwd, make } = world();
+  const t = await host.call('thread.create', { agent: 'fake', cwd });
+  const run = (command) => host.call('thread.run', { thread: t.id, name: 'Dev', command, dir: cwd, url: 'http://localhost:1' });
+  const { id } = await run('sleep 60 & echo $! > pid; echo up; wait');
+  await until(() => item(host, t.id, id).output === 'up\n');
+  await host.call('thread.send', { thread: t.id, text: 'hi' });
+  await once(host, 'ended', t.id);
+  assert.equal(item(host, t.id, id).status, 'running', 'a turn that ends leaves it alone');
+  assert.deepEqual((await host.call('thread.get', { thread: t.id })).runs.map((r) => [r.id, r.title, r.url]), [[id, 'Dev', 'http://localhost:1']]);
+  assert.equal(await host.call('thread.stopRun', { thread: t.id, item: id }), true);
+  await until(() => item(host, t.id, id).status === 'stopped');
+  const pid = Number(fs.readFileSync(path.join(cwd, 'pid'), 'utf8'));
+  const alive = () => {
+    try {
+      return !/^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+  if (process.platform === 'linux') await until(() => !alive());
+  // The end of a long output counts.
+  const long = await run('seq 1 20000');
+  await until(() => item(host, t.id, long.id).status === 'done');
+  assert.match(item(host, t.id, long.id).output, /19999\n20000\n$/);
+  // Closed with the host: nothing seems to run after its restart.
+  const last = await run('sleep 60');
+  host.close();
+  const again = make();
+  assert.equal(item(again, t.id, last.id).status, 'stopped');
+  assert.deepEqual((await again.call('thread.get', { thread: t.id })).runs, []);
+  again.close();
+});

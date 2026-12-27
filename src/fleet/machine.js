@@ -53,6 +53,11 @@ export class Machine extends EventEmitter {
     return this.info.home ?? null;
   }
 
+  /** Whether Vicar's app over there knows this already; an older one does not. */
+  can(feature) {
+    return Boolean(this.info.features?.includes(feature));
+  }
+
   setStatus(status, error = null, code = null) {
     const changed = this.status !== status || this.error !== error;
     Object.assign(this, { status, error, errorCode: code });

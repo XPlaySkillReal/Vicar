@@ -1,0 +1,30 @@
+/* Around a thread's project: its commands, its branch, what "@" offers. */
+
+.act-list {
+  display: grid;
+  gap: 14px;
+  margin: 12px 0;
+}
+
+.act-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.act-row .grow {
+  min-width: 0;
+}
+
+.act-list .out,
+.dialog .out.cmd {
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.det-run {
+  cursor: default;
+}

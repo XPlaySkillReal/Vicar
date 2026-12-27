@@ -4,6 +4,7 @@
 import { h, clear, icon } from '../dom.js';
 import { post } from '../api.js';
 import { agentsOf, allThreads, folderName, on, state, tildify } from '../store.js';
+import { askSetup } from './actions.js';
 import { Composer } from './composer.js';
 import { folderPicker, projects } from './folder-picker.js';
 import { modelPicker, modePicker, planToggle } from './pickers.js';
@@ -11,6 +12,7 @@ import { topbar } from './parts.js';
 import { tr } from '../i18n.js';
 
 const KEY = 'vicar.new-thread';
+const NOT_NOW = Object.assign(new Error('not now'), { quiet: true });
 
 export class NewThreadView {
   constructor(ctx, query = '') {
@@ -121,6 +123,7 @@ export class NewThreadView {
 
   async start({ text, attachments }) {
     if (!this.v.cwd) throw new Error(tr('Choose a folder first.'));
+    if (this.v.worktree && !(await askSetup({ machine: this.v.machine, cwd: this.v.cwd }))) throw NOT_NOW;
     const { thread } = await post('/api/threads', { ...this.v, text, attachments });
     const { machine, cwd, agent, model, effort, mode, plan } = this.v;
     localStorage.setItem(KEY, JSON.stringify({ machine, cwd, agent, model, effort, mode, plan }));
