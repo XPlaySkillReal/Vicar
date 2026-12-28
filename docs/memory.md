@@ -33,9 +33,13 @@ Preferences and facts are in every conversation, so they have to stay few. What 
    What contradicts an entry, or rewords one you pinned, is only proposed, and so is what the orchestrator wants to remember in a turn an agent's event started.
 6. **Trial.** Learned items start as *candidates*. The review also says which memories visibly helped or got in the way; that an item was merely there counts for nothing. One that helped is kept, one that hurts more than it helps is archived. Playbooks and notes nobody needs for 60 days fade; preferences, rules and facts do not.
 7. **Upkeep.** The review sees all of memory and how full it is, and merges entries that overlap.
-8. **Ledger.** Every change, by you or by Vicar, is appended to a ledger with the before and after state. *Memory → Recent changes* lets you undo any of Vicar's changes.
+8. **Ledger.** Every change, by you or by Vicar, is appended to a ledger with the before and after state. *Memory → Changes* lets you undo any of Vicar's changes.
 
 If a review fails (no sign-in, usage limit, no usable answer), its turns wait for the next try half an hour later. The Memory page shows when Vicar last looked back, what came of it, and an error if there was one.
+
+## The Memory page
+
+*Overview* has what waits for your approval, how full the always-loaded part is and with what, when the model sees which kind of memory, the changes per day (`activity` in `GET /api/memory`: moment and actor, 36 days) and what helped most. The other tabs hold the entries themselves; *Second brain* draws the notes and their links as a map. What is added up and where the notes stand is in `web/js/overview-sums.js`, the drawing in `web/js/viz.js`; the Souffleur's pages use both.
 
 Modes: **Automatic** (the default), **Ask first** (proposals wait for your approval) and **Off** (only what you explicitly ask to remember).
 

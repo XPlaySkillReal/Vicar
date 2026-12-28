@@ -10,7 +10,9 @@ import { toast, toastError } from '../toast.js';
 import { copy } from '../clipboard.js';
 import { dialog } from '../dialog.js';
 import { diffText } from '../diff.js';
-import { tr } from '../i18n.js';
+import { byDay, OUTCOME, taskSums, words } from '../overview-sums.js';
+import { dayLabel, legend, pips, rankBars, splitBar } from '../viz.js';
+import { locale, tr } from '../i18n.js';
 
 const API = '/api/souffleur';
 const TABS = [
@@ -24,6 +26,15 @@ const TARGET = { auto: 'Automatic', coding: 'Coding', planning: 'Planning', writ
 const STATUS = { draft: 'Draft', ready: 'Ready', archived: 'Archived' };
 const SCOPE = { all: 'everywhere', manual: 'workshop only', task: 'orchestrator tasks only' };
 const KIND = { enhance: 'improved', edit: 'edited by you', restore: 'restored', branch: 'branched', dispatch: 'from a sent task' };
+const KIND_ICON = { enhance: 'quill', edit: 'edit', restore: 'undo', branch: 'branch', dispatch: 'send' };
+// What became of the sent tasks, in the order of the bar.
+const OUTCOMES = [
+  ['improved', 'Improved', 'c-1'],
+  ['fine', 'Fine as it was', 'c-3'],
+  ['asis', 'Sent as is (short, long, command)', 'c-0'],
+  ['asked', 'Asked you first', 'c-4'],
+  ['failed', 'Improving failed', 'c-warn'],
+];
 const MODE = { enhanced: 'Improved', kept: 'Fine as it was', quick: 'Short nudge, sent as is', command: 'Command, sent as is', long: 'Long, sent as is', fallback: 'Sent as written', question: 'Asked you first' };
 
 // Survives switching views: a prompt takes a while to come back.
@@ -76,18 +87,28 @@ const sideBySide = (a, b, labelA, labelB) =>
 
 function rulesEl(rules, { learned = [], notes = [] } = {}) {
   if (!rules?.length) return null;
-  const row = (r) => h('li', h('strong', r.title), h('span', ` ${r.why}`));
   const used = rules.filter((r) => r.applied);
   const not = rules.filter((r) => !r.applied);
+  const row = (r) => h('li', icon(r.applied ? 'check' : 'close'), h('div', h('strong', r.title), h('span', ` ${r.why}`)));
   return h(
     'div.sf-rules',
-    h('h3', tr('Applied rules ({n})', { n: used.length })),
-    used.length ? h('ul', used.map(row)) : h('p.faint', tr('None: the text was fine as it was.')),
-    h('details.more', h('summary', tr('Left out on purpose ({n})', { n: not.length })), h('ul', not.map(row))),
-    learned.length ? [h('h3', tr('Learned from you')), h('ul', learned.map((l) => h('li', l.text)))] : null,
+    h('div.v-rules-head', h('h3', tr('Applied rules ({n})', { n: used.length })), pips(rules.map((r) => ({ on: r.applied, title: r.title })), tr('{n} of {all} rules applied', { n: used.length, all: rules.length }))),
+    used.length ? h('ul.v-checks', used.map(row)) : h('p.faint', tr('None: the text was fine as it was.')),
+    not.length ? h('details.more', h('summary', tr('Left out on purpose ({n})', { n: not.length })), h('ul.v-checks.off', not.map(row))) : null,
+    learned.length ? [h('h3', tr('Learned from you')), h('ul.v-checks', learned.map((l) => h('li', icon('check'), h('div', l.text))))] : null,
     notes.length ? h('p.faint', tr('With notes: {names}', { names: notes.map((n) => n.title).join(', ') })) : null,
   );
 }
+
+/** How much a text changed: words added and taken out. */
+function changeEl(before, after) {
+  const n = { add: 0, del: 0, same: 0 };
+  for (const p of diffText(before, after)) n[p.op] += words(p.text);
+  return h('span.v-change', { title: tr('{a} words added, {d} taken out', { a: n.add, d: n.del }) }, h('ins', `+${n.add}`), h('del', `−${n.del}`), h('span.faint', tr('words')));
+}
+
+/** A few words with the bar of how many of the sent tasks used something. */
+const usedEl = (n, of) => (of ? h('span.v-used', { title: tr('Went along with {n} of the last {of} improved tasks', { n, of }) }, h('span.v-mini', h('span', { style: { width: `${(n / of) * 100}%` } })), tr('in {n} of {of} tasks', { n, of })) : null);
 
 function rateEl(current, send) {
   const btn = (value, name, label) =>
@@ -99,6 +120,12 @@ function rateEl(current, send) {
     dialog(tr('What was wrong? (optional)'), h('div.field', why), { submit: tr('Send'), onSubmit: () => send(-1, why.value) });
   };
   return h('span.sf-rate', btn(1, 'thumbUp', tr('Good')), btn(-1, 'thumbDown', tr('Not good')));
+}
+
+/** Good and bad ratings as one bar, with both numbers. */
+function ratingEl(up, down) {
+  if (!up && !down) return null;
+  return h('span.v-rated', { role: 'img', 'aria-label': `${tr('{n}× rated good', { n: up })}, ${tr('{n}× rated bad', { n: down })}`, title: `${tr('{n}× rated good', { n: up })}, ${tr('{n}× rated bad', { n: down })}` }, icon('thumbUp'), String(up), h('span.v-rated-bar', up ? h('i.up', { style: { flexGrow: up } }) : null, down ? h('i.down', { style: { flexGrow: down } }) : null), icon('thumbDown'), String(down));
 }
 
 // --- the view ----------------------------------------------------------------------------------
@@ -202,6 +229,7 @@ export class SouffleurView {
         oninput: () => {
           draft.text = input.value;
           suggest();
+          this.renderFlow(flow);
           button.disabled = !input.value.trim();
         },
         onkeydown: (ev) => ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !button.disabled && this.create(),
@@ -209,16 +237,45 @@ export class SouffleurView {
       draft.text,
     );
     const picker = h('div.sf-notes');
+    const flow = h('div.v-flow');
     const button = h('button.btn.primary', { type: 'button', disabled: draft.busy || !draft.text.trim(), onclick: () => this.create() }, icon('quill'), draft.busy ? tr('Working on it…') : tr('Improve'));
+    this.onNotes = () => this.renderFlow(flow);
     const load = () => this.pickNotes(picker, draft.text, true).catch(() => null);
     const suggest = debounce(load, 400);
     this.show(
       input,
       h('div.sf-bar', h('span.label', tr('For')), select(tr('What the prompt is for'), TARGET, draft.target, (v) => (draft.target = v)), h('span.grow'), draft.busy ? h('span.faint', tr('You can leave this page, the prompt lands in the library.')) : null, button),
+      flow,
       picker,
     );
     load();
+    this.renderFlow(flow);
+    this.loadCounts().then(() => this.renderFlow(flow), () => null);
     if (!draft.busy && matchMedia('(pointer: fine)').matches) input.focus();
+  }
+
+  /** How many rules come into question; asked for once. */
+  async loadCounts() {
+    const [{ rules }, { items }] = await Promise.all([get(`${API}/rules`), get(`${API}/learnings`)]);
+    this.counts = { rules: rules.length, learned: items.filter((l) => l.status === 'active' && l.scope !== 'task').length };
+  }
+
+  /** What the prompt is made from, left to right, as it stands now. */
+  renderFlow(el) {
+    const n = words(draft.text);
+    const part = (glyph, count, label, href, off) => h(href ? 'a.v-step' : 'div.v-step', { href, class: off ? 'off' : '' }, icon(glyph), h('b', count === undefined ? '…' : count.toLocaleString(locale())), h('span', label));
+    clear(
+      el,
+      part('edit', n, tr(n === 1 ? 'word from you' : 'words from you'), null, !n),
+      h('i.v-plus', '+'),
+      part('file', draft.notes?.length ?? 0, tr(draft.notes?.length === 1 ? 'note' : 'notes'), '#/souffleur/notes', !draft.notes?.length),
+      h('i.v-plus', '+'),
+      part('brain', this.counts?.learned, tr(this.counts?.learned === 1 ? 'learned rule' : 'learned rules'), '#/souffleur/learned', !this.counts?.learned),
+      h('i.v-plus', '+'),
+      part('tasks', this.counts?.rules, tr('prompt rules, only those that fit')),
+      h('i.v-plus', '→'),
+      h('div.v-step.end', { class: n ? '' : 'off' }, icon('quill'), h('b', tr('Prompt')), h('span', draft.busy ? tr('Working on it…') : tr('lands in the library'))),
+    );
   }
 
   /** Notes that fit, ticked; the others can be added. Fills `draft.notes`. */
@@ -227,7 +284,10 @@ export class SouffleurView {
     if (this.dead) return;
     const all = [...fit, ...items.filter((n) => draft.extra.has(n.id) && !fit.some((f) => f.id === n.id)).map((n) => ({ ...n, reason: tr('added by you') }))];
     const isOn = (n) => draft.extra.has(n.id) || (ticked && !draft.off.has(n.id));
-    const update = () => (draft.notes = all.filter(isOn).map((n) => n.id));
+    const update = () => {
+      draft.notes = all.filter(isOn).map((n) => n.id);
+      this.onNotes?.();
+    };
     update();
     const rest = items.filter((n) => !all.some((a) => a.id === n.id));
     clear(
@@ -382,14 +442,11 @@ export class SouffleurView {
         ),
         p.parent ? h('p.faint', tr('Branched from'), ' ', h('a', { href: `#/souffleur/p/${p.parent.id}` }, `${p.parent.title}, ${tr('Version {n}', { n: p.parent.rev })}`)) : null,
       ),
+      this.versionsEl(p, cur, pick),
       h(
         'div.sf-bar',
-        h(
-          'select.input.auto',
-          { 'aria-label': tr('Version'), onchange: (ev) => pick(Number(ev.target.value)) },
-          [...p.revisions].reverse().map((r) => h('option', { value: String(r.rev), selected: r.rev === cur.rev }, `${tr('Version {n}', { n: r.rev })}: ${tr(KIND[r.kind] ?? r.kind)}, ${timeAgo(r.ts)}`)),
-        ),
         before !== null ? h('div.segmented', mode('text', tr('Prompt')), mode('diff', tr('Changes')), mode('sides', tr('Side by side'))) : null,
+        before !== null ? changeEl(before, cur.text) : null,
         h('span.grow'),
         rateEl(cur.rating, (rating, comment) => this.run(() => post(`${API}/rate`, { type: 'prompt', id: p.id, rev: cur.rev, rating, comment }))),
       ),
@@ -440,12 +497,32 @@ export class SouffleurView {
     );
   }
 
+  /** Every version in a row, oldest first; the chosen one is what the page shows. */
+  versionsEl(p, cur, pick) {
+    const steps = p.revisions.map((r) =>
+      h(
+        'button.v-version',
+        { type: 'button', 'aria-pressed': String(r.rev === cur.rev), title: r.instruction ? `“${r.instruction}”` : null, onclick: () => pick(r.rev) },
+        h('span.v-version-dot', icon(KIND_ICON[r.kind] ?? 'edit')),
+        h('strong', tr('Version {n}', { n: r.rev }), r.rating ? icon(r.rating > 0 ? 'thumbUp' : 'thumbDown') : null),
+        h('span.faint', tr(KIND[r.kind] ?? r.kind)),
+        h('span.faint', timeAgo(r.ts)),
+      ),
+    );
+    const el = h('div.v-versions', { role: 'group', 'aria-label': tr('Version') }, steps);
+    requestAnimationFrame(() => {
+      const on = el.querySelector('[aria-pressed=true]');
+      if (on) el.scrollLeft = on.offsetLeft - el.clientWidth / 2;
+    });
+    return el;
+  }
+
   // --- library ----------------------------------------------------------------------------------------
 
   async library() {
     this.filter ??= { q: '', target: '', status: '', tag: '' };
     const f = this.filter;
-    const list = h('div');
+    const list = h('div.v-cards');
     const tagBox = h('span');
     const fill = async () => {
       const wanted = JSON.stringify(f);
@@ -460,7 +537,7 @@ export class SouffleurView {
             { href: `#/souffleur/p/${p.id}` },
             h('strong', p.title),
             h('div.sf-preview', p.preview),
-            h('div.meta', h('span', timeAgo(p.updatedAt)), h('span', tr(p.revs === 1 ? '1 version' : '{n} versions', { n: p.revs })), p.target !== 'auto' ? h('span', tr(TARGET[p.target])) : null, p.status !== 'draft' ? h('span.badge' + (p.status === 'ready' ? '.ok' : ''), tr(STATUS[p.status])) : null, p.tags.map((t) => h('span.badge', t))),
+            h('div.meta', h('span', timeAgo(p.updatedAt)), h('span.v-revs', p.revs > 1 ? h('span', { 'aria-hidden': 'true' }, Array.from({ length: Math.min(p.revs, 8) }, () => h('i'))) : null, tr(p.revs === 1 ? '1 version' : '{n} versions', { n: p.revs })), p.target !== 'auto' ? h('span', tr(TARGET[p.target])) : null, p.status !== 'draft' ? h('span.badge' + (p.status === 'ready' ? '.ok' : ''), tr(STATUS[p.status])) : null, p.tags.map((t) => h('span.badge', t))),
           ),
         ),
         res.items.length ? null : h('p.faint', res.total ? tr('Nothing found.') : tr('No prompts yet. Write the first one in the workshop.')),
@@ -486,7 +563,7 @@ export class SouffleurView {
   // --- notes ---------------------------------------------------------------------------------------------
 
   async notes() {
-    const { items } = await get(`${API}/notes`);
+    const [{ items }, sent] = await Promise.all([get(`${API}/notes`), this.sums()]);
     const file = h('input', {
       type: 'file',
       accept: '.md,.markdown,.txt,text/markdown,text/plain',
@@ -500,7 +577,7 @@ export class SouffleurView {
       },
     });
     this.show(
-      h('p.faint', tr('Your projects, machines and habits. A note comes along when a prompt is about it, for you and for the orchestrator’s tasks. No passwords or keys.')),
+      h('p.v-lead', tr('Your projects, machines and habits. A note comes along when a prompt is about it, for you and for the orchestrator’s tasks. No passwords or keys.')),
       h(
         'div.sf-bar',
         h('button.btn.primary', { onclick: () => this.editNote() }, icon('plus'), tr('New note')),
@@ -510,19 +587,51 @@ export class SouffleurView {
         file,
       ),
       items.length ? null : h('p.faint', tr('No notes yet.')),
-      items.map((n) =>
-        h(
-          'div.mem-item',
-          h('div.body', h('strong', n.title), h('div.steps', n.text), h('div.meta', n.always ? h('span.badge.accent', tr('always included')) : null, n.folder ? h('span.badge', tildify(n.folder)) : null, n.tags.map((t) => h('span.badge', t)), h('span.faint', timeAgo(n.updatedAt)))),
-          h(
-            'div.actions',
-            n.revisions.length > 1 ? act(tr('Earlier versions'), 'clock', () => this.noteHistory(n)) : null,
-            act(tr('Edit'), 'edit', () => this.editNote(n)),
-            act(tr('Delete'), 'trash', () => confirmDelete(n.title, () => this.run(() => del(`${API}/notes/${n.id}`)))),
-          ),
-        ),
-      ),
+      items.length
+        ? h(
+            'div.v-list',
+            items.map((n) =>
+              h(
+                'div.mem-item',
+                h(
+                  'div.body',
+                  h('strong', n.title),
+                  this.longText(n),
+                  h('div.v-when', h('span.faint', tr('Goes along with')), n.always ? h('span.badge.accent', icon('pin'), tr('every prompt')) : [n.folder ? h('span.badge', icon('folder'), tildify(n.folder)) : null, [...new Set([n.title, ...n.tags].map((t) => t.toLowerCase()))].map((t) => h('span.badge', t))]),
+                  h('div.meta', usedEl(sent.notes.get(n.id)?.n ?? 0, sent.outcomes.improved), h('span.faint', timeAgo(n.updatedAt))),
+                ),
+                h(
+                  'div.actions',
+                  n.revisions.length > 1 ? act(tr('Earlier versions'), 'clock', () => this.noteHistory(n)) : null,
+                  act(tr('Edit'), 'edit', () => this.editNote(n)),
+                  act(tr('Delete'), 'trash', () => confirmDelete(n.title, () => this.run(() => del(`${API}/notes/${n.id}`)))),
+                ),
+              ),
+            ),
+          )
+        : null,
     );
+  }
+
+  /** The numbers of the sent tasks; without them the page still works. */
+  async sums() {
+    return taskSums(await get(`${API}/dispatches`).then((r) => r.items, () => []));
+  }
+
+  /** A note's text, a long one folded; what you opened stays open. */
+  longText(n) {
+    if (n.text.length < 420 && n.text.split('\n').length < 7) return h('div.v-steps', n.text);
+    this.opened ??= new Set();
+    const text = h('div.v-steps', n.text);
+    const button = h('button.v-more', { type: 'button', onclick: () => (this.opened[this.opened.has(n.id) ? 'delete' : 'add'](n.id), show()) });
+    const show = () => {
+      const open = this.opened.has(n.id);
+      text.classList.toggle('v-clamp', !open);
+      button.setAttribute('aria-expanded', String(open));
+      button.textContent = open ? tr('Show less') : tr('Show all');
+    };
+    show();
+    return [text, button];
   }
 
   editNote(n = null) {
@@ -569,7 +678,7 @@ export class SouffleurView {
   // --- learned rules -----------------------------------------------------------------------------------------
 
   async learned() {
-    const { items, ledger } = await get(`${API}/learnings`);
+    const [{ items, ledger }, sent] = await Promise.all([get(`${API}/learnings`), this.sums()]);
     const of = (...s) => items.filter((i) => s.includes(i.status)).sort((a, b) => b.updatedAt - a.updatedAt);
     const set = (id, body) => this.run(() => put(`${API}/learnings/${id}`, body));
     const item = (l, buttons) =>
@@ -579,7 +688,7 @@ export class SouffleurView {
           'div.body',
           h('div', l.text),
           l.replaces && l.status === 'proposed' ? h('div.faint', tr('Replaces: {text}', { text: items.find((x) => x.id === l.replaces)?.text ?? '' })) : null,
-          h('div.meta', h('span.badge', tr(SCOPE[l.scope])), l.source !== 'user' ? h('span.badge', tr('learned')) : null, l.status === 'paused' ? h('span.badge.warn', tr('paused')) : null, l.up ? h('span.badge.ok', tr('{n}× rated good', { n: l.up })) : null, l.down ? h('span.badge.bad', tr('{n}× rated bad', { n: l.down })) : null, h('span.faint', timeAgo(l.updatedAt))),
+          h('div.meta', h('span.badge', tr(SCOPE[l.scope])), l.source !== 'user' ? h('span.badge', tr('learned')) : null, l.status === 'paused' ? h('span.badge.warn', tr('paused')) : null, l.scope !== 'manual' && l.status !== 'proposed' ? usedEl(sent.learned.get(l.id)?.n ?? 0, sent.outcomes.improved) : null, ratingEl(l.up, l.down), h('span.faint', timeAgo(l.updatedAt))),
           l.why || l.evidence.length
             ? h('details.more', h('summary', tr('Why')), l.why ? h('p', l.why) : null, h('ul', l.evidence.map((e) => h('li', e.ref.type === 'prompt' ? h('a', { href: `#/souffleur/p/${e.ref.id}` }, tr({ edit: 'Your edit of a prompt', instruction: 'Your instruction', rating: 'Your comment' }[e.kind] ?? 'Your correction')) : tr('Your correction of a sent task'), e.text ? `: “${e.text.slice(0, 160)}”` : '', ` (${timeAgo(e.ts)})`))))
             : null,
@@ -592,19 +701,19 @@ export class SouffleurView {
     const live = of('active', 'paused');
     const gone = of('archived');
     this.show(
-      h('p.faint', tr('Preferences that shape every prompt. The Souffleur suggests them from your edits, ratings and instructions; only what you approve is used.')),
+      h('p.v-lead', tr('Preferences that shape every prompt. The Souffleur suggests them from your edits, ratings and instructions; only what you approve is used.')),
       proposed.length
-        ? h('div.section', h('h2', tr('Waiting for your approval')), proposed.map((l) => item(l, [edit(l), h('button.btn.small.primary', { onclick: () => set(l.id, { status: 'active' }) }, tr('Approve')), h('button.btn.small', { onclick: () => set(l.id, { status: 'archived' }) }, tr('Dismiss'))])))
+        ? h('div.section', h('h2', tr('Waiting for your approval')), h('div.v-list', proposed.map((l) => item(l, [edit(l), h('button.btn.small.primary', { onclick: () => set(l.id, { status: 'active' }) }, tr('Approve')), h('button.btn.small', { onclick: () => set(l.id, { status: 'archived' }) }, tr('Dismiss'))]))))
         : null,
       h(
         'div.section',
         h('div.sf-bar', h('h2.grow', tr('Rules')), h('button.btn.small', { onclick: (ev) => this.learnNow(ev.currentTarget) }, icon('refresh'), h('span', tr('Look for patterns now')))),
         live.length
-          ? live.map((l) => item(l, [l.status === 'paused' ? h('button.btn.small', { onclick: () => set(l.id, { status: 'active' }) }, tr('Resume')) : h('button.btn.small', { onclick: () => set(l.id, { status: 'paused' }) }, tr('Pause')), edit(l), act(tr('Archive'), 'trash', () => set(l.id, { status: 'archived' }))]))
+          ? h('div.v-list', live.map((l) => item(l, [l.status === 'paused' ? h('button.btn.small', { onclick: () => set(l.id, { status: 'active' }) }, tr('Resume')) : h('button.btn.small', { onclick: () => set(l.id, { status: 'paused' }) }, tr('Pause')), edit(l), act(tr('Archive'), 'trash', () => set(l.id, { status: 'archived' }))])))
           : h('p.faint', tr('None yet.')),
         h('form.sf-bar', { onsubmit: (ev) => (ev.preventDefault(), this.run(() => post(`${API}/learnings`, { text: text.value }))) }, h('div.grow', text), h('button.btn', { type: 'submit' }, icon('plus'), tr('Add'))),
       ),
-      gone.length ? h('details.more', h('summary', tr('Archived ({n})', { n: gone.length })), gone.map((l) => item(l, h('button.btn.small', { onclick: () => set(l.id, { status: 'active' }) }, tr('Restore'))))) : null,
+      gone.length ? h('details.more', h('summary', tr('Archived ({n})', { n: gone.length })), h('div.v-list', gone.map((l) => item(l, h('button.btn.small', { onclick: () => set(l.id, { status: 'active' }) }, tr('Restore')))))) : null,
       ledger.length
         ? h(
             'div.section',
@@ -658,24 +767,64 @@ export class SouffleurView {
     const s = souffleurStatus();
     this.show(
       h('div.sf-state', h('span.grow', h('strong', s.text), h('div.faint', s.on ? tr('Short nudges and commands always go out as they are.') : tr('Switch it on to have tasks improved; they are listed here then.'))), h('button.btn', { onclick: () => toggleSouffleur().then(() => this.load()) }, s.on ? tr('Switch off') : tr('Switch on'))),
-      items.length ? null : h('p.faint', tr('Nothing sent yet.')),
-      items.map((d) => {
-        const el = h(
-          'details.sf-sent',
-          { open: this.open.has(d.id), ontoggle: () => (el.open ? (this.open.add(d.id), fill()) : this.open.delete(d.id)) },
-          h(
-            'summary',
-            h('div', h('strong', d.session.label), h('span.badge' + ({ enhanced: '.ok', fallback: '.warn' }[d.mode] ?? ''), tr(MODE[d.mode])), d.sent || d.mode === 'question' ? null : h('span.badge.bad', tr('not delivered')), h('span.faint', timeAgo(d.ts))),
-            h('div.sf-preview', d.raw ?? tr('Text not kept: it looked like it contained a password or key.')),
-          ),
-        );
-        const body = h('div');
-        const fill = () => !body.childElementCount && clear(body, this.sentEl(d));
-        el.append(body);
-        if (el.open) fill();
-        return el;
-      }),
+      items.length ? this.sumsEl(items) : h('p.faint', tr('Nothing sent yet.')),
+      byDay(items.filter((d) => !this.only || OUTCOME[d.mode] === this.only)).map((day) => h('div.section', h('h2', dayLabel(day.ts)), h('div.v-list', day.items.map((d) => this.sentRow(d))))),
     );
+  }
+
+  /** What became of the tasks, and what the improving did. */
+  sumsEl(items) {
+    const s = taskSums(items);
+    if (this.only && !s.outcomes[this.only]) this.only = null;
+    const pick = (key) => {
+      this.only = key;
+      this.load();
+    };
+    const toggle = (key) => pick(this.only === key ? null : key);
+    const entries = OUTCOMES.map(([key, label, color]) => ({ key, label: tr(label), color, n: s.outcomes[key] }));
+    const figure = (value, label) => h('div', h('b', value), h('span', label));
+    return h(
+      'div.v-sums',
+      h('h2', tr(items.length === 1 ? 'The last task' : 'The last {n} tasks', { n: items.length })),
+      splitBar(entries.map((e) => ({ size: e.n, color: `${e.color}${this.only && this.only !== e.key ? ' dim' : ''}`, title: e.label, note: `${e.n} · ${Math.round((e.n / items.length) * 100)} %`, onclick: () => toggle(e.key) })), { label: tr('What became of the tasks') }),
+      legend(entries, { pick, picked: this.only }),
+      h(
+        'div.v-two',
+        h('section', h('h3', tr('Rules applied most often')), s.rules.length ? rankBars(s.rules.slice(0, 5).map((r) => ({ name: r.title, n: r.n }))) : h('p.faint', tr('None yet.'))),
+        h(
+          'div.figures',
+          s.median === null ? null : figure(tr('{n} s', { n: (s.median / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) }), tr('typical wait for a check')),
+          figure(`${s.up} / ${s.down}`, tr('rated good / bad by you')),
+        ),
+      ),
+    );
+  }
+
+  sentRow(d) {
+    const el = h(
+      'details.sf-sent',
+      { open: this.open.has(d.id), ontoggle: () => (el.open ? (this.open.add(d.id), fill()) : this.open.delete(d.id)) },
+      h(
+        'summary',
+        h(
+          'div',
+          h(`i.key.${OUTCOMES.find(([k]) => k === OUTCOME[d.mode])?.[2] ?? 'c-0'}`),
+          h('strong', d.session.label),
+          h('span', tr(MODE[d.mode])),
+          d.mode === 'enhanced' && d.raw !== null ? h('span.faint', tr('{a} → {b} words', { a: words(d.raw), b: words(d.sentText) })) : null,
+          d.sent || d.mode === 'question' ? null : h('span.badge.bad', tr('not delivered')),
+          d.rating ? h('span.v-mark', { title: tr(d.rating > 0 ? 'Good' : 'Not good') }, icon(d.rating > 0 ? 'thumbUp' : 'thumbDown')) : null,
+          h('span.faint', new Date(d.ts).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' })),
+          icon('chevron'),
+        ),
+        h('div.sf-preview', d.raw ?? tr('Text not kept: it looked like it contained a password or key.')),
+      ),
+    );
+    const body = h('div');
+    const fill = () => !body.childElementCount && clear(body, this.sentEl(d));
+    el.append(body);
+    if (el.open) fill();
+    return el;
   }
 
   sentEl(d) {

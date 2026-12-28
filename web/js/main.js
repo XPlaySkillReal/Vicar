@@ -403,7 +403,7 @@ function route() {
   else if (view.kind === 'new') currentView = new NewThreadView(ctx, view.path);
   else if (view.kind === 'souffleur') currentView = new SouffleurView(ctx, decodeURIComponent(view.path));
   else if (view.kind === 'history') currentView = new HistoryView(ctx, view.path);
-  else if (PAGES[view.kind]) currentView = new PAGES[view.kind](ctx);
+  else if (PAGES[view.kind]) currentView = new PAGES[view.kind](ctx, view.path);
   else currentView = new OrchestratorView(ctx);
   clear(shell.main, currentView.el);
   currentView.mounted?.();

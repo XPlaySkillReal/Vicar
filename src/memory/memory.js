@@ -39,6 +39,7 @@ const CORE_KINDS = new Set(['preference', 'rule', 'fact']);
 const REMIND_TURNS = 30; // a long conversation gets compacted: say the core again
 const MAX_BOOKS = 12; // playbooks in the index
 const DAY = 24 * 3600 * 1000;
+const ACTIVITY_DAYS = 36;
 
 export const isCore = (i) => CORE_KINDS.has(i.kind);
 
@@ -563,6 +564,8 @@ export class Memory extends EventEmitter {
       },
       core: { used: this.coreSize(), max: CORE_BUDGET },
       ledger: this.readLedger(40),
+      // Only when and by whom, for the days on the Memory page.
+      activity: this.readLedger(5000).filter((e) => e.ts > Date.now() - ACTIVITY_DAYS * DAY).map(({ ts, actor }) => ({ ts, actor })),
     };
   }
 }
