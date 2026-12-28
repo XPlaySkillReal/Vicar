@@ -156,7 +156,7 @@ node bin/vicar.js remote test shop /srv/shop
 
 ![A plan the agent proposes, to implement here or in a new thread](.github/assets/plan.png)
 
-![The Usage page with limits per account and costs per day](.github/assets/usage.png)
+![The Usage page: how much is used of each limit, and when it resets](.github/assets/usage.png)
 
 ![The orchestrator, with what your agents ask and what is planned](.github/assets/orchestrator.png)
 
