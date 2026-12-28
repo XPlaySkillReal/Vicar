@@ -11,6 +11,10 @@
 //   waiting -> working -> checking -> passed        an item
 //                ^___________|  what the check found goes back to its agent
 //
+// What was checked it merges and pushes by itself. Before that it looks for
+// private data, for commits nobody checked and for a deployment the push would
+// set off (fleet/autopush.js): then you decide, or nothing goes out at all.
+//
 // A decision that is yours becomes a "need" of the job (jobs.js) and waits
 // for as long as it takes; whatever does not depend on it goes on.
 
@@ -18,6 +22,8 @@ import { EventEmitter } from 'node:events';
 import { chainOf, criteriaOf, line, publicJob, stateOf, tipsOf } from './jobs.js';
 import { askedOfYou, judge, pathsOf, reallyInside } from './approvals.js';
 import { snapshot } from './verify.js';
+import { Tidy } from './tidy.js';
+import { preparePush, pushPrepared, pushTarget } from '../fleet/autopush.js';
 import { quoted } from './prompt.js';
 import { describeAsk } from '../fleet/asks.js';
 import { logger } from '../log.js';
@@ -27,11 +33,14 @@ const log = logger('ultra');
 const TIMES = {
   tick: 60_000,
   soon: 400,
-  stall: 10 * 60_000, // no new step
-  command: 20 * 60_000, // no new step while a command runs
+  stall: 5 * 60_000, // no new step
+  command: 15 * 60_000, // no new step while a command runs
   silence: 10 * 60_000, // after you wrote in a thread
   settle: 30_000, // after a turn, until the host has noted what it changed
   retry: 2 * 60_000, // after an error, then twice that
+  course: 10 * 60_000, // of work, then the orchestrator looks whether it is on the right way
+  again: 20 * 60_000, // and again after that
+  tidy: 10 * 60_000, // between two looks for finished sessions
   patience: 30 * 60_000, // for the orchestrator to look at something, then it goes on without it
 };
 const AT_ONCE = 3;
@@ -43,7 +52,9 @@ const FULL = 90; // percent of a usage limit after which nothing new starts
 const RULES = `Rules for this work:
 - Stay in this folder. Change only what the task needs.
 - Commit your work on the branch you are on, with clear messages. Do not switch branches.
-- Do not push, publish, deploy, merge into other branches, delete data, change systems outside of this folder or send messages to anybody. If the task seems to need that, say so in your answer.
+- Do not push and do not merge into other branches: that happens without you once your work is checked, so do not ask for it either.
+- Do not publish, deploy, delete data, change systems outside of this folder or send messages to anybody. If the task seems to need that, say so in your answer.
+- What you commit may become public: no credentials, no addresses, names or paths of this computer, also not in commit messages and examples.
 - Do not weaken, skip or delete tests to make them pass.
 - Run the project's tests before you say that you are done.
 - Your result is checked independently afterwards: the tests are run again and another agent reviews every criterion. Say plainly what is not done or uncertain.`;
@@ -54,7 +65,7 @@ export class Supervisor extends EventEmitter {
    * @param {(session: string) => boolean} [o.watched]  whether you have that thread open right now
    * @param {(session: object, item: object) => void} [o.tell]  an ask that is yours after all
    */
-  constructor({ settings, fleet, jobs, tasks, runner, verifier, worktrees, actions, usage = null, audit = null, watched = () => false, tell = () => {}, times = {} }) {
+  constructor({ settings, fleet, jobs, tasks, runner, verifier, worktrees, actions, usage = null, audit = null, watched = () => false, tell = () => {}, planned, wanted, times = {} }) {
     super();
     Object.assign(this, { settings, fleet, jobs, tasks, runner, verifier, worktrees, actions, usage, audit, watched, tell });
     this.times = { ...TIMES, ...times };
@@ -67,6 +78,7 @@ export class Supervisor extends EventEmitter {
     this.deciding = new Set(); // jobs with a decision of yours being carried out: nothing else happens to them
     this.finishing = new Set();
     this.active = false;
+    this.tidy = new Tidy({ ultra: this, planned, wanted, wait: times.tidyWait });
     jobs.on('change', () => this.emit('change'));
   }
 
@@ -82,11 +94,14 @@ export class Supervisor extends EventEmitter {
     this.fleet.on('gone', () => this.soon());
     this.timer = setInterval(() => this.look(), this.times.tick);
     this.timer.unref?.();
+    this.tidyTimer = setInterval(() => this.tidyUp(), this.times.tidy);
+    this.tidyTimer.unref?.();
   }
 
   stop() {
     this.active = false;
     clearInterval(this.timer);
+    clearInterval(this.tidyTimer);
     clearTimeout(this.soonTimer);
     for (const c of this.checks.values()) c.abort();
   }
@@ -101,6 +116,7 @@ export class Supervisor extends EventEmitter {
       this.jobs.save();
       for (const c of this.checks.values()) c.abort();
     }
+    this.tidyUp();
     this.emit('change');
     // What it kept from you is yours again.
     if (!this.enabled) for (const { session, item, role } of this.fleet.asks()) if (!role && this.jobs.ofThread(session.id)) this.tell(session, item);
@@ -131,6 +147,24 @@ export class Supervisor extends EventEmitter {
       } while (this.again && this.active && this.enabled);
     })().finally(() => (this.looking = null));
     return this.looking;
+  }
+
+  /** Finished sessions go after a while; what went is said. */
+  tidyUp() {
+    if (!this.active) return Promise.resolve();
+    this.tidying ??= this.tidy
+      .run()
+      .then((gone) => {
+        if (gone.length) this.emit('progress', { text: tr('Tidied up: {n} finished sessions deleted that nothing had happened in for a while ({titles}).', { n: gone.length, titles: gone.map((t) => line(t, 60)).join(', ') }) });
+      })
+      .catch((err) => log.warn(err.message))
+      .finally(() => (this.tidying = null));
+    return this.tidying;
+  }
+
+  /** How it goes, for you, without a question in it. `spoken`: worth hearing. */
+  progress(text, { spoken = false } = {}) {
+    this.emit('progress', { text, spoken });
   }
 
   // --- a job ------------------------------------------------------------------------
@@ -165,7 +199,7 @@ export class Supervisor extends EventEmitter {
     if (!thread) return void this.jobs.need(job, { kind: 'gone', item: item.id, title: tr('The thread of “{title}” is gone. What now?', { title: item.title }), options: [tr('Start it again'), tr('Stop the job')] });
     if (thread.status === 'waiting') return this.asks(job, item, machine, thread);
     if (thread.status === 'working') {
-      if (item.state !== 'working') this.set(job, item, { state: 'working', evidence: null });
+      if (item.state !== 'working') this.set(job, item, { state: 'working', evidence: null, rethink: null });
       this.checks.get(`${job.id} ${item.id}`)?.abort();
       return this.watch(job, item, machine, thread);
     }
@@ -176,6 +210,13 @@ export class Supervisor extends EventEmitter {
     // It went on after it was checked, faster than Vicar looked.
     if (item.state === 'passed' && item.doneAt !== undefined && thread.doneAt !== item.doneAt) return this.set(job, item, { state: 'checking', evidence: null });
     if (item.state !== 'checking' || item.checkAt > Date.now() || job.needs.some((n) => n.kind === 'checks')) return;
+    if (item.rethink) {
+      // The orchestrator looks at what is wrong again and again. Did it nothing about it, you decide.
+      if (job.wakes.some((w) => w.key === `rethink:${item.id}`)) return;
+      const same = (thread.doneAt ?? null) === item.rethink.doneAt;
+      this.set(job, item, { rethink: null });
+      if (same) return this.askRounds(job, item);
+    }
     if (!item.found) return this.check(job, item);
     // What a check found while you were in that thread, if it still is as it was.
     const { found } = item;
@@ -222,6 +263,8 @@ export class Supervisor extends EventEmitter {
           base = now?.tree ?? null;
         }
       }
+      // Where it is pushed to is noted before any agent could change it.
+      if (job.target === undefined) job.target = own ? ((await pushTarget(machine, job.cwd).catch(() => null))?.key ?? null) : null;
       const agent = item.agent ?? 'default';
       if (this.usage?.full(machine.id, item.agent || this.settings.get().sessions?.agent || 'claude', FULL)) return;
       this.set(job, item, { startedAt: Date.now() });
@@ -256,7 +299,7 @@ export class Supervisor extends EventEmitter {
 
   /** No new step for long, or the same thing failing again and again. */
   async watch(job, item, machine, thread) {
-    const { items } = await machine.call('thread.read', { thread: thread.id, limit: 8 });
+    const { items } = await machine.call('thread.read', { thread: thread.id, limit: 24 });
     const last = items.at(-1);
     const sig = [last?.id, last?.status, (last?.text ?? last?.output ?? '').length, thread.agents?.map((a) => a.last).join('|')].join(':');
     const known = this.seen.get(item.thread);
@@ -264,14 +307,28 @@ export class Supervisor extends EventEmitter {
     const now = this.seen.get(item.thread);
     if (now.moves > 3 && now.wakes) Object.assign(now, { wakes: 0, moves: 0 }); // it goes on again
     const command = items.some((i) => i.type === 'tool' && i.kind === 'command' && i.status === 'running');
-    const failing = items.filter((i) => i.type === 'tool').slice(-3);
-    const loop = failing.length === 3 && failing.every((i) => i.status === 'error' && i.title === failing[0].title && i.detail === failing[0].detail);
-    if (!loop && Date.now() - now.at < (command ? this.times.command : this.times.stall)) return;
+    // The same step failed three times lately, also with other steps in between.
+    const tools = items.filter((i) => i.type === 'tool').slice(-9);
+    const newest = tools.at(-1);
+    const failing = newest?.status === 'error' ? tools.filter((i) => i.status === 'error' && i.title === newest.title && i.detail === newest.detail).slice(-3) : [];
+    const loop = failing.length === 3;
+    if (!loop && Date.now() - now.at < (command ? this.times.command : this.times.stall)) return this.course(job, item, thread, items);
     if (now.loop === failing[2]?.id && loop) return; // told already
     Object.assign(now, { at: Date.now(), wakes: now.wakes + 1, moves: 0, loop: loop ? failing[2].id : null });
     if (now.wakes > MAX_WAKES) return this.stuck(job, item, tr('“{title}” does not get anywhere', { title: item.title }), '');
-    const what = loop ? `fails with the same step three times in a row: ${line(failing[0].title, 200)}` : `has not taken a new step for ${Math.round((command ? this.times.command : this.times.stall) / 60_000)} minutes${command ? ' while a command runs' : ''}`;
+    const what = loop ? `fails with the same step again and again: ${line(failing[0].title, 200)}` : `has not taken a new step for ${Math.round((command ? this.times.command : this.times.stall) / 60_000)} minutes${command ? ' while a command runs' : ''}`;
     this.jobs.wake(job, `stall:${item.id}:${Date.now()}`, `[Vicar event] The agent of "${item.title}" (thread ${item.thread}) ${what}. Read the thread and get it going: send_message with now for a hint, or interrupt_thread and then send_message with another way. If only the user can solve it, ask_user with job ${job.id}.`, tr('{title}: no progress, looking into it', { title: item.title }));
+  }
+
+  /** It works, but on the right thing? Looked at now and then, while it is cheap to turn round. */
+  course(job, item, thread, items) {
+    const began = thread.turnAt ?? 0;
+    const seen = (item.lookedAt ?? 0) > began;
+    if (!began || Date.now() - (seen ? item.lookedAt : began) < (seen ? this.times.again : this.times.course)) return;
+    if (!this.orchestrator?.canReport() || job.wakes.some((w) => w.key.endsWith(`:${item.id}`) || w.key.startsWith(`stall:${item.id}:`))) return;
+    this.set(job, item, { lookedAt: Date.now() });
+    const steps = items.filter((i) => (i.type === 'text' || i.type === 'tool') && (i.text || i.title)).slice(-12).map((i) => `- ${line(i.type === 'text' ? i.text : `${i.title}${i.detail ? `: ${i.detail}` : ''}${i.status === 'error' ? ' (failed)' : ''}`, 240)}`);
+    this.jobs.wake(job, `course:${item.id}`, `[Vicar event] The agent of "${item.title}" (thread ${item.thread}) has been working for ${Math.round((Date.now() - began) / 60_000)} minutes. Its task: ${line(item.prompt, 600)}\nIts last steps:\n${quoted(steps.join('\n'))}\nIs it on the right way: the task, all of it, and nothing nobody asked for? If so, leave it alone and write one line for the user: how far it is. If not, correct it now with send_message.`, tr('{title}: how is it going?', { title: item.title }));
   }
 
   /** Its turn is over. */
@@ -311,7 +368,7 @@ export class Supervisor extends EventEmitter {
   /** The orchestrator had its chance and did nothing about it. */
   unattended(job, item, key, title) {
     if (job.wakes.some((w) => w.key === key)) return;
-    this.stuck(job, item, title, '');
+    this.askStuck(job, item, title, '');
   }
 
   recently(thread) {
@@ -335,7 +392,24 @@ export class Supervisor extends EventEmitter {
     }
   }
 
-  stuck(job, item, title, detail) {
+  /** One fresh agent it tries by itself, then you decide. */
+  async stuck(job, item, title, detail) {
+    if (job.source !== 'user' || !item.thread || item.revived) return this.askStuck(job, item, title, detail);
+    this.set(job, item, { revived: true });
+    this.progress(tr('{title}. A fresh agent takes over.', { title }), { spoken: true });
+    return this.revive(job, item);
+  }
+
+  async revive(job, item) {
+    this.set(job, item, { retries: 0, retryAt: null, plan: null });
+    this.seen.delete(item.thread);
+    if (!item.thread) return;
+    const { machine, thread } = this.fleet.locate(item.thread);
+    if (thread && thread.status !== 'idle') await machine.call('thread.interrupt', { thread: thread.id });
+    return this.fresh(job, item, quoted('The agent before you got stuck.'));
+  }
+
+  askStuck(job, item, title, detail) {
     this.jobs.need(job, { kind: 'stuck', item: item.id, title: `${title}. ${tr('How does it go on?')}`, detail, options: [tr('Try again with a fresh agent'), tr('Leave it out'), tr('Stop the job')] });
   }
 
@@ -385,7 +459,12 @@ export class Supervisor extends EventEmitter {
     this.note('check', { job: job.id, item: item.title, ok: r.ok, level: r.level, findings: r.findings.map((f) => f.key) });
     if (r.ok) {
       job.asked = false;
-      return this.set(job, item, { state: 'passed', evidence: r, troubles: 0, moves: 0, doneAt: thread?.doneAt });
+      this.set(job, item, { state: 'passed', evidence: r, troubles: 0, moves: 0, doneAt: thread?.doneAt });
+      const all = job.items.filter((i) => i.state !== 'stopped');
+      const n = all.filter((i) => i.state === 'passed').length;
+      // The last one needs no word of its own: the result follows.
+      if (job.source === 'user' && n < all.length) this.progress(tr('“{title}” is checked, {n} of {total} parts are done.', { title: item.title, n, total: all.length }), { spoken: true });
+      return;
     }
     if (this.yours(job, item)) return this.set(job, item, { found: r });
     // It goes back to its agent. The same thing again, or a cold cache: somebody new looks at it.
@@ -394,13 +473,23 @@ export class Supervisor extends EventEmitter {
     const last = r.findings.map((f) => f.key);
     if (rounds > MAX_ROUNDS) {
       this.set(job, item, { evidence: r, last });
-      return void this.jobs.need(job, { kind: 'rounds', item: item.id, title: tr('“{title}” still has defects after {n} rounds. What now?', { title: item.title, n: MAX_ROUNDS }), detail: r.findings.map((f) => f.text).join('\n\n'), options: [tr('Try again'), tr('Accept it as it is'), tr('Stop the job')] });
+      if (job.source === 'user' && !item.rethought && this.orchestrator?.canReport()) {
+        this.set(job, item, { rethought: true, rethink: { doneAt: thread?.doneAt ?? null } });
+        this.jobs.wake(job, `rethink:${item.id}`, `[Vicar event] The work on "${item.title}" (thread ${item.thread}) still has defects after ${MAX_ROUNDS} rounds:\n${quoted(r.findings.map((f, i) => `${i + 1}. ${f.text}`).join('\n').slice(0, 6000))}\nFind out why it does not come right: read the thread, look at the task and the criteria. Then send_message to it with another way, once. If that needs a decision only the user can make, ask_user with job ${job.id}. If you do nothing, the user is asked what to do.`, tr('{title}: still not right, looking for another way', { title: item.title }));
+        return;
+      }
+      return this.askRounds(job, item);
     }
     const cold = thread?.cache?.until <= Date.now() && thread.context?.used > 20_000;
     const findings = quoted(r.findings.map((f, i) => `${i + 1}. ${f.text}`).join('\n'));
     this.set(job, item, { rounds, last, evidence: r, troubles: 0 });
+    this.progress(tr('“{title}”: the check found {n} defects, it goes back (round {round}).', { title: item.title, n: r.findings.length, round: rounds }));
     if (again || cold) return this.fresh(job, item, findings);
     await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms, and check it yourself before you answer. If a point is wrong, prove it. The rules from the beginning still hold.`);
+  }
+
+  askRounds(job, item) {
+    this.jobs.need(job, { kind: 'rounds', item: item.id, title: tr('“{title}” still has defects after {n} rounds. What now?', { title: item.title, n: MAX_ROUNDS }), detail: (item.evidence?.findings ?? []).map((f) => f.text).join('\n\n'), options: [tr('Try again'), tr('Accept it as it is'), tr('Stop the job')] });
   }
 
   /** A new agent takes over in the same folder. */
@@ -427,6 +516,7 @@ export class Supervisor extends EventEmitter {
       // Each part is fine on its own; whether they are together is another question.
       const [first, ...others] = results;
       this.jobs.add(job, [{ title: tr('Bring it together'), kind: 'integrate', after: first.item.id, merges: others.map((o) => o.item.id), prompt: `Merge these branches into the branch you are on, one after the other: ${others.map((o) => o.copy.branch).join(', ')}. Solve conflicts so that what each of them does still works, and fix what only breaks through the combination. The whole job: ${job.goal}` }]);
+      this.progress(tr('“{title}”: all parts are checked. Now they are brought together.', { title: job.title }), { spoken: true });
       return this.soon();
     }
     if (job.source === 'thread') return this.done(job);
@@ -442,9 +532,9 @@ export class Supervisor extends EventEmitter {
   readyText(job) {
     const about = job.items.filter((i) => i.state === 'passed').map((i) => {
       const e = i.evidence ?? {};
-      return `- ${i.title} (thread ${i.thread}): ${e.accepted ? 'accepted by the user with open defects' : 'checked'}, ${e.files === null ? 'no git' : e.files ? `${e.files} files changed` : 'NO files changed'}, ${e.checks?.length ? `${e.checks.length} checks passed` : 'no test run'}, ${e.reviewers?.length ? `reviewed by ${e.reviewers.map((r) => r.agent).join(' and ')}` : 'not reviewed'}`;
+      return `- ${i.title} (thread ${i.thread}): ${e.accepted ? 'accepted by the user with open defects' : 'checked'}, ${e.files === null ? 'no git' : e.files ? `${e.files} files changed` : 'NO files changed'}, ${e.checks?.length ? `${e.checks.length} checks passed` : 'no test run'}, ${e.reviewers?.length ? `reviewed by ${e.reviewers.map((r) => r.agent).join(' and ')}` : 'not reviewed'}${(e.notes ?? []).filter((n) => n.startsWith('remark:')).map((n) => `. The reviewer remarks: ${line(n.slice(7), 400)}`).join('')}`;
     });
-    return `[Vicar event] All parts of job ${job.id} "${job.title}" are checked:\n${about.join('\n')}\nCompare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged, and the assumptions. Vicar adds both, and the merge is decided only after your summary. Only if an assumption turned out wrong, say so.`;
+    return `[Vicar event] All parts of job ${job.id} "${job.title}" are checked:\n${about.join('\n')}\nCompare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged or pushed, and the assumptions. Vicar does and adds that after your summary. Only if an assumption turned out wrong, say so.`;
   }
 
   /** For the tool finish_job, and by itself when the orchestrator cannot. Gives what happened, in words for the orchestrator. */
@@ -465,6 +555,7 @@ export class Supervisor extends EventEmitter {
     const open = job.items.filter((i) => i.state !== 'passed' && i.state !== 'stopped');
     if (open.length || !job.items.some((i) => i.state === 'passed')) return `Not finished: ${open.map((i) => `"${i.title}" is ${i.state}`).join(', ') || 'nothing in it is done'}. Only what Vicar checked can be finished.`;
     if (job.needs.length) return `Not finished: the user has to decide first: ${job.needs.map((n) => n.title).join('; ')}`;
+    if (job.merged) return this.push(job); // cut off in between
     for (const item of tipsOf(job)) {
       if (await this.verifier.holds(job, item)) continue;
       this.set(job, item, { state: 'checking', evidence: null });
@@ -479,12 +570,55 @@ export class Supervisor extends EventEmitter {
       return 'Finished. Vicar tells the user with your summary; say nothing more.';
     }
     const [{ item, copy }] = results;
-    if (!job.grant.merge) {
+    if (!this.mayMerge(job, item)) {
       this.jobs.need(job, { kind: 'merge', title: tr('“{title}” is done and checked. Merge it into {branch}?', { title: job.title, branch: copy.from ?? '?' }), detail: [job.summary, this.proof(item)].filter(Boolean).join('\n\n'), options: [tr('Merge'), tr('Leave it on its branch')] });
       this.jobs.save();
       return 'Everything is checked. The merge needs a yes; Vicar has asked the user with your summary. Say nothing more.';
     }
+    const first = await this.beforePush(job, item, copy);
+    if (first) return first;
+    if (!this.enabled) return 'Not finished: Ultra is off. It goes on when the user switches it on again.';
     return this.merge(job, item, copy);
+  }
+
+  /** By itself only what was really checked, all of it, and not when you said otherwise. */
+  mayMerge(job, item) {
+    return job.grant.merge || (!job.hold?.merge && this.trusted(job, item));
+  }
+
+  /** Checked in full: no defect you let pass, and read by a reviewer unless only texts changed. */
+  trusted(job, { evidence: e }) {
+    return !job.items.some((i) => i.state !== 'stopped' && i.evidence?.accepted) && Boolean(e?.ok) && (e.level === 'light' || e.reviewers.length > 0);
+  }
+
+  /**
+   * Before the merge: afterwards something private would be in the history of
+   * your own branch. Gives words for the orchestrator when it does not go on.
+   */
+  async beforePush(job, item, copy) {
+    if (job.hold?.push || !copy.from) return null;
+    const machine = this.fleet.get(job.machineId);
+    const p = await preparePush(machine, copy.root, { head: item.evidence.stamp.head, branch: copy.from, only: true }).catch((err) => {
+      log.warn(`${job.title}: ${err.message}`);
+      return null; // looked at once more before it is pushed
+    });
+    if (p?.state === 'behind' && (job.updates ?? 0) < MAX_ROUNDS) return this.catchUp(job, item, { from: `${p.remote}/${p.branch}`, target: p.there });
+    if (!p?.findings?.length) return null;
+    this.note('private', { job: job.id, findings: p.findings });
+    this.jobs.need(job, { kind: 'private', title: tr('“{title}” is checked, but something in it looks private. It was neither merged nor pushed. What now?', { title: job.title }), detail: p.findings.join('\n'), options: [tr('Merge it, but do not push'), tr('Leave it on its branch'), tr('Look again')] });
+    return `Not merged: something in it looks private: ${p.findings.join('; ')}. The user is asked. Say nothing more.`;
+  }
+
+  /** The project got new commits: they come into the copy, conflicts are solved there, and it is checked anew. */
+  catchUp(job, item, { from, target }) {
+    job.updates = (job.updates ?? 0) + 1;
+    const [made] = this.jobs.add(job, [{ title: tr('Up to date with {branch}', { branch: from }), kind: 'update', after: item.id, prompt: `The branch ${from} got new commits meanwhile. Merge it into the branch you are on. Solve conflicts so that both sides still work, and fix what breaks through the combination. The job this branch is for: ${job.goal}` }]);
+    Object.assign(made, { target, base: target });
+    job.asked = false;
+    this.jobs.save();
+    this.progress(tr('“{title}”: {branch} has new commits. They are brought in, then it is checked once more.', { title: job.title, branch: from }));
+    this.soon();
+    return 'The project has new commits. They are merged into the copy first, then everything is checked once more.';
   }
 
   async merge(job, item, copy) {
@@ -492,23 +626,77 @@ export class Supervisor extends EventEmitter {
     const r = await this.worktrees.merge(machine, copy, { head: item.evidence.stamp.head, message: `${job.title}\n\nMerge branch '${copy.branch}'` });
     this.note('merge', { job: job.id, branch: copy.branch, into: copy.from, ...(r.merged ? { commit: r.merged.slice(0, 12) } : { why: r.why }) });
     if (r.merged) {
-      job.merged = { into: copy.from, commit: r.merged };
-      this.done(job);
-      return 'Merged and finished. Vicar tells the user with your summary; say nothing more.';
+      const { evidence } = item;
+      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item) };
+      this.jobs.save();
+      return this.push(job);
     }
     if (r.why === 'behind' && (job.updates ?? 0) < MAX_ROUNDS) {
-      // Conflicts are solved in the copy, never in your project, and the result is checked anew.
       const target = (await snapshot(machine, copy.root))?.head;
-      job.updates = (job.updates ?? 0) + 1;
-      const [made] = this.jobs.add(job, [{ title: tr('Up to date with {branch}', { branch: copy.from }), kind: 'update', after: item.id, prompt: `The branch ${copy.from} got new commits meanwhile. Merge it into the branch you are on. Solve conflicts so that both sides still work, and fix what breaks through the combination. The job this branch is for: ${job.goal}` }]);
-      Object.assign(made, { target, base: target });
-      job.asked = false;
-      this.jobs.save();
-      this.soon();
-      return 'The project has new commits. They are merged into the copy first, then everything is checked once more.';
+      return this.catchUp(job, item, { from: copy.from, target });
     }
     this.jobs.need(job, { kind: 'merge', title: tr('“{title}” could not be merged into {branch}. Try again?', { title: job.title, branch: copy.from ?? '?' }), detail: r.text, options: [tr('Try again'), tr('Leave it on its branch')] });
     return `Not merged: ${r.text} The user is asked. Say nothing more.`;
+  }
+
+  /** What is merged goes to the server, unless something speaks against it. */
+  async push(job) {
+    const ended = (text) => (this.done(job), `${text} Vicar tells the user with your summary; say nothing more.`);
+    if (job.hold?.push) return ended('Merged and finished, not pushed.');
+    const { merged } = job;
+    const machine = this.fleet.get(job.machineId);
+    const ask = (title, detail, options, data = null) => {
+      this.jobs.need(job, { kind: 'push', title, detail, options: [...options, tr('Leave it unpushed')], data });
+      return `Merged into ${merged.into}, but not pushed: ${line(detail, 600)} The user is asked. Say nothing more.`;
+    };
+    const names = { title: job.title, branch: merged.into };
+    try {
+      const checked = this.jobs.items.filter((j) => j.merged?.trusted && j.merged.root === merged.root && j.machineId === job.machineId).map((j) => j.merged);
+      const p = await preparePush(machine, merged.root, { head: merged.commit, branch: merged.into, checked });
+      if (p.state === 'none') return ended('Merged and finished. The project has no remote.');
+      if (p.state === 'behind') return ask(tr('“{title}” is merged into {branch}, but the server has commits that are missing here. Try the push again?', names), tr('Bring them in first, for example with a job for it.'), [tr('Try again')]);
+      if (p.state === 'ready') {
+        if (p.findings.length) {
+          this.note('private', { job: job.id, findings: p.findings });
+          return ask(tr('“{title}” is merged into {branch}, but not pushed: something looks private.', names), p.findings.join('\n'), [tr('Look again')]);
+        }
+        const doubts = [
+          p.unchecked.length ? `${tr('Commits that Vicar did not check would go along:')}\n${p.unchecked.slice(0, 20).join('\n')}` : null,
+          p.deploys.length ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null,
+          p.unread.length ? `${tr('Not looked into for private data:')}\n${p.unread.join('\n')}` : null,
+          job.target && job.target !== p.key ? tr('The address it is pushed to changed since the job began.') : null,
+        ].filter(Boolean).join('\n\n');
+        // Your yes is for exactly what you were shown.
+        if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts });
+        if (!this.enabled) return 'Merged, not pushed yet: Ultra is off.';
+        await pushPrepared(machine, merged.root, p);
+        this.note('push', { job: job.id, to: `${p.remote}/${p.branch}`, commit: p.head.slice(0, 12) });
+      }
+      job.pushed = `${p.remote}/${p.branch}`;
+    } catch (err) {
+      this.note('push', { job: job.id, why: err.message });
+      return ask(tr('“{title}” is merged into {branch}, but could not be pushed. Try again?', names), err.message, [tr('Try again')]);
+    }
+    return ended('Merged, pushed and finished.');
+  }
+
+  /** You told it to push a project (run_command in tools.js). Gives what came of it, for the orchestrator. */
+  async pushFolder(machine, folder, { remote, branch }, confirm) {
+    const p = await preparePush(machine, folder);
+    if (p.state === 'none') throw new Error('This project has no remote to push to.');
+    if (branch && branch !== p.branch) throw new Error(`Not pushed: ${p.branch} is checked out there, not ${branch}.`);
+    if (remote && remote !== p.remote) throw new Error(`Not pushed: this branch goes to ${p.remote}, not to ${remote}.`);
+    if (p.state === 'pushed') return `Everything on ${p.branch} is at ${p.remote} already.`;
+    if (p.state === 'behind') throw new Error(`Not pushed: ${p.remote}/${p.branch} has commits that are not here. They have to be merged first.`);
+    if (p.findings.length) {
+      this.note('private', { folder, findings: p.findings });
+      throw new Error(`Not pushed: something in the commits looks private. Tell the user what and where, and suggest how to get it out; pushing it all the same is up to them, outside of you.\n${p.findings.join('\n')}`);
+    }
+    const doubts = [p.deploys.length ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null, p.unread.length ? `${tr('Not looked into for private data:')}\n${p.unread.join('\n')}` : null].filter(Boolean).join('\n\n');
+    if (doubts && !(await confirm({ title: tr('Push {branch} to {remote}', { branch: p.branch, remote: p.remote }), detail: doubts }))) return `Not pushed: the user did not say yes. What spoke against it: ${doubts}`;
+    await pushPrepared(machine, folder, p);
+    this.note('push', { folder, to: `${p.remote}/${p.branch}`, commit: p.head.slice(0, 12) });
+    return `Pushed ${p.branch} to ${p.remote}. Vicar looked through the commits first: nothing that looks private.`;
   }
 
   /** What was checked, in words for you. */
@@ -535,7 +723,7 @@ export class Supervisor extends EventEmitter {
       quiet,
       text: [
         job.summary || (job.source === 'thread' ? tr('“{title}” is checked.', { title: job.title }) : tr('“{title}” is done.', { title: job.title })),
-        [tip ? this.proof(tip) : null, job.merged ? tr('Merged into {branch}', { branch: job.merged.into }) : kept ? tr('It is on the branch {branch}', { branch: kept }) : null].filter(Boolean).join(' · '),
+        [tip ? this.proof(tip) : null, job.merged ? tr('Merged into {branch}', { branch: job.merged.into }) : kept ? tr('It is on the branch {branch}', { branch: kept }) : null, job.pushed ? tr('Pushed to {branch}', { branch: job.pushed }) : job.merged ? tr('Not pushed') : null].filter(Boolean).join(' · '),
         job.assumptions.length ? `${tr('Assumed')}: ${job.assumptions.join('; ')}` : null,
       ].filter(Boolean).join('\n\n'),
     });
@@ -588,8 +776,15 @@ export class Supervisor extends EventEmitter {
   keeps(session, item) {
     if (!this.minds(session.id) || this.jobs.released.has(item.id)) return false;
     const own = this.jobs.ofThread(session.id);
-    if (item.kind === 'approval') return judge(item, { cwd: session.cwd, copy: Boolean(this.worktrees.of(session.machineId, session.cwd)) }) === 'ok';
+    if (item.kind === 'approval') {
+      const verdict = this.judge(session, item);
+      return verdict === 'ok' || (verdict === 'push' && own?.job.source === 'user');
+    }
     return Boolean(own) && !askedOfYou(item);
+  }
+
+  judge(session, item) {
+    return judge(item, { cwd: session.cwd, copy: Boolean(this.worktrees.of(session.machineId, session.cwd)) });
   }
 
   /** An agent asks. True when Vicar takes care of it. */
@@ -606,6 +801,10 @@ export class Supervisor extends EventEmitter {
     try {
       const { machine, thread } = this.fleet.locate(session.id);
       if (!thread?.asks.some((a) => a.id === item.id)) return;
+      if (this.judge(session, item) === 'push') {
+        await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply: { decision: 'deny', message: 'Not from here: Vicar merges and pushes by itself once your work is checked. Commit it, do not push, and finish your task.' } });
+        return this.note('deny', { thread: session.id, what: item.what, title: item.detail });
+      }
       if (!(await reallyInside(machine, thread.cwd, pathsOf(item)))) return this.release(session, item);
       await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply: { decision: 'allow' } }); // once, never "always"
       this.note('allow', { thread: session.id, what: item.what, title: item.detail ?? item.title });
@@ -811,6 +1010,19 @@ export class Supervisor extends EventEmitter {
         await this.finish(job, '');
         return;
       }
+      case 'private':
+        if (pick === 1) return this.done(job);
+        if (pick === 0) {
+          job.grant.merge = true;
+          job.hold = { ...job.hold, push: true };
+        }
+        await this.finish(job, '');
+        return;
+      case 'push':
+        if (pick === need.options.length - 1) job.hold = { ...job.hold, push: true };
+        else if (need.data?.doubts) job.grant.push = need.data.doubts;
+        await this.finish(job, '');
+        return;
       case 'checks': {
         const machine = this.fleet.get(job.machineId);
         this.actions.allowChecks(machine, need.data.project, pick === 0 ? need.data.commands : need.data.suggested ? null : [], { suggested: need.data.suggested });
@@ -835,14 +1047,7 @@ export class Supervisor extends EventEmitter {
       case 'stuck':
         if (pick === 2) return void (await this.stopJob(job.id));
         if (pick === 1) return this.leaveOut(job, item);
-        this.set(job, item, { retries: 0, retryAt: null, plan: null });
-        this.seen.delete(item.thread);
-        if (!item.thread) return;
-        {
-          const { machine, thread } = this.fleet.locate(item.thread);
-          if (thread && thread.status !== 'idle') await machine.call('thread.interrupt', { thread: thread.id });
-        }
-        return this.fresh(job, item, quoted('The agent before you got stuck.'));
+        return this.revive(job, item);
       case 'ask':
         job.notes.push(line(`${need.title} ${words}`, 500));
         return this.jobs.wake(job, `answer:${need.id}`, `[Vicar event] You had asked the user about job ${job.id}: "${need.title}" They decided: "${line(words, 1000)}". Pass it on to whom it concerns.`, tr('You decided: {what}', { what: words }));

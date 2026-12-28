@@ -3,7 +3,7 @@
 // data/jobs.json; what happens next is the supervisor's business.
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
-//           request, grant: { merge }, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
+//           request, grant: { merge, push }, hold: { merge, push }, merged, pushed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
@@ -31,6 +31,7 @@ export class Jobs extends EventEmitter {
     this.looked = saved.looked ?? {}; // thread -> the end of the turn that was looked at
     this.released = new Set(saved.released); // asks that are yours to answer
     this.since = saved.since ?? null; // when Ultra was switched on
+    this.tidySince = saved.tidySince ?? null; // when it began to delete finished sessions (tidy.js)
   }
 
   save() {
@@ -40,7 +41,7 @@ export class Jobs extends EventEmitter {
       this.items = this.items.filter((j) => !drop.has(j));
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
     this.emit('change');
   }
 
@@ -63,7 +64,7 @@ export class Jobs extends EventEmitter {
     return this.items.findLast((j) => j.source === 'user' && j.items.some((i) => i.thread === thread || i.threads?.includes(thread))) ?? null;
   }
 
-  create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false }) {
+  create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false, hold = {} }) {
     const job = {
       id: id('j'),
       title: line(title || goal, 80),
@@ -75,7 +76,8 @@ export class Jobs extends EventEmitter {
       root,
       source,
       request: String(request).slice(0, 6000),
-      grant: { merge },
+      grant: { merge }, // what you said yes to
+      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push) }, // what you do not want done by itself
       items: [],
       needs: [],
       wakes: [],
@@ -222,7 +224,8 @@ export const publicJob = (job) => ({
   cwd: job.cwd,
   state: stateOf(job),
   summary: job.summary,
-  merged: job.merged ?? null,
+  merged: job.merged ? { into: job.merged.into, commit: job.merged.commit } : null,
+  pushed: job.pushed ?? null,
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
   needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),

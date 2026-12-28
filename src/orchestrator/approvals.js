@@ -1,6 +1,6 @@
 // With Ultra on, Vicar answers some of what agents ask by itself. What, is
 // decided here by code and not by a model: single permissions for files and
-// harmless commands inside the project. Whatever is not plainly one of those,
+// harmless commands inside the project, commits among them. Whatever is not plainly one of those,
 // or cannot be read for sure, is yours to decide.
 //
 // The limit of it: a test or a build runs what the project's scripts say, and
@@ -63,6 +63,41 @@ const npm = (w) => (['test', 't'].includes(w[1]) ? w.slice(2) : ['run', 'run-scr
 const sub = (...names) => (w) => (names.includes(w[1]) ? w.slice(2) : null);
 const rest = (w) => w.slice(1);
 
+/** `git merge <branch>` and `git fetch` in their plain form. */
+const REF = /^[A-Za-z0-9][\w./-]*$/;
+function bringsIn([, what, ...args]) {
+  if (what === 'fetch') return args.length <= 2 && (args[0] ?? 'origin') === 'origin' && args.every((a) => REF.test(a));
+  if (what !== 'merge') return false;
+  const options = args.filter((a) => a.startsWith('-'));
+  if (options.length === 1 && args.length === 1 && options[0] === '--abort') return true;
+  return options.every((a) => ['--no-edit', '--no-ff', '--ff-only', '-q'].includes(a)) && args.length > options.length && args.filter((a) => !a.startsWith('-')).every((a) => REF.test(a));
+}
+
+/** `git push` as such: to a named remote and branch at most, nothing forced, deleted or renamed. */
+function plainPush([program, what, ...args]) {
+  if (program !== 'git' || what !== 'push') return null;
+  const names = args.filter((a) => !['-u', '--set-upstream', '-q'].includes(a));
+  return names.length <= 2 && names.every((a) => REF.test(a)) ? { remote: names[0] ?? null, branch: names[1] === 'HEAD' ? null : (names[1] ?? null) } : null;
+}
+
+/**
+ * A command line of git's everyday work: harmless ones, and at the end maybe a
+ * plain push. Gives { before, push, merge, only }: the line without the push,
+ * where it goes, whether it merges, and whether git is all it runs. Null for
+ * anything else.
+ */
+export function routineGit(line, { cwd }) {
+  const parts = readCommand(line);
+  if (!parts || !cwd) return null;
+  const last = parts.at(-1);
+  const push = last.after === '|' ? null : plainPush(last.words);
+  const kept = push ? parts.slice(0, -1) : parts;
+  if (push && kept.some((p) => p.words[0] === 'cd')) return null; // where would it push?
+  const before = kept.map((p, i) => `${i ? ` ${p.after} ` : ''}${p.words.map(shQuote).join(' ')}`).join('');
+  if (before && !harmlessCommand(before, { cwd, copy: true })) return null;
+  return { before, push, merge: kept.some((p) => p.words[0] === 'git' && p.words[1] === 'merge'), only: kept.every((p) => p.words[0] === 'git' || p.words[0] === 'cd') };
+}
+
 /** program -> its arguments that still need a look, or null when this use of it is not known to be harmless */
 const PROGRAMS = {
   npm,
@@ -77,7 +112,7 @@ const PROGRAMS = {
   eslint: rest,
   prettier: rest,
   make: (w) => (w.length === 2 && /^(?:test|check|lint)$/.test(w[1]) ? [] : null),
-  git: (w, { copy }) => (['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files'].includes(w[1]) || (copy && ['add', 'commit'].includes(w[1])) ? w.slice(2) : null),
+  git: (w, { copy }) => (['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'add', 'commit'].includes(w[1]) || (copy && bringsIn(w)) ? w.slice(2) : null),
   ls: rest, cat: rest, head: rest, tail: rest, wc: rest, grep: rest, rg: rest, pwd: rest, mkdir: rest,
 };
 /** After a pipe: only what reads its input. */
@@ -137,15 +172,17 @@ export function pathsOf(item) {
 }
 
 /**
- * 'ok' when Vicar may allow this once by itself, else 'user'.
+ * 'ok' when Vicar may allow this once by itself, 'push' for a plain push (in a
+ * job that is Vicar's own part, after the check), else 'user'.
  * @param {object} item  the ask, as the host reports it
- * @param {{ cwd: string, copy?: boolean }} place  `copy`: a copy on a branch of its own, where commits are fine
+ * @param {{ cwd: string, copy?: boolean }} place  `copy`: a copy on a branch of its own, where merges are fine, too
  */
 export function judge(item, { cwd, copy = false }) {
   if (item?.kind !== 'approval' || !cwd) return 'user';
   if (item.what === 'command') {
     if (item.path && !insidePath(item.path, cwd)) return 'user';
-    return harmlessCommand(item.detail, { cwd, copy }) ? 'ok' : 'user';
+    if (harmlessCommand(item.detail, { cwd, copy })) return 'ok';
+    return routineGit(item.detail, { cwd })?.push ? 'push' : 'user';
   }
   if (item.what === 'edit' || item.what === 'read') {
     const files = pathsOf(item);
@@ -155,7 +192,7 @@ export function judge(item, { cwd, copy = false }) {
 }
 
 /** What an agent may not decide with the orchestrator alone. */
-const YOURS = /\b(?:passwor[dt]|passwd|credential|secret|token|api[ -]?key|zugangsdaten|schlüssel|login|deploy|produktion|production|publish|veröffentlich\w*|release|push(?:en)?|pull request|merge\w*|delete|remove all|löschen|lösche|drop|wipe|purchase|pay(?:ment)?|kauf\w*|bezahl\w*|send (?:an? )?(?:e-?mail|message)|e-?mail|sudo|ssh|root|force)\b/i;
+const YOURS = /\b(?:passwor[dt]|passwd|credential|secret|token|api[ -]?key|zugangsdaten|schlüssel|login|deploy|produktion|production|publish|veröffentlich\w*|release|force.?push|pull request|delete|remove all|löschen|lösche|drop|wipe|purchase|pay(?:ment)?|kauf\w*|bezahl\w*|send (?:an? )?(?:e-?mail|message)|e-?mail|sudo|ssh|root|force)\b/i;
 
 /** Whether the orchestrator may answer this question of an agent for you. */
 export const askedOfYou = (item) => item?.kind !== 'question' || YOURS.test((item.questions ?? []).flatMap((q) => [q.question, q.header, ...(q.options ?? []).flatMap((o) => [o.label, o.description])]).filter(Boolean).join('\n'));

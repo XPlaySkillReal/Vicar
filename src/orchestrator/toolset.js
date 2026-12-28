@@ -45,7 +45,7 @@ export const TOOLS = [
   { name: 'settle_thread', description: 'Put a finished thread aside, or bring it back. It can still be read and continued.', inputSchema: obj({ thread: THREAD, settled: bool('false brings it back.') }, ['thread']) },
   { name: 'delete_thread', description: 'Delete a thread with its conversation (asks the user first).', inputSchema: obj({ thread: THREAD }, ['thread']) },
   { name: 'rename_thread', description: 'Give a thread a short title.', inputSchema: obj({ thread: THREAD, title: str('One to four words.') }, ['thread', 'title']) },
-  { name: 'run_command', description: 'Run a shell command on a machine and return what it prints (asks the user first; at most two minutes).', inputSchema: obj({ folder: str('Full path, or starting with ~.'), command: str('The command.'), machine: str('Machine id or name.') }, ['folder', 'command']) },
+  { name: 'run_command', description: 'Run a shell command on a machine and return what it prints (asks the user first; at most two minutes). While Ultra is on, plain git add, commit, merge and push in a known project run without a question when the user asked for them.', inputSchema: obj({ folder: str('Full path, or starting with ~.'), command: str('The command.'), machine: str('Machine id or name.') }, ['folder', 'command']) },
   { name: 'ask_user', description: 'Ask the user the one thing you must know before you can give out a task, instead of a spoken answer. Rarely needed. Ends your turn; the answer comes as the next message.', inputSchema: obj({ question: str('One short question, at most 300 characters.'), why: str('What depends on the answer, at most 200 characters.'), options: { type: 'array', items: { type: 'string' }, maxItems: 4, description: 'Two to four likely answers, the one you recommend first; or none.' }, job: str('In an event about a job of Ultra: its id. The question then waits for as long as it takes.') }, ['question', 'why']) },
   { name: 'card', description: 'The short written result of a finished task, for the overview: one to three points of at most twelve words, the outcome first, the words that matter in **bold**.', inputSchema: obj({ task: str('The task id from the event.'), points: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 } }, ['task', 'points']) },
   {
@@ -96,14 +96,15 @@ export const TOOLS = [
         description: 'The pieces of work, each small enough for one agent in one go. They run side by side, each in its own copy of the project, unless after says otherwise.',
         items: obj({ title: str('One to four words.'), prompt: str('The task for the agent, self-contained.'), criteria: { type: 'array', items: { type: 'string' }, description: 'What this piece has to fulfil.' }, agent: str('Only when the user named one.', { enum: AGENTS }), after: str('Title or id of the item it builds on: it goes on in the same copy. Use it when two would change the same files.') }, ['title', 'prompt', 'criteria']),
       },
-      merge: bool('The user said in this very message that it is to be merged when it is done.'),
+      merge: bool('Checked work is merged without it. true: the user said in this very message to merge it. false: they want to decide about the merge themselves.'),
+      push: bool('What is merged is pushed without it. false: the user does not want it pushed.'),
       need: str('Id of an open decision the user just made.'),
       answer: str('What they decided: the option in its words, or their own.'),
       stop: bool('The user wants this job to end.'),
     }),
   },
   { name: 'verify_job', description: 'Only while Ultra is on: have Vicar check the finished items of a job once more.', inputSchema: obj({ job: str('Its id.') }, ['job']) },
-  { name: 'finish_job', description: 'Only while Ultra is on: end a job whose items are all checked, or have the user asked for the merge. Vicar refuses while anything is unchecked.', inputSchema: obj({ job: str('Its id.'), summary: str('For the user: the outcome as a short first line to be spoken, an empty line, then what changed and what is open. Nothing about a merge.') }, ['job', 'summary']) },
+  { name: 'finish_job', description: 'Only while Ultra is on: end a job whose items are all checked: Vicar merges and pushes it, or asks the user where something speaks against it. Vicar refuses while anything is unchecked.', inputSchema: obj({ job: str('Its id.'), summary: str('For the user: the outcome as a short first line to be spoken, an empty line, then what changed and what is open. Nothing about a merge or a push.') }, ['job', 'summary']) },
 ];
 
 /** What an automation may run without you, besides `say` and `wake`. */

@@ -2,6 +2,7 @@
 // machines. Its agent calls these as tools (toolset.js) through the host it
 // runs on; you start threads through the same code (startForUser).
 
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readChanges, readCommit } from '../fleet/changes.js';
 import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
@@ -14,6 +15,7 @@ import { agentLabel } from './agents.js';
 import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
 import { stateOf } from './jobs.js';
+import { routineGit } from './approvals.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
@@ -436,9 +438,17 @@ const IMPL = {
     return `Renamed to "${title}".`;
   },
 
-  async run_command({ machine: ref, folder, command }, { fleet }) {
+  async run_command(input, ctx) {
+    const { machine: ref, folder, command } = input;
+    const { fleet, ultra } = ctx;
     const machine = pickMachine(fleet, ref);
     if (!/^[/~]/.test(folder)) throw new Error('The folder must be a full path or start with ~');
+    // With Ultra on Vicar pushes itself, after a look at what goes out.
+    const git = ultra?.enabled && ctx.turnKind === 'user' ? routineGit(command, { cwd: folderOn(machine, folder) }) : null;
+    if (git?.push) {
+      const before = git.before ? `${await IMPL.run_command({ ...input, command: git.before }, ctx)}\n` : '';
+      return `${before}${await ultra.pushFolder(machine, folder, git.push, ctx.confirm)}`;
+    }
     try {
       const out = await machine.exec(`cd ${shFolder(folder)} || exit 1\n{ ${command}\n} 2>&1`, { timeoutMs: COMMAND_MS });
       return `It ran on ${machine.label}.\n--- output ---\n${out.trim().slice(-6000) || '(none)'}`;
@@ -491,7 +501,7 @@ const IMPL = {
   async job(input, ctx) {
     const { ultra, fleet } = ctx;
     const user = ctx.turnKind === 'user';
-    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, need, answer, stop } = input;
+    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, need, answer, stop } = input;
     if (need !== undefined) {
       if (!user) throw new Error('Only the user can decide that, in a message of theirs.');
       if (answer === undefined) throw new Error('answer is missing.');
@@ -510,9 +520,11 @@ const IMPL = {
         throw new Error(`There is no folder ${cwd} on ${machine.label}.`);
       })).replace(/\n$/, '');
       const granted = Boolean(merge) && wantsMerge(ctx.turnText);
-      const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted });
+      const no = forbidden(ctx.turnText);
+      const hold = { merge: merge === false || no.merge, push: push === false || no.push };
+      const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted, hold });
       ultra.soon();
-      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do.${merge && !granted ? ' The merge still needs a yes at the end: the user did not ask for it in this message.' : ''}`;
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`}`;
     }
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
@@ -521,8 +533,15 @@ const IMPL = {
       return (await ultra.stopJob(id)) ? `Job "${job.title}" is stopped. What its agents did is still there.` : 'It is over already.';
     }
     if (goal || criteria || folder || ref || title) throw new Error('Goal and criteria of a job stay as they are. Add items, or stop it and make a new one when the user wants something else.');
-    if (items || assumptions) {
+    // Holding back is always fine; letting go again takes the user's own words.
+    const back = [merge === false ? 'merge' : null, push === false ? 'push' : null].filter(Boolean);
+    const go = user ? [merge && wantsMerge(ctx.turnText) ? 'merge' : null, push && wantsPush(ctx.turnText) ? 'push' : null].filter(Boolean) : [];
+    if (items || assumptions || back.length || go.length) {
       if (job.over) throw new Error('This job is over.');
+      job.hold ??= {};
+      for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
+      for (const k of go) job.hold[k] = false;
+      if (go.includes('merge')) job.grant.merge = true;
       if (items) {
         ultra.jobs.add(job, items);
         job.asked = false;
@@ -588,12 +607,38 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
 }
 
-/** Whether these words of the user ask for a merge. In doubt they are asked at the end. */
+const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/;
+const PUSH = /\b(?:ge)?push(?:e|en|es|ed|ing|st|t)?\b/;
+const NOT = /\b(?:not|don'?t|never|without|no|nicht|kein\w*|ohne|nie|niemals)\b/;
+/** "without asking" forbids nothing. */
+const plainWords = (text) =>
+  String(text ?? '')
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/\bohne (?:\w+ )?(?:zu fragen|nachzufragen|(?:nach|rück)fragen?)\b|\bwithout asking\b|\bdon'?t ask\b|\bnicht (?:nach)?fragen\b/g, ' ');
+
+/** Whether you do not want that, in one part of what you said: "fix it, but do not push". */
+const forbids = (re, text) => plainWords(text).split(/[.,;!?\n]|\b(?:und|and|aber|but)\b/).some((part) => re.test(part) && NOT.test(part));
+/** Whether you ask for that now. "Can you push it?" does, "did you push it?" does not. */
+const asksFor = (re, text) => {
+  const t = plainWords(text);
+  return re.test(t) && !NOT.test(t) && (!t.includes('?') || /^\W*(?:\w+\W+){0,3}(?:kannst|könntest|würdest|can|could|would) (?:du|you)\b/.test(t));
+};
+export const wantsPush = (text) => asksFor(PUSH, text);
+export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids(PUSH, text) });
+
+/** Whether these words of the user ask for a merge, whatever Vicar thinks of the result. */
 export function wantsMerge(text) {
   const t = String(text ?? '').toLowerCase();
   if (!/\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/.test(t)) return false;
   return !/\b(?:not|don't|dont|never|without|no|nicht|kein\w*|ohne|nie|noch)\b|\?/.test(t);
 }
+
+/** A folder as a full path there, without "~" and "..". */
+const folderOn = (machine, folder) => {
+  const full = path.posix.normalize(String(folder ?? '').trim().replace(/^~(?=\/|$)/, machine.home ?? '~')).replace(/(.)\/$/, '$1');
+  return full.startsWith('/') ? full : null;
+};
 
 const slug = (text) =>
   String(text ?? '')
@@ -687,7 +732,7 @@ export class ToolRunner {
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
-    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions), ultra: Boolean(this.ctx.ultra?.enabled), job: hooks.job ? this.ctx.ultra?.context(hooks.job) : null };
+    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions), ultra: Boolean(this.ctx.ultra?.enabled), routine: (i) => this.isRoutine(i, hooks.turnText), job: hooks.job ? this.ctx.ultra?.context(hooks.job) : null };
     const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
     // `approved`: a plan, whose command you agreed to when it was made.
     const verdict = hooks.approved ? null : decide(name, args, turn);
@@ -724,6 +769,20 @@ export class ToolRunner {
       note('error', err.message, confirmed);
       return { ok: false, text: `Error: ${err.message}` };
     }
+  }
+
+  /**
+   * Whether a command is git's everyday work in a project Vicar knows. A merge
+   * or a push only when the user's own words ask for it: this turn may have
+   * begun with something else, and what a push takes along nobody checked yet.
+   */
+  isRoutine({ machine: ref, folder, command }, words) {
+    const machine = safe(() => pickMachine(this.ctx.fleet, ref));
+    const cwd = machine && folderOn(machine, folder);
+    const git = cwd && routineGit(command, { cwd });
+    if (!git?.only || (git.push && !wantsPush(words)) || (git.merge && !wantsMerge(words) && !asksFor(MERGE, words))) return false;
+    const known = [...this.ctx.fleet.sessions().filter((s) => s.machineId === machine.id).map((s) => s.root), ...(this.ctx.ultra?.jobs.items ?? []).filter((j) => j.machineId === machine.id).map((j) => j.root)];
+    return known.some((root) => root && root !== '/' && root !== machine.home && inside(cwd, root));
   }
 
   /**
