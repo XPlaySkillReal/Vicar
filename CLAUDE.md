@@ -41,8 +41,8 @@ All variables: `node bin/vicar.js help` and the README.
 
 ```sh
 npm run check                     # syntax of every server and web file
-npm test                          # all tests, about 30 s; GitHub runs them on every push
-node --test test/cache.test.js    # one file
+npm test                          # all tests, 30 s to 3 min depending on the machine; GitHub runs them on every push
+node --test test/ask.test.js      # one file
 ```
 
 The tests use temporary folders, a real host with a fake agent
