@@ -784,14 +784,6 @@ details.more .choice-list {
   }
 }
 
-.model-panel {
-  margin-bottom: 16px;
-}
-
-.model-panel .callout {
-  margin-bottom: 12px;
-}
-
 .install-progress {
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -830,14 +822,6 @@ details.more .choice-list {
   50% {
     opacity: 0.45;
   }
-}
-
-.model-list {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
 }
 
 details.more {

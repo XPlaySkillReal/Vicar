@@ -63,8 +63,10 @@ export function worthSecondPass(text) {
 }
 
 export class ParakeetService extends EventEmitter {
-  constructor({ settings, freeMemory = os.freemem }) {
+  /** `needed()`: whether anyone is here to talk; else nothing is loaded in advance. */
+  constructor({ settings, freeMemory = os.freemem, needed = () => true }) {
     super();
+    this.needed = needed;
     this.settings = settings;
     this.freeMemory = freeMemory;
     this.engine = null;
@@ -99,7 +101,7 @@ export class ParakeetService extends EventEmitter {
 
   /** Load it in the background, so the first text is not held up. */
   warm() {
-    if (this.active) this.load().catch(() => {});
+    if (this.active && this.needed()) this.load().catch(() => {});
   }
 
   load() {
@@ -168,6 +170,14 @@ export class ParakeetService extends EventEmitter {
       this.emit('status');
     }, minutes * 60_000);
     this.idleTimer.unref?.();
+  }
+
+  /** Nobody is here any more: give the memory back. */
+  release() {
+    if (!this.engine && !this.loading) return;
+    log.info('unloading Parakeet, nobody is here');
+    this.unload();
+    this.emit('status');
   }
 
   unload() {

@@ -8,6 +8,7 @@ import { logger } from './log.js';
 
 const log = logger('hub');
 const CHECK_MS = 60 * 1000; // how often it is checked that a browser is still signed in
+const PING_MS = 30 * 1000; // a browser that did not answer the last ping by the next one is gone
 const AUDIO_FRAME = 1; // [u8 kind][u32 sampleRate LE][int16 PCM LE...]
 
 /** The close code a browser gets when its sign-in no longer counts. */
@@ -22,6 +23,8 @@ export class Hub {
     this.handlers = {};
     this.checkTimer = setInterval(() => this.dropRevoked(), CHECK_MS);
     this.checkTimer.unref?.();
+    this.pingTimer = setInterval(() => this.dropSilent(), PING_MS);
+    this.pingTimer.unref?.();
     fleet.on('items', ({ machineId, thread, ...more }) => {
       let data = null;
       for (const c of this.clients) {
@@ -40,6 +43,11 @@ export class Hub {
 
   get speaking() {
     return Date.now() < this.speakingUntil;
+  }
+
+  /** Is a page of Vicar open anywhere: in a browser, the desktop app, the phone app? */
+  get present() {
+    return this.clients.size > 0;
   }
 
   /** Does any connected browser have its speaker on? */
@@ -62,6 +70,19 @@ export class Hub {
     for (const c of [...this.clients]) if (!c.allowed()) this.drop(c);
   }
 
+  /** A laptop that went to sleep or a phone without network never says goodbye. */
+  dropSilent() {
+    for (const c of [...this.clients]) {
+      if (!c.answered) {
+        this.detach(c);
+        c.ws.terminate();
+        continue;
+      }
+      c.answered = false;
+      if (c.ws.readyState === c.ws.OPEN) c.ws.ping();
+    }
+  }
+
   drop(client) {
     this.detach(client);
     client.ws.close(SIGNED_OUT, 'signed out');
@@ -80,6 +101,7 @@ export class Hub {
       ws,
       allowed,
       audio: true,
+      answered: true, // the last ping
       watch: null,
       send: (msg) => {
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
@@ -95,6 +117,7 @@ export class Hub {
         log.warn(`message from a browser: ${err.message}`);
       }
     });
+    ws.on('pong', () => (client.answered = true));
     ws.on('close', () => this.detach(client));
     ws.on('error', () => {});
     this.handlers.open?.(client);
@@ -177,6 +200,7 @@ export class Hub {
 
   closeAll() {
     clearInterval(this.checkTimer);
+    clearInterval(this.pingTimer);
     for (const c of this.clients) c.ws.close();
     log.info('closed');
   }

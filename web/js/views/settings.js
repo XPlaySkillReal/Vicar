@@ -87,6 +87,8 @@ class SettingsModal {
     this.nav = h('nav.modal-nav', h('h3', tr('Settings')));
     this.title = h('h4');
     this.content = h('div.modal-content');
+    this.settled = false; // a choice was just made: nothing is typed or open any more
+    for (const ev of ['pointerdown', 'keydown']) this.content.addEventListener(ev, () => (this.settled = false));
     this.backdrop = h(
       'div.modal-backdrop',
       { onclick: (ev) => ev.target === this.backdrop && this.close() },
@@ -137,7 +139,7 @@ class SettingsModal {
 
   renderSoon() {
     // Don't re-render while the user is typing in a field.
-    if (this.content.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+    if (!this.settled && this.content.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
     clearTimeout(this.t);
     this.t = setTimeout(() => this.render(), 50);
   }
@@ -145,8 +147,10 @@ class SettingsModal {
   render() {
     const fn = this[`render_${this.section}`];
     const scroll = this.content.scrollTop;
+    const focused = this.content.contains(document.activeElement) ? document.activeElement.id : '';
     clear(this.content, fn.call(this));
     this.content.scrollTop = scroll;
+    if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
   }
 
   async refreshMachines() {
@@ -561,266 +565,194 @@ class SettingsModal {
   // ------------------------------------------------------------ voice
   render_voice() {
     const v = state.settings.voice;
-    const st = state.voice ?? { stt: {}, tts: {} };
-    const save = (patch) => saveSettings({ voice: patch }).catch((err) => toastError(err));
-    const langNames = { en: tr('English'), de: tr('German'), fr: tr('French'), es: tr('Spanish'), it: tr('Italian'), nl: tr('Dutch'), pt: tr('Portuguese'), sv: tr('Swedish'), tr: tr('Turkish'), he: tr('Hebrew') };
-    const sttInstalled = st.stt.installedModels ?? [];
-    // Kroko models by key: "de" (fast) and "de-accurate".
-    const sttModels = st.stt.models ?? [];
-    const sttVariant = v.stt.model === 'accurate' ? 'accurate' : 'fast';
-    const keyFor = (l, variant = sttVariant) => (variant === 'accurate' && sttModels.includes(`${l}-accurate`) ? `${l}-accurate` : l);
-    const modelNames = { ...langNames };
-    for (const k of sttModels) if (k.endsWith('-accurate')) modelNames[k] = tr('{language} (accurate)', { language: langNames[k.slice(0, -9)] ?? k });
-    const hasAccurate = sttModels.includes(`${v.stt.language}-accurate`);
-    const needed = (key) => (sttInstalled.includes(key) ? '' : ` (${tr('download needed')})`);
-    // The language Vicar speaks: its own setting, else the app's.
-    const reply = String(state.settings.orchestrator?.language ?? '').trim().toLowerCase();
-    const spoken = v.tts.language === 'en' || v.tts.language === 'de' ? v.tts.language : /^(german|deutsch)\b/.test(reply) ? 'de' : /^english\b/.test(reply) ? 'en' : getLanguage();
-    const german = spoken === 'de';
-    const g = st.tts.german ?? { voices: [] };
-    const ttsState = st.tts.error ? h('span.badge.bad', tr('unavailable')) : st.tts.ready ? h('span.badge.ok', tr('ready')) : st.tts.loading ? h('span.badge.warn', tr('loading…')) : null;
-    const host = st.stt.host ? tr('on {machine}', { machine: st.stt.host }) : tr('on this machine');
-    return [
-      h(
-        'div.section',
-        h('h2', tr('Listening '), this.sttBadge(st.stt, v.stt)),
-        h('p', tr('Kroko turns your speech into text {host}, the machine Vicar runs on, in real time. Your audio never leaves it.', { host })),
-      ),
-      h(
-        'div.grid2',
-        h(
-          'div.field',
-          h('label', tr('Recognizer')),
-          h(
-            'select.input',
-            { onchange: (ev) => save({ stt: { engine: ev.target.value } }) },
-            h('option', { value: 'kroko', selected: v.stt.engine === 'kroko' }, `Kroko (${host})`),
-            h('option', { value: 'browser', selected: v.stt.engine === 'browser' }, tr('Browser speech recognition')),
-          ),
-        ),
-        h(
-          'div.field',
-          h('label', tr('Language you speak')),
-          h(
-            'select.input',
-            { onchange: (ev) => save({ stt: { language: ev.target.value } }) },
-            Object.entries(langNames).map(([k, n]) =>
-              h('option', { value: k, selected: v.stt.language === k }, n + (v.stt.engine === 'kroko' && !v.stt.krokoUrl && !sttInstalled.includes(keyFor(k)) ? ` (${tr('download needed')})` : '')),
-            ),
-          ),
-        ),
-      ),
-      v.stt.engine === 'kroko' && !v.stt.krokoUrl
-        ? h(
-            'div.field',
-            { style: { marginTop: '12px' } },
-            h('label', tr('Speech model')),
-            h(
-              'select.input',
-              { onchange: (ev) => save({ stt: { model: ev.target.value } }) },
-              h('option', { value: 'fast', selected: sttVariant === 'fast' }, tr('Fast: the words show up while you speak') + needed(keyFor(v.stt.language, 'fast'))),
-              hasAccurate ? h('option', { value: 'accurate', selected: sttVariant === 'accurate' }, tr('Accurate: more context, the words show up about a second later') + needed(keyFor(v.stt.language, 'accurate'))) : null,
-            ),
-            h(
-              'span.hint',
-              hasAccurate
-                ? tr('Two free Kroko models of the same size (156 MB), each downloaded once. Accurate listens to longer stretches at a time, so it has more context per word, and its text shows up a little later.')
-                : tr('For {language} there is only the fast model.', { language: langNames[v.stt.language] ?? v.stt.language }),
-            ),
-          )
-        : null,
-      v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttModelPanel(st.stt, keyFor(v.stt.language), modelNames) : null,
-      v.stt.engine === 'kroko' && !v.stt.krokoUrl && st.stt.available !== false && st.stt.second?.languages.includes(v.stt.language) ? this.secondPassPanel(st.stt.second, v.stt.secondPass !== false, save) : null,
-      st.stt.error && v.stt.engine === 'kroko' && st.stt.available !== false ? h('div.callout.bad', st.stt.error) : null,
-      h(
-        'details.more',
-        { open: Boolean(v.stt.krokoUrl) },
-        h('summary', tr('Use an external Kroko server instead')),
-        h(
-          'div.field',
-          h('label', tr('Kroko WebSocket URL')),
-          h('input.input', { value: v.stt.krokoUrl, placeholder: 'wss://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) }),
-          h('span.hint', tr('Leave empty to run Kroko inside Vicar.')),
-        ),
-      ),
+    const st = { stt: state.voice?.stt ?? {}, tts: state.voice?.tts ?? {} };
+    const save = async (patch) => {
+      this.settled = true; // what depends on it shows at once, though the field still has the focus
+      try {
+        await saveSettings({ voice: patch });
+      } catch (err) {
+        toastError(err);
+        this.renderSoon(); // back to what counts
+      }
+    };
+    return [...this.voiceIn(v, st.stt, save), ...this.voiceOut(v, st.tts, save), this.voiceMore(v, st, save)];
+  }
 
+  /** One setting: what it is and does on the left, its control on the right, anything longer below. */
+  settingRow(id, title, hint, control, ...below) {
+    return h('div.set-row', h('div.set-text', h('label', { for: id }, title), hint ? h('span.hint', hint) : null), h('div.set-control', control), below.some(Boolean) ? h('div.set-below', below) : null);
+  }
+
+  /** Names of the speech models, by key: "de" (fast) and "de-accurate". */
+  sttNames(stt) {
+    const names = { en: tr('English'), de: tr('German'), fr: tr('French'), es: tr('Spanish'), it: tr('Italian'), nl: tr('Dutch'), pt: tr('Portuguese'), sv: tr('Swedish'), tr: tr('Turkish'), he: tr('Hebrew') };
+    const languages = Object.keys(names);
+    for (const l of languages) if (stt.models?.includes(`${l}-accurate`)) names[`${l}-accurate`] = tr('{language} (accurate)', { language: names[l] });
+    return { names, languages };
+  }
+
+  /** The key of the model for a language, in the variant picked. */
+  sttKey(stt, cfg, language = cfg.language, variant = cfg.model) {
+    return variant === 'accurate' && stt.models?.includes(`${language}-accurate`) ? `${language}-accurate` : language;
+  }
+
+  voiceIn(v, stt, save) {
+    const cfg = v.stt;
+    const { names, languages } = this.sttNames(stt);
+    const server = cfg.engine === 'kroko';
+    const local = server && !cfg.krokoUrl;
+    const machine = stt.host || tr('this server');
+    const missing = (key) => (local && !stt.installedModels?.includes(key) ? ` (${tr('download needed')})` : '');
+    const where = !server
+      ? tr('Depending on the browser, your audio is sent to its maker.')
+      : cfg.krokoUrl
+        ? tr('Your audio goes to your own Kroko server (see Advanced).')
+        : tr('Your audio stays on {machine}, where Vicar runs.', { machine });
+    return [
+      h('div.set-head', h('h2', tr('You speak')), this.sttBadge(stt, cfg)),
       h(
-        'div.section',
-        { style: { marginTop: '24px' } },
-        h('h2', tr('Speaking '), ttsState),
-        h('p', german ? tr('German is spoken {host} by one of two voice models, each downloaded once: Pocket TTS, or Supertonic with ten voices. Pick one and play a sample.', { host }) : tr('Kokoro is a small open voice model (Apache 2.0) that speaks {host}.', { host })),
+        'div.set-group',
+        this.settingRow('vo-in-lang', tr('Your language'), null, select('vo-in-lang', cfg.language, languages.map((l) => [l, names[l] + missing(this.sttKey(stt, cfg, l))]), (language) => save({ stt: { language } })), local ? this.sttModelPanel(stt, this.sttKey(stt, cfg), names) : null, server && stt.error && stt.available !== false ? h('div.callout.bad', stt.error) : null),
+        this.settingRow('vo-in', tr('Turned into text by'), where, select('vo-in', cfg.engine, [['kroko', cfg.krokoUrl ? tr('Your own Kroko server') : tr('Vicar’s server ({machine})', { machine })], ['browser', tr('This browser')]], (engine) => save({ stt: { engine } }))),
+        local && stt.available !== false && stt.second?.languages.includes(cfg.language) ? this.secondPassPanel(stt.second, cfg.secondPass !== false, save) : null,
       ),
-      h(
-        'div.grid2',
-        h(
-          'div.field',
-          h('label', tr('Answers in')),
-          h(
-            'select.input',
-            { onchange: (ev) => save({ tts: { language: ev.target.value } }) },
-            h('option', { value: '', selected: !v.tts.language }, tr('The app’s language ({language})', { language: LANGUAGES[getLanguage()]?.name ?? getLanguage() })),
-            h('option', { value: 'en', selected: v.tts.language === 'en' }, 'English'),
-            h('option', { value: 'de', selected: v.tts.language === 'de' }, 'Deutsch'),
-          ),
-          h('span.hint', tr('The orchestrator answers in it, and a voice for it speaks: Kokoro for English, Pocket TTS or Supertonic for German.')),
-        ),
-        h(
-          'div.field',
-          h('label', tr('Voice engine')),
-          h(
-            'select.input',
-            { onchange: (ev) => save({ tts: { engine: ev.target.value } }) },
-            h('option', { value: 'server', selected: v.tts.engine === 'server' }, german ? tr('{name} (natural, {host})', { name: g.name ?? '', host }) : tr('Kokoro (natural, {host})', { host })),
-            h('option', { value: 'browser', selected: v.tts.engine === 'browser' }, tr("Browser's built-in voice")),
-            h('option', { value: 'off', selected: v.tts.engine === 'off' }, tr('Off (text only)')),
-          ),
-        ),
-        german
-          ? h(
-              'div.field',
-              h('label', tr('Voice')),
-              h(
-                'select.input',
-                { onchange: (ev) => save({ tts: { voiceDe: ev.target.value } }) },
-                h(
-                  'optgroup',
-                  { label: 'Pocket TTS' },
-                  (g.voices ?? []).filter((x) => x.model === 'pocket').map((x) => h('option', { value: x.id, selected: g.voice === x.id }, `${x.label} (${x.female ? tr('female') : tr('male')})`)),
-                ),
-                [true, false].map((female) =>
-                  h(
-                    'optgroup',
-                    { label: `Supertonic: ${female ? tr('Female voices') : tr('Male voices')}` },
-                    (g.voices ?? []).filter((x) => x.model !== 'pocket' && x.female === female).map((x) => h('option', { value: x.id, selected: g.voice === x.id }, female ? tr('Female {n}', { n: x.n }) : tr('Male {n}', { n: x.n }))),
-                  ),
-                ),
-              ),
-            )
-          : h('div.field', h('label', tr('Voice')), h('select.input', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, (st.tts.voices ?? []).map((x) => h('option', { value: x.id, selected: v.tts.voice === x.id }, x.label)))),
-      ),
-      german && v.tts.engine === 'server' ? this.germanVoicePanel(g) : null,
-      h(
-        'div.grid2',
-        h('div.field', h('label', tr('Speed {n}×', { n: Number(v.tts.speed).toFixed(2) })), h('input', { type: 'range', min: 0.8, max: 1.4, step: 0.05, value: v.tts.speed, onchange: (ev) => save({ tts: { speed: Number(ev.target.value) } }) })),
-        german
-          ? null
-          : h(
-              'div.field',
-              h('label', tr('Model precision')),
-              h(
-                'select.input',
-                { onchange: (ev) => save({ tts: { dtype: ev.target.value } }) },
-                h('option', { value: 'fp32', selected: v.tts.dtype === 'fp32' }, tr('Full (fastest on most CPUs, ~900 MB RAM)')),
-                h('option', { value: 'q8', selected: v.tts.dtype === 'q8' }, tr('Compact (~500 MB RAM, slower)')),
-              ),
-            ),
-      ),
-      h(
-        'div.field',
-        h('label', tr('Free the speech models when unused')),
-        h(
-          'select.input',
-          { onchange: (ev) => save({ unloadAfterMinutes: Number(ev.target.value) }) },
-          [
-            [5, tr('After 5 minutes')],
-            [15, tr('After 15 minutes')],
-            [60, tr('After an hour')],
-            [0, tr('Never (always ready, uses the most memory)')],
-          ].map(([m, label]) => h('option', { value: m, selected: Number(v.unloadAfterMinutes ?? 15) === m }, label)),
-        ),
-        h('span.hint', tr('They load when you open Vicar and take a few seconds to come back.')),
-      ),
-      st.tts.error ? h('div.callout.bad', st.tts.error) : null,
-      h('button.btn', { type: 'button', onclick: () => post('/api/voice/test') }, icon('speaker'), tr('Play a sample')),
-      h('p.faint', { style: { fontSize: '13px', marginTop: '16px' } }, tr('Kokoro voices: Apache 2.0. Pocket TTS by Kyutai: CC BY 4.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo. Parakeet Ultra by Moondream and NVIDIA: CC BY 4.0.')),
     ];
   }
 
-  sttBadge(stt, cfg) {
-    if (cfg.engine !== 'kroko') return null;
-    if (cfg.krokoUrl) return h('span.badge', tr('external'));
-    if (stt.available === false) return h('span.badge.bad', tr('unavailable'));
-    if (stt.install) return h('span.badge.warn', tr('downloading…'));
-    if (!stt.installed) return h('span.badge.warn', tr('not downloaded'));
-    if (stt.loading) return h('span.badge.warn', tr('loading…'));
-    if (stt.running) return h('span.badge.ok', tr('ready'));
-    return h('span.badge', tr('idle'));
-  }
-
-  sttModelPanel(stt, lang, langNames) {
-    if (stt.available === false) return h('div.callout.bad', stt.error ?? tr('The speech engine is not available on this machine.'));
-    const mb = Math.round((stt.modelSize ?? 156e6) / 1e6);
-    const installing = stt.install;
-    const panel = h('div.model-panel');
-    if (installing) {
-      panel.append(this.modelProgress(installing, langNames));
-    } else if (!stt.installed) {
-      panel.append(
-        h(
-          'div.callout.warn',
-          h('div', tr("The {language} speech model is not on this machine yet ({mb} MB, downloaded once from Hugging Face). Until then, Vicar uses the browser's recognizer where available.", { language: langNames[lang] ?? lang, mb })),
-          h(
-            'button.btn.primary',
-            {
-              type: 'button',
-              style: { marginTop: '10px' },
-              onclick: async (ev) => {
-                ev.currentTarget.disabled = true;
-                try {
-                  const res = await post(`/api/voice/stt/models/${lang}`);
-                  set('voice', res.voice);
-                } catch (err) {
-                  toastError(err);
-                }
-              },
-            },
-            icon('download'),
-            tr('Download {language} model', { language: langNames[lang] ?? lang }),
+  voiceOut(v, tts, save) {
+    const cfg = v.tts;
+    const german = this.speaksGerman(cfg);
+    const g = tts.german ?? { voices: [] };
+    const own = cfg.engine === 'server';
+    const badge = !own ? null : tts.error ? h('span.badge.bad', tr('unavailable')) : g.install && german ? h('span.badge.warn', tr('downloading…')) : tts.ready ? h('span.badge.ok', tr('ready')) : tts.loading ? h('span.badge.warn', tr('loading…')) : german && !g.installed ? h('span.badge.warn', tr('not downloaded')) : h('span.badge', tr('loads when needed'));
+    const options = (list, picked) => list.map((x) => h('option', { value: x.id, selected: x.id === picked }, x.label));
+    const germanVoices = g.voices ?? [];
+    const voices = german
+      ? h(
+          'select.input#vo-voice',
+          { onchange: (ev) => save({ tts: { voiceDe: ev.target.value } }) },
+          [true, false].map((female) =>
+            h('optgroup', { label: `Supertonic: ${female ? tr('Female voices') : tr('Male voices')}` }, options(germanVoices.filter((x) => x.model !== 'pocket' && x.female === female).map((x) => ({ id: x.id, label: female ? tr('Female {n}', { n: x.n }) : tr('Male {n}', { n: x.n }) })), g.voice)),
           ),
+          germanVoices.some((x) => x.model === 'pocket')
+            ? h('optgroup', { label: 'Pocket TTS' }, options(germanVoices.filter((x) => x.model === 'pocket').map((x) => ({ id: x.id, label: `${x.label} (${x.female ? tr('female') : tr('male')})` })), g.voice))
+            : null,
+        )
+      : h('select.input#vo-voice', { onchange: (ev) => save({ tts: { voice: ev.target.value } }) }, options(tts.voices ?? [], cfg.voice));
+    const sample = h('button.btn', { type: 'button', onclick: () => post('/api/voice/test').catch(toastError) }, icon('speaker'), tr('Listen'));
+    const speed = h('output.set-value', { for: 'vo-speed' }, `${Number(cfg.speed).toFixed(2)}×`);
+    return [
+      h('div.set-head', h('h2', tr('Vicar speaks')), badge),
+      h(
+        'div.set-group',
+        this.settingRow(
+          'vo-out',
+          tr('Read answers aloud'),
+          own ? tr('Only the first line is spoken; the rest is on the screen.') : cfg.engine === 'browser' ? tr('Sounds simpler, but needs no memory on the server.') : tr('Answers are only shown.'),
+          select('vo-out', cfg.engine, [['server', tr('With Vicar’s own voice')], ['browser', tr('With the browser’s voice')], ['off', tr('Off')]], (engine) => save({ tts: { engine } })),
         ),
-      );
-    }
-    const others = (stt.installedModels ?? []).filter((l) => l !== lang);
-    if (stt.installedModels?.length) {
-      panel.append(
-        h(
-          'div.model-list',
-          h('span.faint', tr('Downloaded: ')),
-          stt.installedModels.map((l) =>
-            h(
-              'span.lang-chip',
-              langNames[l] ?? l,
-              others.includes(l)
-                ? h(
-                    'button.chip-x',
-                    {
-                      type: 'button',
-                      title: tr('Delete the {language} model', { language: langNames[l] ?? l }),
-                      'aria-label': tr('Delete the {language} model', { language: langNames[l] ?? l }),
-                      onclick: async () => {
-                        try {
-                          const res = await del(`/api/voice/stt/models/${l}`);
-                          set('voice', res.voice);
-                        } catch (err) {
-                          toastError(err);
-                        }
-                      },
-                    },
-                    '×',
-                  )
-                : null,
+        this.settingRow(
+          'vo-out-lang',
+          tr('Language of the answers'),
+          tr('What the orchestrator writes and says.'),
+          select('vo-out-lang', cfg.language ?? '', [['', tr('Like the app ({language})', { language: LANGUAGES[getLanguage()]?.name ?? getLanguage() })], ['en', 'English'], ['de', 'Deutsch']], (language) => save({ tts: { language } })),
+        ),
+        cfg.engine === 'off'
+          ? null
+          : this.settingRow(
+              own ? 'vo-voice' : null,
+              tr('Voice'),
+              own ? null : tr('The browser picks one for the language.'),
+              [own ? voices : null, sample],
+              state.voiceui?.speakerOn === false ? h('div.callout.warn', tr('The sound is off in this browser. Turn it on with the speaker button in the orchestrator to hear anything.')) : null,
+              own && german ? this.germanVoicePanel(g) : null,
+              own && tts.error ? h('div.callout.bad', tts.error) : null,
             ),
-          ),
-        ),
-      );
-    }
-    return panel;
+        own
+          ? this.settingRow('vo-speed', tr('Speed'), null, [
+              h('input#vo-speed', { type: 'range', min: 0.8, max: 1.4, step: 0.05, value: cfg.speed, oninput: (ev) => (speed.textContent = `${Number(ev.target.value).toFixed(2)}×`), onchange: (ev) => save({ tts: { speed: Number(ev.target.value) } }) }),
+              speed,
+            ])
+          : null,
+      ),
+    ];
   }
 
-  /** The larger model that writes each finished stretch of speech again. */
-  secondPassPanel(second, wanted, save) {
-    const size = { mb: Math.round(second.size / 1e6) };
-    const change = (call) => async (ev) => {
+  /** Vicar speaks German: its own setting, else the orchestrator's reply language, else the app's. */
+  speaksGerman(cfg) {
+    if (cfg.language) return cfg.language === 'de';
+    const reply = String(state.settings.orchestrator?.language ?? '').trim().toLowerCase();
+    return /^(german|deutsch)\b/.test(reply) || (!/^english\b/.test(reply) && getLanguage() === 'de');
+  }
+
+  /** What hardly anyone needs to touch: which models, where they run, their memory and files. */
+  voiceMore(v, { stt, tts }, save) {
+    const cfg = v.stt;
+    const local = cfg.engine === 'kroko' && !cfg.krokoUrl;
+    const { names } = this.sttNames(stt);
+    const missing = (variant) => (stt.installedModels?.includes(this.sttKey(stt, cfg, cfg.language, variant)) ? '' : ` (${tr('download needed')})`);
+    const accurate = stt.models?.includes(`${cfg.language}-accurate`);
+    this.moreOpen ??= Boolean(cfg.krokoUrl);
+    return h(
+      'details.more.set-more',
+      { open: this.moreOpen, ontoggle: (ev) => (this.moreOpen = ev.target.open) },
+      h('summary', tr('Advanced'), h('span.hint', tr('models, memory, own server'))),
+      h(
+        'div.set-group',
+        local
+          ? this.settingRow(
+              'vo-model',
+              tr('Speech recognition'),
+              accurate ? tr('Accurate hears more context; the words show up about a second later.') : tr('For {language} there is only the fast model.', { language: names[cfg.language] ?? cfg.language }),
+              select('vo-model', accurate ? cfg.model : 'fast', [['fast', tr('Fast') + missing('fast')], ...(accurate ? [['accurate', tr('Accurate') + missing('accurate')]] : [])], (model) => save({ stt: { model } })),
+            )
+          : null,
+        v.tts.engine === 'server' && !this.speaksGerman(v.tts)
+          ? this.settingRow('vo-dtype', tr('English voice'), tr('Compact saves memory but speaks later on most machines.'), select('vo-dtype', v.tts.dtype, [['fp32', tr('Full (about 900 MB of memory)')], ['q8', tr('Compact (about 500 MB of memory)')]], (dtype) => save({ tts: { dtype } })))
+          : null,
+        this.settingRow(
+          'vo-unload',
+          tr('Free the memory when unused'),
+          tr('The next time you speak or listen takes a few seconds longer then. A minute after Vicar is closed everywhere the memory is always freed.'),
+          select('vo-unload', String(v.unloadAfterMinutes ?? 15), [['5', tr('After 5 minutes')], ['15', tr('After 15 minutes')], ['60', tr('After an hour')], ['0', tr('Not while Vicar is open')]], (m) => save({ unloadAfterMinutes: Number(m) })),
+        ),
+        cfg.engine === 'kroko'
+          ? this.settingRow('vo-url', tr('Own Kroko server'), tr('Speech recognition on another machine. Empty: Vicar does it itself.'), h('input.input#vo-url', { value: cfg.krokoUrl, placeholder: 'wss://host:6006', onchange: (ev) => save({ stt: { krokoUrl: ev.target.value.trim() } }) }))
+          : null,
+        this.voiceFiles(v, stt, tts, names),
+      ),
+      h('p.hint', tr('Kokoro voices: Apache 2.0. Pocket TTS by Kyutai: CC BY 4.0. Supertonic 3 by Supertone: OpenRAIL-M. Kroko community models: CC BY-SA 4.0, by Banafo. Parakeet Ultra by Moondream and NVIDIA: CC BY 4.0.')),
+    );
+  }
+
+  /** The downloaded models, and which of them can go. */
+  voiceFiles(v, stt, tts, names) {
+    const g = tts.german ?? {};
+    const used = v.stt.engine === 'kroko' && !v.stt.krokoUrl ? this.sttKey(stt, v.stt) : null;
+    const files = (stt.installedModels ?? []).map((key) => ({ name: tr('Speech recognition: {language}', { language: names[key] ?? key }), size: stt.modelSize ?? 156e6, path: `stt/models/${key}`, used: key === used }));
+    if (stt.second?.installed) files.push({ name: tr('Correction (Parakeet)'), size: stt.second.size, path: 'stt/second', used: v.stt.secondPass !== false });
+    if (g.installed) files.push({ name: tr('German voices ({name})', { name: g.name ?? '' }), size: g.size ?? 0, path: 'tts/german' });
+    if (!files.length) return null;
+    return h(
+      'div.set-row',
+      h('div.set-text', h('b', tr('Downloaded models')), h('span.hint', tr('They stay on the server until you delete them.'))),
+      h(
+        'ul.set-below.set-files',
+        files.map((f) =>
+          h(
+            'li',
+            h('span.grow', f.name),
+            h('span.faint', tr('{mb} MB', { mb: Math.round(f.size / 1e6) })),
+            f.used ? h('span.badge', tr('in use')) : h('button.icon-btn', { type: 'button', title: tr('Delete'), 'aria-label': `${tr('Delete')}: ${f.name}`, onclick: this.changeVoice(() => del(`/api/voice/${f.path}`)) }, icon('trash')),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** A button that downloads or deletes a model. */
+  changeVoice(call) {
+    return async (ev) => {
       ev.currentTarget.disabled = true;
       try {
         set('voice', (await call()).voice);
@@ -829,18 +761,43 @@ class SettingsModal {
         this.renderSoon();
       }
     };
-    return h(
-      'div.field',
-      { style: { marginTop: '12px' } },
-      h('label.switch', h('input', { type: 'checkbox', checked: wanted, onchange: (ev) => save({ stt: { secondPass: ev.target.checked } }) }), tr('Second pass: Parakeet writes what you said again, more accurately')),
-      h('span.hint', tr('Kroko shows the words while you speak. After each pause Parakeet, a larger model on the same machine, hears the whole stretch and corrects it. It is downloaded once ({mb} MB) and uses about 1.3 GB of memory while loaded.', size)),
+  }
+
+  sttBadge(stt, cfg) {
+    if (cfg.engine !== 'kroko' || cfg.krokoUrl) return null;
+    if (stt.available === false) return h('span.badge.bad', tr('unavailable'));
+    if (stt.install) return h('span.badge.warn', tr('downloading…'));
+    if (!stt.installed) return h('span.badge.warn', tr('not downloaded'));
+    if (stt.loading) return h('span.badge.warn', tr('loading…'));
+    if (stt.running) return h('span.badge.ok', tr('ready'));
+    return h('span.badge', tr('loads when needed'));
+  }
+
+  sttModelPanel(stt, key, names) {
+    if (stt.available === false) return h('div.callout.bad', stt.error ?? tr('The speech engine is not available on this machine.'));
+    if (stt.install) return this.modelProgress(stt.install, names);
+    if (stt.installed) return null;
+    const mb = Math.round((stt.modelSize ?? 156e6) / 1e6);
+    return this.downloadOffer(tr('Speech recognition for {language} has to be downloaded once ({mb} MB). Until then this browser listens, if it can.', { language: names[key] ?? key, mb }), () => post(`/api/voice/stt/models/${key}`));
+  }
+
+  /** What is missing, with the button that fetches it. */
+  downloadOffer(text, call) {
+    return h('div.callout.warn.set-offer', h('span', text), h('button.btn.primary', { type: 'button', onclick: this.changeVoice(call) }, icon('download'), tr('Download')));
+  }
+
+  /** The larger model that writes each finished stretch of speech again. */
+  secondPassPanel(second, wanted, save) {
+    return this.settingRow(
+      'vo-second',
+      tr('Correct the text after each pause'),
+      tr('A larger model listens again and fixes mistakes. It needs about 1.3 GB of memory.'),
+      h('input.toggle#vo-second', { type: 'checkbox', checked: wanted, onchange: (ev) => save({ stt: { secondPass: ev.target.checked } }) }),
       second.install
         ? this.progressBar('second', second.install, (q) => ({ pct: q.total ? percent(q) : 0, text: tr('Downloading Parakeet… {done} of {total} MB', megabytes(q)) }))
         : wanted && !second.installed
-          ? h('div', h('button.btn', { type: 'button', onclick: change(() => post('/api/voice/stt/second')) }, icon('download'), tr('Download Parakeet')))
-          : !wanted && second.installed
-            ? h('div', h('button.btn.small.ghost', { type: 'button', onclick: change(() => del('/api/voice/stt/second')) }, icon('trash'), tr('Delete Parakeet ({mb} MB)', size)))
-            : null,
+          ? this.downloadOffer(tr('It has to be downloaded once ({mb} MB).', { mb: Math.round(second.size / 1e6) }), () => post('/api/voice/stt/second'))
+          : null,
       wanted && second.error ? h('div.callout.warn', second.error) : null,
     );
   }
@@ -873,35 +830,12 @@ class SettingsModal {
     });
   }
 
-  /** German voices: download the chosen one, show progress, delete others. */
+  /** The German voices: what is missing, and its download. */
   germanVoicePanel(g) {
     if (g.available === false) return h('div.callout.bad', tr('The German voice needs the optional packages; run "npm install" again.'));
-    const change = (call) => async (ev) => {
-      ev.currentTarget.disabled = true;
-      try {
-        set('voice', (await call()).voice);
-      } catch (err) {
-        toastError(err);
-        this.renderSoon();
-      }
-    };
-    const mb = Math.round((g.size ?? 0) / 1e6);
-    if (g.install) return h('div.model-panel', this.ttsProgress(g.install));
-    if (g.installed) {
-      return h(
-        'div.model-panel.row',
-        h('span.hint', tr('The German voices are on this machine ({mb} MB).', { mb })),
-        h('button.btn.small.ghost', { type: 'button', onclick: change(() => del('/api/voice/tts/german')) }, icon('trash'), tr('Delete')),
-      );
-    }
-    return h(
-      'div.model-panel',
-      h(
-        'div.callout.warn',
-        h('div', tr("The German voices are not on this machine yet ({mb} MB, downloaded once from Hugging Face). Until then, the browser's voice speaks.", { mb })),
-        h('button.btn.primary', { type: 'button', style: { marginTop: '10px' }, onclick: change(() => post('/api/voice/tts/german')) }, icon('download'), tr('Download the voices')),
-      ),
-    );
+    if (g.install) return this.ttsProgress(g.install);
+    if (g.installed) return null;
+    return this.downloadOffer(tr('This voice has to be downloaded once ({mb} MB). Until then the browser’s voice speaks.', { mb: Math.round((g.size ?? 0) / 1e6) }), () => post('/api/voice/tts/german'));
   }
 
   ttsProgress(p) {

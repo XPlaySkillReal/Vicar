@@ -1,6 +1,6 @@
 // A speech model in a child process that answers one request at a time.
-// Inference never blocks the web server, its ONNX Runtime stays apart from the
-// one Kokoro uses, and ending the process gives all its memory back.
+// Inference never blocks the web server, the ONNX Runtimes of the different
+// models stay apart, and ending the process gives all its memory back.
 //
 // IPC protocol (advanced serialization, so typed arrays pass as they are):
 //   parent → { type, id, ... }   → { id, ... } | { id, error }

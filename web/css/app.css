@@ -3784,6 +3784,138 @@ i.key {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
+/* Settings as rows: what it is and does on the left, the control on the right. */
+.set-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.set-group + .set-head {
+  margin-top: 26px;
+}
+
+.set-group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.set-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
+  gap: 10px 20px;
+  align-items: center;
+  padding: 12px 14px;
+}
+
+.set-row + .set-row {
+  border-top: 1px solid var(--line);
+}
+
+.set-text {
+  display: grid;
+  gap: 2px;
+}
+
+.set-text > label,
+.set-text > b {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.set-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.set-control > .input,
+.set-control > input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-control > .btn {
+  flex: none;
+}
+
+.set-control > input[type='range'] {
+  accent-color: var(--accent);
+}
+
+.set-value {
+  min-width: 44px;
+  text-align: right;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-below {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+}
+
+.set-below > * {
+  margin: 0;
+}
+
+.set-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.set-offer > .btn {
+  flex: none;
+}
+
+ul.set-files {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.set-files > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+details.set-more {
+  margin-top: 26px;
+}
+
+.set-more .input {
+  font-size: 14px;
+}
+
+.set-more > summary > .hint {
+  margin-left: 8px;
+}
+
+@media (max-width: 760px) {
+  .set-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* A switch stays next to its name. */
+  .set-row:has(> .set-control > .toggle) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .set-offer {
+    flex-wrap: wrap;
+  }
+}
+
 /* ---------- toasts ---------- */
 
 .toasts {

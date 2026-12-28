@@ -565,7 +565,7 @@ test('the history shows what was done, and the forms for chains, copies and mach
 
 test('Settings → Voice: the second pass can be turned off, then its model can be deleted', opts, async () => {
   await b.ev(`import('/js/views/settings.js').then((m) => m.openSettings('voice'))`);
-  const toggle = `[...document.querySelectorAll('label.switch')].find((l) => l.textContent.includes('Second pass'))?.querySelector('input')`;
+  const toggle = `document.querySelector('#vo-second')`;
   // Nothing is downloaded in tests: the page is told so instead.
   const told = (second) => b.ev(`import('/js/store.js').then(({ state, set }) => set('voice', { ...state.voice, stt: { ...state.voice.stt, available: true, second: { ...state.voice.stt.second, ...${JSON.stringify(second)} } } }))`);
   await told({ install: { done: 2e8, total: 671607441 } });
@@ -574,7 +574,14 @@ test('Settings → Voice: the second pass can be turned off, then its model can 
   await b.ev(`${toggle}.click()`);
   await until(() => b.ev(`import('/js/store.js').then(({ state }) => state.settings.voice.stt.secondPass === false)`));
   await told({ install: null, installed: true });
-  await until(() => b.ev(`!${toggle}.checked && Boolean(${button('Delete Parakeet')})`));
+  await until(() => b.ev(`!${toggle}.checked && Boolean(document.querySelector('.set-files button[aria-label="Delete: Correction (Parakeet)"]'))`));
+  // What depends on a choice shows at once, though the select still has the focus, and what is open stays open.
+  await b.ev(`document.querySelector('.set-more').open = true`);
+  const pick = (id, value) => b.ev(`(() => { const s = document.querySelector('#${id}'); s.focus(); s.value = '${value}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await pick('vo-out', 'off');
+  await until(() => b.ev(`!document.querySelector('#vo-voice') && document.activeElement.id === 'vo-out' && document.querySelector('.set-more').open`));
+  await pick('vo-out', 'server');
+  await until(() => b.ev(`Boolean(document.querySelector('#vo-voice'))`));
   // German: the voices of both models to pick from. Only the page is told, so nothing is fetched.
   await b.ev(`import('/js/store.js').then(({ state, set }) => {
     const { voice } = state.settings;

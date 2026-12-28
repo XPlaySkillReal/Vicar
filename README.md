@@ -147,7 +147,7 @@ cat shop-host-keys | node bin/vicar.js remote add shop <address> --user deploy
 node bin/vicar.js remote test shop /srv/shop
 ```
 
-**Language and looks.** English or German, black and white by default (following your device's light or dark mode), with six more themes. German speech is recognized by Kroko once its model is downloaded and spoken by Supertonic 3, a small voice model with ten voices (400 MB), fetched when you switch to German. Pocket TTS by Kyutai with five more voices (260 MB) can be picked instead; *Play a sample* in Settings → Voice lets you compare.
+**Language and looks.** English or German, black and white by default (following your device's light or dark mode), with six more themes. German speech is recognized by Kroko once its model is downloaded and spoken by Supertonic 3, a small voice model with ten voices (400 MB), fetched when you switch to German. Pocket TTS by Kyutai with five more voices (260 MB) can be picked instead; *Listen* in Settings → Voice lets you compare.
 
 <details>
 <summary>More screenshots: a plan, the usage page, the orchestrator</summary>
@@ -214,7 +214,7 @@ flowchart LR
 
 ## Configuration
 
-Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind the gear in its view. Speech models need about 156 MB (Kroko), 672 MB (Parakeet) and 330 MB (Kokoro; 400 MB for the German voice) of disk, and 300 MB, 1.3 GB and 900 MB of RAM (500 MB for Kokoro in *Compact* mode and for the German voice). Parakeet, the second pass that makes the text more accurate, is fetched by itself on machines with 3 GB of RAM or more, only loads when enough memory is free, and can be turned off in *Settings → Voice*; it knows all the languages below except Turkish and Hebrew. They load when you open Vicar and are freed after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
+Most settings are in the web UI, the Souffleur's model (default `sonnet`) behind the gear in its view. Speech models need about 156 MB (Kroko), 672 MB (Parakeet) and 330 MB (Kokoro; 400 MB for the German voice) of disk, and 300 MB, 1.3 GB and 900 MB of RAM (500 MB for Kokoro in *Compact* mode and for the German voice). Parakeet, the second pass that makes the text more accurate, is fetched by itself on machines with 3 GB of RAM or more, only loads when enough memory is free, and can be turned off in *Settings → Voice*; it knows all the languages below except Turkish and Hebrew. They load when you open Vicar (in a browser, the desktop app or the phone app) and are freed a minute after it is closed everywhere, or after 15 minutes without speech. Kroko runs on Linux, macOS and Windows and knows English, German, French, Spanish, Italian, Dutch, Portuguese, Swedish, Turkish and Hebrew.
 
 <details>
 <summary>Environment variables and voice setup from the command line</summary>
