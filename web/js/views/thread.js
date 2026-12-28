@@ -267,7 +267,7 @@ export class ThreadView {
           menuItem({ label: tr('When it is done…'), icon: 'branch', run: () => (close(), import('./automations.js').then((m) => m.askChain({ thread: this.id }))) }),
           menuItem({ label: tr('Project commands'), icon: 'terminal', run: () => (close(), askActions(this.id)) }),
           menuItem({ label: tr('Compact the context'), icon: 'archive', disabled: t.status !== 'idle' || !t.session, run: () => (close(), call('/compact')) }),
-          state.ultra.on ? menuItem({ label: tr('Ultra: hands off'), note: tr('It neither checks nor answers here'), icon: 'shield', on: state.ultra.off.includes(this.id), run: () => (close(), handsOff(this.id, !state.ultra.off.includes(this.id))) }) : null,
+          state.ultra.on ? menuItem({ label: tr('Ultra: hands off'), note: tr('It neither checks, answers nor deletes here'), icon: 'shield', on: state.ultra.off.includes(this.id), run: () => (close(), handsOff(this.id, !state.ultra.off.includes(this.id))) }) : null,
           menuLine(),
           menuItem({ label: tr('Delete thread'), icon: 'trash', danger: true, run: () => (close(), askDeleteThread(this.id)) }),
         ],

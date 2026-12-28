@@ -1,8 +1,9 @@
 // From a branch to a pull request: what is on it that its base does not have,
-// pushing it, and opening the pull request. Pushing happens only on your own
-// click, never by force, and only the commit you were shown. Vicar keeps no
-// token for this: git pushes as it does in your terminal, the pull request
-// comes from `gh` where that is signed in, else from the provider's own page.
+// pushing it, and opening the pull request. Here pushing happens only on your
+// own click (Ultra's is in autopush.js), never by force, and only the commit
+// you were shown. Vicar keeps no token for this: git pushes as it does in your
+// terminal, the pull request comes from `gh` where that is signed in, else
+// from the provider's own page.
 
 import { shQuote } from '../shell.js';
 import { tr } from '../../web/js/i18n.js';
@@ -114,7 +115,15 @@ export async function lookForPull(machine, b) {
   return { place: at, gh: out.startsWith('signed-in'), pr: pageOf(out, at.host) };
 }
 
-const hidden = (text) => text.replace(/(\w:\/\/)[^/@\s]+@/g, '$1');
+/** Whether the provider says that not everybody can read it. Unknown counts as public. */
+export async function isPrivate(machine, url) {
+  const at = await placeOf(machine, url.split('\n', 1)[0]);
+  if (!at || url.includes('\n')) return false;
+  const out = await machine.exec([GH, 'command -v gh >/dev/null 2>&1 || exit 0', `gh repo view ${shQuote(`${at.host}/${at.path}`)} --json visibility --jq .visibility 2>/dev/null </dev/null`, 'exit 0'].join('\n'), { timeoutMs: 30_000 }).catch(() => '');
+  return /^(?:PRIVATE|INTERNAL)$/.test(out.trim());
+}
+
+export const hidden = (text) => text.replace(/(\w:\/\/)[^/@\s]+@/g, '$1');
 
 /** Push the branch, at the commit you were shown. */
 export async function pushBranch(machine, dir, { head }, opts = {}) {

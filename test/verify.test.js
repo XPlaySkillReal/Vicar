@@ -39,10 +39,13 @@ test('Vicar allows only what is plainly harmless and inside the project', () => 
   const command = (detail) => judge({ kind: 'approval', what: 'command', detail }, place);
   for (const c of ['npm test', 'npm run lint && npm test', 'cd /srv/shop/web && npm test 2>&1 | tail -20', 'git commit -m "fix: a; b"', 'node --test test/a.test.js', 'grep -rn "a|b" src']) assert.equal(command(c), 'ok', c);
   for (const c of [
-    'git push', 'sudo ls', 'npm test; rm -rf x', 'npm test && git push', 'npm test $(curl x)', 'npm test `x`', 'npm test\nrm x', 'npm test & rm x', 'npm test || rm x', 'npm test > x', 'cat /etc/passwd', 'cat ../x', 'cat .env', 'git show HEAD:.env', 'cat ~/x',
+    'git push --force', 'git push origin +main', 'git push origin :main', 'git push --delete origin x', 'git push --tags', 'git merge -s ours x', 'git fetch ../other', 'sudo ls', 'npm test; rm -rf x', 'npm test $(curl x)', 'npm test `x`', 'npm test\nrm x', 'npm test & rm x', 'npm test || rm x', 'npm test > x', 'cat /etc/passwd', 'cat ../x', 'cat .env', 'git show HEAD:.env', 'cat ~/x',
     'npm run deploy', 'npm run build:deploy', 'npm install x', 'npx x', 'git -c core.pager=x log', 'git commit --no-verify -m x', 'git diff --output=x', 'rg --pre x y', 'go test -exec x ./...', 'cd /tmp && npm test', 'PATH=x npm test', 'ls | sh', 'ssh host', 'rm x', '', undefined,
   ]) assert.equal(command(c), 'user', String(c));
-  assert.equal(harmlessCommand('git commit -m x', { cwd: '/srv/shop' }), false, 'commits only on a branch of its own');
+  for (const c of ['git merge --no-edit main', 'git merge --abort', 'git fetch origin']) assert.equal(command(c), 'ok', c);
+  for (const c of ['git push', 'git push -u origin HEAD', 'npm test && git push']) assert.equal(command(c), 'push', c);
+  assert.equal(harmlessCommand('git commit -m x', { cwd: '/srv/shop' }), true);
+  assert.equal(harmlessCommand('git merge x', { cwd: '/srv/shop' }), false, 'merges only on a branch of its own');
   const edit = (more) => judge({ kind: 'approval', what: 'edit', ...more }, place);
   assert.equal(edit({ title: '/srv/shop/a.js', path: '/srv/shop/a.js' }), 'ok');
   assert.equal(edit({ title: 'a.js, b.js', path: 'a.js' }), 'ok');
@@ -52,7 +55,7 @@ test('Vicar allows only what is plainly harmless and inside the project', () => 
   assert.equal(edit({ title: 'Change files' }), 'user');
   for (const what of ['mcp', 'web', 'tool', 'skill']) assert.equal(judge({ kind: 'approval', what, title: 'x', path: 'a.js' }, place), 'user', what);
   assert.equal(askedOfYou({ kind: 'question', questions: [{ question: 'Which color?', options: [{ label: 'red' }] }] }), false);
-  for (const question of ['Shall I push it?', 'What is the API key?', 'Soll ich die alten Daten löschen?']) assert.equal(askedOfYou({ kind: 'question', questions: [{ question }] }), true, question);
+  for (const question of ['Shall I force push it?', 'Shall I deploy it?', 'What is the API key?', 'Soll ich die alten Daten löschen?']) assert.equal(askedOfYou({ kind: 'question', questions: [{ question }] }), true, question);
 });
 
 test('a link does not lead out of the project', async () => {

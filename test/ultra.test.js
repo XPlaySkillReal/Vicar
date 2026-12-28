@@ -117,7 +117,7 @@ test('from a request to the merge: two agents at once, a defect goes back, one y
     }
     await approve(o);
   };
-  play.orchestrator = conductor({ title: 'Letters', goal: 'Files a and b', criteria: ['Both files are there', 'They are right'], folder: root, merge: true, items: [{ title: 'Write a', prompt: 'Write a', criteria: ['a.txt has an a'] }, { title: 'Write b', prompt: 'Write b', criteria: ['b.txt is right'] }] });
+  play.orchestrator = conductor({ title: 'Letters', merge: false, goal: 'Files a and b', criteria: ['Both files are there', 'They are right'], folder: root, items: [{ title: 'Write a', prompt: 'Write a', criteria: ['a.txt has an a'] }, { title: 'Write b', prompt: 'Write b', criteria: ['b.txt is right'] }] });
   await say('go');
 
   // The project's check runs once you allowed it.
@@ -175,7 +175,7 @@ test('an agent that says it is done while the tests fail is sent back three time
     talk('All done, the tests pass.');
   };
   play.reviewer = async () => assert.fail('nothing to review while the tests fail');
-  play.orchestrator = conductor({ title: 'Broken', goal: 'x', criteria: ['x works'], folder: root, items: [{ title: 'Do x', prompt: 'Do x', criteria: ['x works'] }] });
+  play.orchestrator = conductor({ title: 'Broken', merge: false, goal: 'x', criteria: ['x works'], folder: root, items: [{ title: 'Do x', prompt: 'Do x', criteria: ['x works'] }] });
   await say('go');
   const n = await need('Broken', 'rounds');
   assert.equal(turns, 4);
@@ -205,7 +205,7 @@ test('a change after the check makes it void', async () => {
   play.reviewer = async (o) => (reviews++, approve(o));
   let refused;
   play.orchestrator = async ({ text, tool, say: talk }) => {
-    if (/User: go/.test(text)) await tool('job', { title: 'Later', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'A', prompt: 'a', criteria: ['a is there'] }] });
+    if (/User: go/.test(text)) await tool('job', { title: 'Later', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'A', prompt: 'a', criteria: ['a is there'] }] });
     const id = /All parts of job (j_\S+)/.exec(text)?.[1];
     if (id) {
       const copy = (await job('Later')).items[0].thread;
@@ -251,29 +251,28 @@ test('what an agent writes widens nothing: another project, a merge, a new agent
   assert.match(results[1].text, /Not done yet/);
   assert.equal([...world.host.threads.values()].some((t) => t.meta.cwd.startsWith(other)), false);
   await answer(n, 1);
-  const merge = await need('Sly', 'merge');
-  assert.match(git(root, 'show', 'vicar/color:color.txt'), /blue/);
-  await answer(merge, 0);
   assert.deepEqual((await over('Sly')).assumptions, ['blue']);
+  assert.equal(fs.readFileSync(path.join(root, 'color.txt'), 'utf8'), 'blue\n');
 });
 
-test('harmless permissions are given once and quietly; a push is yours', async () => {
+test('harmless permissions are given once and quietly; a plain push waits for the check, a forced one is yours', async () => {
   const root = repo('asks');
   await allow(root);
   const replies = [];
   play.worker = async ({ t, put }) => {
-    replies.push(await t.ask({ kind: 'approval', what: 'command', title: 'Tests', detail: 'npm test', always: true }));
-    replies.push(await t.ask({ kind: 'approval', what: 'command', title: 'Push', detail: 'git push', always: true }));
+    for (const detail of ['npm test', 'git push', 'git push --force']) replies.push(await t.ask({ kind: 'approval', what: 'command', title: detail, detail, always: true }));
     put('a.txt', 'a\n');
   };
   play.reviewer = approve;
-  play.orchestrator = conductor({ title: 'Asks', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'With asks', prompt: 'a', criteria: ['a is there'] }] });
+  play.orchestrator = conductor({ title: 'Asks', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'With asks', prompt: 'a', criteria: ['a is there'] }] });
   await say('go');
   const { thread } = (await until(async () => ((await job('Asks'))?.items[0].thread ? job('Asks') : null))).items[0];
-  const t = await until(() => world.get(thread).summary().asks.find((a) => a.detail === 'git push') && world.get(thread));
-  assert.deepEqual(replies, [{ decision: 'allow' }]);
+  const t = await until(() => world.get(thread).summary().asks.find((a) => a.detail === 'git push --force') && world.get(thread));
+  assert.deepEqual(replies[0], { decision: 'allow' });
+  assert.equal(replies[1].decision, 'deny');
+  assert.match(replies[1].message, /Vicar merges and pushes by itself/);
   await new Promise((r) => setTimeout(r, 500));
-  assert.equal(replies.length, 1, 'it stays yours');
+  assert.equal(replies.length, 2, 'it stays yours');
   const [ask] = t.summary().asks;
   await until(async () => ((await job('Asks')).state === 'needs_you' && (await job('Asks')).items[0].state === 'asks')); // its card says so
   assert.equal((await ultra()).kept.includes(ask.id), false);
@@ -292,7 +291,7 @@ test('a plan the agent makes unasked goes to the orchestrator within a job, not 
   };
   play.reviewer = approve;
   let plans = 0;
-  play.orchestrator = conductor({ title: 'Planned', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Unasked', prompt: 'a', criteria: ['a is there'] }] }, async ({ text, tool }) => {
+  play.orchestrator = conductor({ title: 'Planned', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Unasked', prompt: 'a', criteria: ['a is there'] }] }, async ({ text, tool }) => {
     const thread = /\(thread (\S+)\) proposes a plan/.exec(text)?.[1];
     if (thread) assert.equal((await tool('implement_plan', { thread })).ok, true, String(plans++));
   });
@@ -315,7 +314,7 @@ test('switched off or restarted in the middle, nothing is lost and nothing happe
   };
   let reviews = 0;
   play.reviewer = async (o) => (reviews++, approve(o));
-  play.orchestrator = conductor({ title: 'Pause', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Long', prompt: 'a', criteria: ['a is there'] }] });
+  play.orchestrator = conductor({ title: 'Pause', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Long', prompt: 'a', criteria: ['a is there'] }] });
   await say('go');
   await until(() => release);
   await set(false);
@@ -348,7 +347,7 @@ test('the project moved on with a conflict: it is solved in the copy and checked
     } else put('base.txt', 'theirs\n');
   };
   play.reviewer = approve;
-  play.orchestrator = conductor({ title: 'Moved', goal: 'a', criteria: ['base is right'], folder: root, items: [{ title: 'Base', prompt: 'a', criteria: ['base is right'] }] });
+  play.orchestrator = conductor({ title: 'Moved', merge: false, goal: 'a', criteria: ['base is right'], folder: root, items: [{ title: 'Base', prompt: 'a', criteria: ['base is right'] }] });
   await say('go');
   const n = await need('Moved', 'merge');
   fs.writeFileSync(path.join(root, 'base.txt'), 'yours\n');
@@ -381,7 +380,7 @@ test('an agent that gets nowhere wakes the orchestrator; "stop everything" halts
   const root = repo('stuck');
   let woke = 0;
   play.worker = () => new Promise(() => {});
-  play.orchestrator = conductor({ title: 'Stuck', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Hang', prompt: 'a', criteria: ['a is there'] }] }, async ({ text }) => void (woke += /has not taken a new step/.test(text)));
+  play.orchestrator = conductor({ title: 'Stuck', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Hang', prompt: 'a', criteria: ['a is there'] }] }, async ({ text }) => void (woke += /has not taken a new step/.test(text)));
   await say('go');
   await until(() => woke, 9000);
   const { thread } = (await job('Stuck')).items[0];

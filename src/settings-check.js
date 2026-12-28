@@ -4,6 +4,7 @@
 // a wrong value refuses the whole change.
 
 import { isAgent as isKnownKind } from './orchestrator/agents.js';
+import { TIDY_HOURS } from './orchestrator/tidy.js';
 import { KROKO_VARIANTS } from './voice/kroko.js';
 import { httpError } from './http/http.js';
 import { quietPatch } from '../web/js/quiet.js';
@@ -32,6 +33,7 @@ const FIELDS = {
     language: text(/^[\p{L}\p{M} ,()-]{0,40}$/u), // goes into the agent's instructions
     confirmDangerous: bool,
     ultra: bool,
+    tidyHours: oneOf(...TIDY_HOURS),
   },
   sessions: {
     agent: (v) => v === '' || isKnownKind(v),

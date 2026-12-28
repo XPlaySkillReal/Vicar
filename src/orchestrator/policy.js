@@ -11,7 +11,8 @@
 // With Ultra on (supervisor.js), an event turn can be about one of its jobs.
 // Within that job it may act: write to its agents, answer them, have their
 // plans carried out. Everything else asks you as before, only that the
-// question waits for you instead of running out.
+// question waits for you instead of running out. In a turn of yours it also
+// does git's everyday work without asking (`turn.routine`), and stops an agent.
 //
 // `null`: runs. 'confirm': Vicar asks you first. { refuse }: does not run, and
 // the agent is told why.
@@ -61,6 +62,7 @@ const IN_JOB = { send_message: mine, implement_plan: mine, interrupt_thread: min
  * @param {string} [turn.kind]  none: outside any turn, treated like an event
  * @param {(input: object) => boolean} [turn.askedBefore]
  * @param {boolean} [turn.ultra]  whether Ultra is on
+ * @param {(input: object) => boolean} [turn.routine]  whether a command is everyday work in a project of yours
  * @param {{ id: string, mine: Function, mayAnswer: Function }} [turn.job]  the job of Ultra this event turn is about
  * @param {(session: string) => boolean} [turn.reports]  whether the event is about that session
  */
@@ -70,6 +72,7 @@ export function decide(tool, input, turn) {
     if (yours(turn)) return null;
     return turn.job && input[tool === 'job' ? 'id' : 'job'] === turn.job.id ? null : { refuse: turn.job ? `Not done: this turn is about job ${turn.job.id} only.` : NOT_ASKED };
   }
+  if (turn.ultra && turn.kind === 'user' && (tool === 'interrupt_thread' || (tool === 'run_command' && turn.routine?.(input)))) return null;
   if (turn.job && IN_JOB[tool]?.(input, turn.job)) return null;
   return POLICY[tool]?.(input, turn) ?? null;
 }

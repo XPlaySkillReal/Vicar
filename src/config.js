@@ -60,6 +60,9 @@ export const DEFAULT_SETTINGS = {
     confirmDangerous: true,
     // Ultra: it carries jobs through to a checked result by itself (supervisor.js).
     ultra: false,
+    // With Ultra on, finished sessions are deleted after so many hours without
+    // anything new (tidy.js); 0 = never.
+    tidyHours: 24,
   },
   sessions: {
     // Agents the orchestrator starts for you, unless you name something else.

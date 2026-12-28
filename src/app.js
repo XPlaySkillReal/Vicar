@@ -34,6 +34,7 @@ import { Orchestrator } from './orchestrator/orchestrator.js';
 import { Jobs } from './orchestrator/jobs.js';
 import { Verifier } from './orchestrator/verify.js';
 import { Supervisor } from './orchestrator/supervisor.js';
+import { plannedThreads } from './orchestrator/tidy.js';
 import { AGENTS, sessionLabel } from './orchestrator/agents.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
@@ -144,6 +145,8 @@ export async function createApp({ ultraTimes = {} } = {}) {
     usage,
     watched: (id) => hub.isWatched(id),
     tell: (session, item) => tellAsk(session, item),
+    planned: () => plannedThreads({ plans: plans.items, schedules: schedules.items, fleet }),
+    wanted: (machineId, dir) => startsIn(machineId, dir),
     times: ultraTimes,
   });
   const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit, ultra });
@@ -217,7 +220,9 @@ export async function createApp({ ultraTimes = {} } = {}) {
     });
   }
   // Copies nobody needs any more go by themselves, if nothing is lost with that.
-  worktrees.watch({ fleet, wanted: (machineId, dir) => [...ultra.jobs.open().flatMap((j) => j.items.map((i) => [j.machineId, i.cwd])), ...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir)) });
+  /** Something planned, or a job, starts in that copy of a project. */
+  const startsIn = (machineId, dir) => [...ultra.jobs.open().flatMap((j) => j.items.map((i) => [j.machineId, i.cwd])), ...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir));
+  worktrees.watch({ fleet, wanted: startsIn });
   for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
   }
@@ -238,6 +243,11 @@ export async function createApp({ ultraTimes = {} } = {}) {
     phones.needs(job, need);
   });
   ultra.jobs.on('settled', ({ need }) => phones.settled(need));
+  // How it goes meanwhile: a line in the conversation, the milestones also spoken.
+  ultra.on('progress', ({ text, spoken }) => {
+    orchestrator.addEntry({ role: 'event', text });
+    if (spoken) orchestrator.emit('speech.say', { text, unasked: true });
+  });
   ultra.on('done', ({ job, text, quiet }) => {
     if (quiet) return orchestrator.addEntry({ role: 'event', text: text.replace(/\n+/g, ' · ') });
     orchestrator.tell(text);

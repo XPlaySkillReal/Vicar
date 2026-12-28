@@ -506,7 +506,13 @@ class SettingsModal {
       ),
       loading ? h('p.hint', tr('Checking which agents are installed…')) : usable.length ? null : h('div.callout.warn', tr('No coding agent found there. Install one (Claude Code, Codex, Antigravity or OpenCode) and sign in.')),
       h('label.switch', h('input', { type: 'checkbox', checked: Boolean(o.ultra), onchange: (ev) => save({ ultra: ev.target.checked }) }), tr('Ultra: carries jobs through to a checked result by itself')),
-      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. You are asked before a merge and for whatever cannot be undone. This uses clearly more of your agents’ limits.')),
+      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. What passed is merged and pushed without asking, after a look for private data. You are asked before a deployment and for whatever cannot be undone. This uses clearly more of your agents’ limits.')),
+      h(
+        'div.field',
+        h('label', { for: 'or-tidy' }, tr('Ultra deletes finished sessions')),
+        select('or-tidy', String(o.tidyHours ?? 24), [['0', tr('Never')], ['6', tr('after {n} hours', { n: 6 })], ['24', tr('after {n} hours', { n: 24 })], ['72', tr('after {n} days', { n: 3 })], ['168', tr('after {n} days', { n: 7 })]], (v) => save({ tidyHours: Number(v) })),
+        h('span.hint', tr('Counted from when something last happened in it. Never one that still works, waits or failed, that something is planned for, that you have not read, or whose changes are not committed and merged. “Ultra: hands off” in a thread’s menu keeps it.')),
+      ),
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (deleting threads, allowing what agents ask for, running commands)')),
       h('div.row', { style: { marginTop: '16px' } }, h('button.btn', { type: 'button', onclick: () => post('/api/conversation/new', {}).then(() => toast(tr('The next message starts a new conversation.'), { timeout: 2500 }), toastError) }, icon('refresh'), tr('New conversation')), h('span.hint', tr('Memory is kept.'))),
     ];
