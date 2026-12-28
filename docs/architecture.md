@@ -30,7 +30,7 @@ There are two programs. **Vicar** is the one web server you open. The **Vicar ho
 - **How Vicar talks to it:** newline-delimited JSON over `~/.local/state/vicar-host/host.sock` (mode 0600), requests and events on one lasting connection (`host/src/server.js`, `fleet/host-client.js`). From another server the socket is reached with OpenSSH stream-local forwarding: the host never listens on the network.
 - **Threads on disk:** `threads/<id>/thread.json` is what the list shows, `items.jsonl` the conversation. A changed item is appended again; the last line of an id counts. A thread is read when somebody looks at it and dropped from memory when nobody does.
 - **Subagents in the background:** a turn that ends while they work is an interim one (`more`). The task stays open and goes on in the turn the agent starts when they are done.
-- **While Vicar is away** agents work on. When it is connected again, it closes and reports the tasks that ended meanwhile.
+- **While Vicar is away** agents work on. When it is connected again, it closes and reports the tasks that ended meanwhile, and the unread threads without a task (the ten newest). `data/heard.json` holds up to when it heard of ends, per machine and by that machine's clock, so this also works over a restart of Vicar. What comes while the orchestrator's own agent cannot run is shown as a notice and told to it with its next turn.
 - **After a restart of the host:** the agent's own session id is in `thread.json`, so the agent picks up its conversation. A turn that was cut short is told to go on, at most twice.
 
 ### Agents
@@ -72,7 +72,7 @@ They are signed in with your own accounts, as in the terminal; no API key passes
 | **Auto** (`auto`, the default) | `auto` (its own check; `default` for models without it) | as before, its reviewer decides | `auto` | not offered, runs as *Supervised* |
 | **Full access** (`full`) | `bypassPermissions` (not as root) | no sandbox, never asks | `--dangerously-skip-permissions` | everything |
 
-*Plan first* is separate from the mode: the agent reads and proposes a plan as a card. *Implement* carries it out in the same thread, *Implement in a new thread* starts one with nothing but the plan. A plan can be carried out once.
+*Plan first* is separate from the mode: the agent reads and proposes a plan as a card. *Implement* carries it out in the same thread, *Implement in a new thread* starts one with nothing but the plan. A plan can be carried out once. Until you carry it out or answer it, the thread's summary names it as `proposed` and the end of its turn carries it, whether the thread plans first or the agent made it unasked: the orchestrator tells you and has it in its snapshot.
 
 Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), since rules you allowed in its terminal would otherwise let it skip questions here.
 
@@ -231,6 +231,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `memory/` | items, projects, journal, ledger |
 | `notes/` | the second brain, one Markdown file per note |
+| `heard.json` | up to when Vicar heard of ended turns, per machine |
 | `schedules.json`, `plans.json` | automations: at a set time, and once something happens |
 | `souffleur/` | prompts, notes and learned rules with their versions, ledger, feedback, log of sent tasks |
 | `tls/` | self-signed certificate |

@@ -12,14 +12,24 @@ const unfolded = new Set(); // tasks whose result you opened; survives redraws
 
 export const openTasks = (tasks) => tasks.filter((t) => OPEN.includes(t.state));
 /**
- * The agents at work, each once however many tasks it was given: the task that
- * waits for you, else the one it works on, else the newest that waits in line.
+ * The agents at work, each once: [{ id, state, task, thread }]. What a thread
+ * does counts, whoever started it; an open task adds one that is just about to
+ * start or waits in line. `task`: of several the one that waits for you, else
+ * the one it works on, else the newest in line; null when it has none.
  */
-export function agentsAtWork(tasks) {
-  const urgency = (t) => ['sent', 'working', 'blocked'].indexOf(t.state);
+export function agentsAtWork(tasks, threads) {
+  const urgency = (t) => OPEN.indexOf(t.state);
   const by = new Map();
   for (const t of openTasks(tasks)) if (!by.has(t.sessionId) || urgency(t) > urgency(by.get(t.sessionId))) by.set(t.sessionId, t);
-  return [...by.values()];
+  const known = new Map(threads.map((t) => [t.id, t]));
+  // Its turn may be over while its subagents go on in the background.
+  const busy = (t) => t.status !== 'idle' || (t.running && t.agents.length > 0);
+  const ids = new Set([...by.keys(), ...threads.filter((t) => !t.role && busy(t)).map((t) => t.id)]);
+  return [...ids].map((id) => {
+    const [task, thread] = [by.get(id) ?? null, known.get(id) ?? null];
+    const blocked = thread && thread.status !== 'idle' ? thread.status === 'waiting' : task?.state === 'blocked';
+    return { id, state: blocked ? 'blocked' : 'working', task, thread };
+  });
 }
 export const endedTasks = (tasks) => tasks.filter((t) => !OPEN.includes(t.state));
 

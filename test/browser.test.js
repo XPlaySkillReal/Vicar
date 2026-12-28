@@ -143,6 +143,34 @@ test('Enter twice sends a message once, and the answer is there, laid out', opts
   if (process.env.SHOT) await b.shot(process.env.SHOT);
 });
 
+test('a page in the background says so, and when it is back', opts, async () => {
+  await open(two);
+  await until(() => b.ev(`Boolean(document.querySelector('${box}'))`));
+  const sent = await b.ev(`(() => {
+    const sent = [];
+    const { send } = WebSocket.prototype;
+    WebSocket.prototype.send = function (data) { if (String(data).includes('"hidden"')) sent.push(JSON.parse(data).hidden); return send.call(this, data); };
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    delete document.hidden;
+    WebSocket.prototype.send = send;
+    return sent.join();
+  })()`);
+  assert.equal(sent, 'true,false');
+});
+
+test('the orchestrator page counts an agent at work that has no task from it', opts, async () => {
+  const id = await world.thread({ title: 'On its own', text: 'hold' });
+  await b.ev(`location.hash = '#/'`);
+  await until(() => b.ev(`document.querySelector('.agents-box')?.innerText.includes('On its own')`));
+  assert.match(await b.ev(`document.querySelector('.agents-box').innerText`), /^1 agent at work for you\s+On its own\s+working/);
+  world.drivers.find((d) => `local/${d.thread.id}` === id).finish();
+  await until(() => b.ev(`!document.querySelector('.agents-box')`));
+  await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+});
+
 test('a half-typed answer survives another agent asking; then it is the answer', opts, async () => {
   await world.host.call('thread.send', { thread: one.replace('local/', ''), text: 'question' });
   await open(one);

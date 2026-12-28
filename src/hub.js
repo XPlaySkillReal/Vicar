@@ -81,6 +81,7 @@ export class Hub {
       allowed,
       audio: true,
       watch: null,
+      hidden: false,
       send: (msg) => {
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
       },
@@ -111,6 +112,7 @@ export class Hub {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
     if (msg.type === 'audio') client.audio = Boolean(msg.enabled);
     else if (msg.type === 'watch') this.watch(client, msg.thread);
+    else if (msg.type === 'hidden') client.hidden = Boolean(msg.hidden);
     else if (msg.type === 'unwatch') this.unwatch(client);
     else this.handlers.message?.(client, msg);
   }
@@ -144,9 +146,9 @@ export class Hub {
 
   // --- the thread a browser looks at --------------------------------------------
 
-  /** Whether someone has this thread open right now. */
+  /** Whether someone has this thread open and can see it right now: a tab in the background does not count. */
   isWatched(id) {
-    return [...this.clients].some((c) => c.watch?.session === id);
+    return [...this.clients].some((c) => c.watch?.session === id && !c.hidden);
   }
 
   async watch(client, session) {

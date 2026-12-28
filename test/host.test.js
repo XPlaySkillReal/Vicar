@@ -139,14 +139,17 @@ test('a question needs an answer to each part; stopping the turn takes it back',
 test('a plan stops the agent; it is carried out here or in a new thread', async () => {
   const { host, cwd, drivers } = world();
   const { id } = await host.call('thread.create', { agent: 'fake', cwd, plan: true, model: 'fake-1', text: 'plan' });
-  await once(host, 'ended', id);
+  const told = await once(host, 'ended', id);
   const plan = host.threads.get(id).read().items.find((i) => i.type === 'plan');
   assert.deepEqual([plan.state, plan.text], ['open', '# Do it']);
+  assert.deepEqual(told.plan, { id: plan.id, text: '# Do it' });
+  assert.equal(host.threads.get(id).summary().proposed.id, plan.id);
   const made = await host.call('thread.implement', { thread: id, item: plan.id, fresh: true });
   await once(host, 'ended', made.id);
   assert.deepEqual([made.parent, made.model, made.plan], [id, 'fake-1', false]);
   assert.equal(drivers[1].got[0], `${PLAN_PREFIX}# Do it`);
   assert.equal(host.threads.get(id).items.get(plan.id).in, made.id);
+  assert.equal(host.threads.get(id).summary().proposed, null);
   await assert.rejects(async () => host.call('thread.implement', { thread: id, item: plan.id }), /no longer open/);
   await host.call('thread.send', { thread: id, text: 'plan' });
   await once(host, 'ended', id);

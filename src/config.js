@@ -18,6 +18,7 @@ export const paths = {
   transcript: path.join(DATA_DIR, 'transcript.json'),
   schedules: path.join(DATA_DIR, 'schedules.json'),
   plans: path.join(DATA_DIR, 'plans.json'),
+  heard: path.join(DATA_DIR, 'heard.json'),
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),

@@ -30,7 +30,7 @@ const GIVES_THREAD = new Set(['thread.create', 'thread.adopt', 'thread.get', 'th
 const STARTS_WORK = new Set(['thread.send', 'thread.sendQueued', 'thread.implement', 'thread.compact']);
 
 export class Machine extends EventEmitter {
-  constructor(def, { resolveKey, transport } = {}) {
+  constructor(def, { resolveKey, transport, heard = new Map() } = {}) {
     super();
     this.def = def;
     this.id = def.id;
@@ -38,6 +38,8 @@ export class Machine extends EventEmitter {
     this.kind = def.kind;
     this.makeTransport = transport ?? (() => createTransport(def, { resolveKey }));
     this.all = new Map(); // thread id -> summary; kept while the connection is away
+    this.heard = heard;
+    this.missed = new Map(); // thread id -> summary: ended while nobody was connected, not told yet
     this.status = 'idle';
     this.error = null;
     this.errorCode = null;
@@ -138,7 +140,9 @@ export class Machine extends EventEmitter {
       this.emit('change');
     });
     client.on('ask', ({ thread, item }) => this.emit('ask', { thread: this.all.get(thread) ?? { id: thread }, item }));
-    client.on('ended', (e) => this.emit('ended', { ...e, thread: this.all.get(e.thread) ?? { id: e.thread } }));
+    let greeted = false;
+    // One that comes before the threads are known is found among them below.
+    client.on('ended', (e) => (greeted || this.heard.get(this.id) === undefined) && this.emit('ended', { ...e, thread: this.all.get(e.thread) ?? { id: e.thread } }));
     client.on('items', (d) => this.emit('items', d));
     client.on('tool', (c) => this.emit('tool', c));
     client.on('limits', (l) => this.setLimits(l));
@@ -149,6 +153,8 @@ export class Machine extends EventEmitter {
     await client.call('subscribe');
     const { threads, limits, ...info } = await client.call('hello');
     this.info = info;
+    this.findMissed(threads);
+    greeted = true;
     const now = new Map(threads.map((t) => [t.id, t]));
     for (const id of this.all.keys()) if (!now.has(id)) this.all.delete(id);
     for (const t of threads) this.onThread(t, { quiet: !this.greeted });
@@ -162,9 +168,26 @@ export class Machine extends EventEmitter {
     this.emit('change');
   }
 
+  /** Threads whose turn ended since Vicar last heard of one here. The very first time there is nothing to compare with. */
+  findMissed(threads) {
+    const heard = this.heard.get(this.id);
+    for (const t of heard === undefined ? [] : threads) {
+      if ((t.doneAt ?? 0) > heard && t.status === 'idle' && !t.role && !t.agents?.length && t.lastState !== 'interrupted') this.missed.set(t.id, t);
+    }
+    const last = Math.max(0, ...threads.map((t) => t.doneAt ?? 0));
+    if (heard === undefined || last > heard) this.heard.set(this.id, last);
+  }
+
+  takeMissed() {
+    const out = [...this.missed.values()];
+    this.missed.clear();
+    return out;
+  }
+
   onThread(t, { quiet = false } = {}) {
     const old = this.all.get(t.id);
     this.all.set(t.id, t);
+    if ((t.doneAt ?? 0) > (this.heard.get(this.id) ?? Infinity)) this.heard.set(this.id, t.doneAt);
     const [from, to] = [old && statusOf(old), statusOf(t)];
     if (from !== to && old && !quiet) this.emit('thread-status', { thread: t, from, to });
     this.emit('change');

@@ -25,6 +25,7 @@ function threadLine(s) {
   if (s.root && s.root !== s.cwd) parts.push(`project ${s.project}`);
   if (s.branch) parts.push(`branch ${s.branch}`);
   if (s.error) parts.push(`error: ${s.error.slice(0, 120)}`);
+  if (s.plan) parts.push('its plan waits for approval');
   if (s.settled) parts.push('settled');
   return parts.filter(Boolean).join(' | ');
 }
@@ -178,6 +179,9 @@ const flat = (t, n) => {
   return s.length > n ? `${s.slice(0, n)} …` : s;
 };
 
+/** The last turn that is over in these items. */
+const lastEnd = (items) => items.findLast((i) => i.type === 'turn')?.turn ?? null;
+
 /** One entry of a conversation, for the orchestrator to read. */
 export function itemText(i) {
   switch (i.type) {
@@ -216,9 +220,10 @@ const IMPL = {
     return sessions.length ? sessions.map(threadLine).join('\n') : 'No threads.';
   },
 
-  async read_thread({ thread, items = 12 }, { fleet }) {
+  async read_thread({ thread, items = 12 }, { fleet, onSeen }) {
     const { machine, session: s, thread: t } = fleet.resolve(thread);
     const { items: list } = await machine.call('thread.read', { thread: t.id, limit: Math.min(Math.max(items, 1), 100) * 2 });
+    onSeen?.(lastEnd(list));
     const texts = list.map(itemText).filter(Boolean).slice(-items);
     let text = texts.join('\n');
     if (text.length > MAX_READ) text = `… ${text.slice(-MAX_READ)}`;
@@ -368,13 +373,15 @@ const IMPL = {
     return out + (prepared ? souffleur.describe(prepared) : '');
   },
 
-  async wait_for_thread({ thread, seconds = 60 }, { fleet, signal }) {
+  async wait_for_thread({ thread, seconds = 60 }, { fleet, signal, onSeen }) {
     const { machine, session: s } = fleet.resolve(thread);
     const until = Date.now() + Math.min(Math.max(seconds, 5), 300) * 1000;
-    const status = () => fleet.sessions().find((x) => x.id === s.id)?.status;
+    const now = () => fleet.sessions().find((x) => x.id === s.id);
+    const status = () => now()?.status;
     while (status() === 'working' && Date.now() < until && !signal?.aborted) await sleep(250);
     const { items } = await machine.call('thread.read', { thread: s.threadId, limit: 12 });
-    return `State: ${status() === 'working' ? 'still working (time is up)' : status()}\n--- its last entries ---\n${flat(items.map(itemText).filter(Boolean).join('\n').slice(-4000), 4000)}`;
+    onSeen?.(lastEnd(items));
+    return `State: ${status() === 'working' ? 'still working (time is up)' : status()}${now()?.plan ? ', its plan waits for approval (implement_plan)' : ''}\n--- its last entries ---\n${flat(items.map(itemText).filter(Boolean).join('\n').slice(-4000), 4000)}`;
   },
 
   async answer_thread(input, { fleet }) {
@@ -628,7 +635,7 @@ export class ToolRunner {
       confirmed = 'yes';
     }
     try {
-      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted });
+      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };

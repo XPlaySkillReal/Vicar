@@ -181,8 +181,10 @@ export class ClaudeDriver {
   async configure(patch) {
     if (!this.query) return;
     const mode = this.permissionMode();
-    if (mode !== this.applied.mode) {
+    // It may have gone into plan mode by itself, which carrying out its plan ends.
+    if (mode !== this.applied.mode || (this.entered && 'plan' in patch)) {
       await this.query.setPermissionMode(mode);
+      this.entered = false;
       this.applied.mode = mode;
     }
     const { meta } = this.thread;
@@ -375,6 +377,7 @@ export class ClaudeDriver {
       if (parent && words) this.handed.set(parent, words);
       return;
     }
+    if (name === 'EnterPlanMode' && !parent) this.entered = true;
     if (['ExitPlanMode', 'EnterPlanMode', 'AskUserQuestion', 'ToolSearch', 'TaskList', 'TaskGet'].includes(name)) return;
     if (name === 'TodoWrite') return !parent && t.todos((input.todos ?? []).map((x) => ({ text: x.content, status: TODO[x.status] ?? 'open' })));
     if (name === 'TaskCreate') return;

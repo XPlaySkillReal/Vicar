@@ -11,6 +11,7 @@ import { checkSettings, loosens } from './settings-check.js';
 import { noteRunning, noteStopped } from './backup.js';
 import { Vault } from './vault.js';
 import { Auth, sessionCookie } from './auth.js';
+import { Heard } from './fleet/heard.js';
 import { Fleet, LOCAL_ID } from './fleet/fleet.js';
 import { Machine, statusOf } from './fleet/machine.js';
 import { askTitle, choicesOf, describeAsk, shownAsk, spokenAsk } from './fleet/asks.js';
@@ -59,6 +60,9 @@ const log = logger('vicar');
 export const VERSION = '0.2.0';
 
 const LIMITS_MS = 5 * 60_000; // how often the usage limits are read while a page is open
+const ON_ITS_WAY_MS = 10_000; // how long a new task may take to reach its agent
+const MISSED_SHOWN = 10; // threads without a task that ended while Vicar was away
+const PLAN_SHOWN = 6000; // characters of a plan the orchestrator gets with the news of it
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
@@ -77,7 +81,7 @@ export async function createApp() {
   settings.onChange((value) => setLanguage(value.language));
   const vault = new Vault();
   const auth = new Auth(vault);
-  const fleet = new Fleet({ vault });
+  const fleet = new Fleet({ vault, heard: new Heard(paths.heard) });
   const history = new History(paths.historyDir);
   const tasks = new Tasks(paths.tasks, {
     history,
@@ -218,7 +222,8 @@ export async function createApp() {
   // Whether the orchestrator reports this (it is the one you talk to), or a
   // plain notice does: when reports are off for it, or the orchestrator
   // cannot run right now.
-  const shouldReport = ({ report }, task) => (report === 'all' || (report === 'tasks' && Boolean(task))) && orchestrator.canReport();
+  const isWanted = ({ report }, task) => report === 'all' || (report === 'tasks' && Boolean(task));
+  const shouldReport = (n, task) => isWanted(n, task) && orchestrator.canReport();
   usage.on('change', () => hub.broadcast({ type: 'usage', usage: usage.list() }));
   fleet.on('machine-online', () => usage.refresh({ refresh: false }));
   const limitsTimer = setInterval(() => hub.clients.size && usage.refresh({ refresh: false }), LIMITS_MS);
@@ -231,52 +236,85 @@ export async function createApp() {
   const at = (session) => ({ label: sessionLabel(session), machine: session.machine, id: session.id });
 
   /** A turn of an agent is over: the orchestrator reports to you, or a plain notice does. */
-  fleet.on('ended', ({ session, state, reply, error, code, tasks: ids, source, more }) => {
+  fleet.on('ended', ({ session, state, reply, error, code, tasks: ids, source, more, plan = null, turn = null }) => {
     // Its subagents still work in the background: it goes on by itself, and that is the end to tell about.
-    if (more) return hub.broadcast({ type: 'ended', session, state, code, task: null, more });
-    const task = tasks.ended(ids ?? [], state, reply);
-    hub.broadcast({ type: 'ended', session, state, code, task });
+    if (more) hub.broadcast({ type: 'ended', session, state, code, task: null, more });
+    // A plan is told about at once: it waits for you, whatever goes on besides.
+    if (more && !plan) return;
+    const { thread } = fleet.locate(session.id);
+    const task = more ? (tasks.items.findLast((t) => thread?.turnTasks.includes(t.id)) ?? null) : tasks.ended(ids ?? [], state, reply || plan?.text);
+    if (!more) hub.broadcast({ type: 'ended', session, state, code, task });
     // You read along in its thread: nothing to report, unless the orchestrator gave it the task.
     const reading = !task && hub.isWatched(session.id);
-    if (!reading) phones.turnEnded(session, { state, error }, task);
+    if (!reading) phones.turnEnded(session, { state, error, plan }, task);
     const n = settings.get().notifications;
-    if (state === 'interrupted' || reading || !n.announceDone || noticedRecently(`${session.id}:${state}`)) return;
-    const label = (failed) => (failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
+    if (state === 'interrupted' || reading || !(n.announceDone || (plan && n.announceBlocked))) return;
+    const label = (failed) => (plan && !failed ? tr('{label} on {machine} has a plan that waits for your approval.', at(session)) : failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
     const failed = state === 'error';
-    if (!shouldReport(n, task)) {
-      if (failed || task || source !== 'restart') notice(() => label(failed), { speak: Boolean(task) || n.speakUntracked === true, level: failed ? 'warn' : 'info' });
-      return;
+    const report = shouldReport(n, task);
+    if (!report && !noticedRecently(`${session.id}:${plan?.id ?? state}`)) {
+      if (failed || task || plan || source !== 'restart') notice(() => label(failed), { speak: Boolean(task || plan) || n.speakUntracked === true, level: failed ? 'warn' : 'info' });
     }
-    const { thread } = fleet.locate(session.id);
+    if (!isWanted(n, task)) return;
     const text = voice.inSpoken(() => {
       const where = tr('{label} on {machine} (thread {id})', at(session));
       const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
-      const lines = [failed ? `[Vicar event] ${tr('{where} stopped with an error while at {what}:', { where, what })}\n${quoted(error ?? '')}` : `[Vicar event] ${tr('{where} finished {what}.', { where, what })}`];
+      const lines = [failed ? `[Vicar event] ${tr('{where} stopped with an error while at {what}:', { where, what })}\n${quoted(error ?? '')}` : `[Vicar event] ${plan ? tr('{where} made a plan for {what}, and it waits for approval.', { where, what }) : tr('{where} finished {what}.', { where, what })}`];
       if (code === 'limit') lines.push(tr('Its account is at the usage limit until {time}.', { time: new Date(thread?.limitedUntil ?? Date.now()).toISOString() }) + (thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''));
       if (reply) lines.push(`${tr('Its last reply:')}\n${quoted(reply)}`);
-      lines.push(tr('Report to the user and think along.'));
+      if (plan) lines.push(`${tr('Its plan:')}\n${quoted(plan.text.length > PLAN_SHOWN ? `${plan.text.slice(0, PLAN_SHOWN)} …` : plan.text)}`, tr('Tell the user that a plan waits for their approval, with the gist of it. Only when they agree, use implement_plan (thread {id}); for changes, send_message.', { id: session.id }));
+      else lines.push(tr('Report to the user and think along.'));
       if (task) lines.push(`(card: ${task.id})`);
       return lines.join('\n');
     });
-    const endedAt = Date.now();
-    // Already seen by the orchestrator in its own turn (it waited for this agent): no second report.
-    orchestrator.notify(text, { valid: () => orchestrator.lookedAt(session.id) < endedAt - 3000, label: label(failed), session: session.id });
+    // Already seen by the orchestrator itself (it waited for this agent): no second report.
+    // Nor about a plan you have decided on meanwhile.
+    const decided = () => plan && fleet.locate(session.id).thread?.proposed?.id !== plan.id;
+    const about = { valid: () => !orchestrator.sawEnd(turn) && !decided(), label: label(failed), session: session.id };
+    if (report) orchestrator.notify(text, about);
+    else orchestrator.tellLater([{ text, ...about }]); // its agent cannot run now: you got the notice
   });
 
-  // Agents work on while Vicar is not connected: tasks that ended meanwhile.
-  fleet.on('machine-online', async (id) => {
+  // Agents work on while Vicar is not connected, or not running: what ended meanwhile.
+  async function tellMissed(m, t, ids) {
+    const { items } = await m.call('thread.read', { thread: t.id, limit: 60 }).catch(() => ({ items: [] }));
+    const reply = items.findLast((i) => i.type === 'text' && !i.hidden && i.text)?.text ?? '';
+    const turn = items.findLast((i) => i.type === 'turn')?.turn ?? null;
+    m.emit('ended', { thread: t, state: t.lastState ?? 'done', reply: reply.slice(0, 4000), error: t.error, code: t.limitedUntil > Date.now() ? 'limit' : null, tasks: ids, source: null, turn, plan: items.find((i) => i.id === t.proposed?.id) ?? null });
+  }
+  /** Tasks whose turn is over without a word of it. One made just now may be on its way: looked at again. */
+  const telling = new Set(); // tasks that end with a thread that is being told about
+  const again = new Map(); // machine id -> timer
+  async function closeTasks(id) {
     const m = fleet.machines.get(id);
+    if (m?.status !== 'online') return;
     for (const task of tasks.open(id)) {
-      if (Date.now() - task.createdAt < 10_000) continue; // may just be on its way
-      const t = m.threads.get(task.sessionId.slice(m.id.length + 1));
-      if (t?.turnTasks.includes(task.id) || t?.queue.some((q) => q.taskId === task.id)) continue;
-      if (!t) {
-        tasks.ended([task.id], 'interrupted');
+      if (telling.has(task.id)) continue;
+      if (Date.now() - task.createdAt < ON_ITS_WAY_MS) {
+        clearTimeout(again.get(id));
+        again.set(id, setTimeout(() => closeTasks(id), ON_ITS_WAY_MS).unref());
         continue;
       }
-      const { items } = await m.call('thread.read', { thread: t.id, limit: 60 }).catch(() => ({ items: [] }));
-      const reply = items.findLast((i) => i.type === 'text' && !i.hidden && i.text)?.text ?? '';
-      m.emit('ended', { thread: t, state: t.lastState ?? 'done', reply: reply.slice(0, 4000), error: t.error, code: null, tasks: [task.id], source: null });
+      const t = m.threads.get(task.sessionId.slice(m.id.length + 1));
+      if (t?.turnTasks.includes(task.id) || t?.queue.some((q) => q.taskId === task.id)) continue;
+      if (t) await tellMissed(m, t, [task.id]);
+      else tasks.ended([task.id], 'interrupted');
+    }
+  }
+  fleet.on('machine-online', async (id) => {
+    const m = fleet.machines.get(id);
+    const missed = (m?.takeMissed?.() ?? []).map((t) => {
+      const sessionId = `${fleet.ownerOf(m, t).id}/${t.id}`;
+      return { t, ids: tasks.items.filter((x) => x.sessionId === sessionId && ['sent', 'working', 'blocked'].includes(x.state) && !t.queue.some((q) => q.taskId === x.id)).map((x) => x.id) };
+    });
+    // Without a task only what you have not seen yourself, and not a whole list of it: the snapshot has them all.
+    const plain = missed.filter(({ t, ids }) => !ids.length && t.unread).sort((a, b) => b.t.doneAt - a.t.doneAt).slice(0, MISSED_SHOWN);
+    const now = missed.filter((x) => x.ids.length || plain.includes(x)).sort((a, b) => a.t.doneAt - b.t.doneAt);
+    for (const { ids } of now) for (const x of ids) telling.add(x);
+    closeTasks(id);
+    for (const { t, ids } of now) {
+      await tellMissed(m, t, ids);
+      for (const x of ids) telling.delete(x);
     }
   });
 
