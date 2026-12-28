@@ -2981,7 +2981,7 @@ input.toggle:checked::after {
   font-weight: 500;
 }
 
-.limit-left {
+.limit-used {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -2989,7 +2989,7 @@ input.toggle:checked::after {
   font-size: 14px;
 }
 
-.limit-left b {
+.limit-used b {
   color: var(--text);
   font-size: 30px;
   font-weight: 600;
@@ -3056,10 +3056,8 @@ input.toggle:checked::after {
   opacity: 0.35;
 }
 
-/* What the next reset brings back. */
+/* The part of the used that the next reset brings back. */
 .seg-hatch {
-  inset: 0 0 0 auto;
-  border-radius: 0;
   background: repeating-linear-gradient(135deg, transparent 0 1px, var(--agent) 1px 2px, transparent 2px 50%) 0 0 / 7px 7px;
   opacity: 0.2;
 }

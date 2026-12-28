@@ -1,4 +1,4 @@
-// The usage page: how much is left of the accounts' limits (limit-cards.js), or
+// The usage page: how much is used of the accounts' limits (limit-cards.js), or
 // what the agents' turns took per day, model and project (src/fleet/usage.js).
 
 import { h, clear, icon } from '../dom.js';

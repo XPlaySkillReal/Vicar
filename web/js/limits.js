@@ -1,4 +1,4 @@
-// The usage limits of the accounts: their names, how much is left, whether it
+// The usage limits of the accounts: their names, how much is used, whether it
 // is used faster than its time passes, and the accounts of an agent taken
 // together. No DOM; the server uses the names too.
 
@@ -43,7 +43,7 @@ const byRank = (a, b) => (a.whose && b.whose ? a.whose.localeCompare(b.whose) : 
 /** Every limit of one account, in the order they are shown. */
 export const windowsOf = (account) => (account?.limits ?? []).map(windowOf).sort(byRank);
 
-export const leftOf = (w) => Math.round(100 - w.used);
+export const usedOf = (w) => Math.round(w.used);
 
 /** How much of the window's time is over, 0 to 1; null without a known start and end. */
 export function elapsed(w, now) {
@@ -52,10 +52,10 @@ export function elapsed(w, now) {
   return Math.max(0, Math.min(1, (length - (w.resetsAt - now)) / length));
 }
 
-/** What would be left now if it were used evenly, in percent. */
-export function evenLeft(w, now) {
+/** What would be used now if it were used evenly, in percent. */
+export function evenUsed(w, now) {
   const e = elapsed(w, now);
-  return e === null ? null : Math.round((1 - e) * 100);
+  return e === null ? null : Math.round(e * 100);
 }
 
 /** ahead: used faster than the time passes | on | under. */
@@ -111,7 +111,7 @@ function usable(account, w, all, now) {
 
 /**
  * The accounts by agent, each kind of limit over all of its accounts:
- * [{ agent, accounts, windows: [{ id, kind, label, left, pace, columns: [{ account, window, refill, restores }], next }] }]
+ * [{ agent, accounts, windows: [{ id, kind, label, used, pace, columns: [{ account, window, refill, restores }], next }] }]
  * A column without a window is an account that has no such limit; `next` is { at, percent }, the next refill.
  */
 export function poolsOf(usage, now) {
@@ -153,5 +153,5 @@ function pool(id, members, columns, now) {
     .map((m) => ({ at: m.window.resetsAt, percent: restores(m) }))
     .sort((a, b) => a.at - b.at)
     .find((r) => r.percent > 0);
-  return { id, kind, label, whose, left: Math.round(100 - mean(members, (m) => m.window.used)), pace: timed.length ? paceOf(mean(timed, (m) => m.window.used), mean(timed, (m) => elapsed(m.window, now))) : null, columns: columns.map((c) => (c.window ? { ...c, restores: restores(c) } : c)), next: next ?? null };
+  return { id, kind, label, whose, used: Math.round(mean(members, (m) => m.window.used)), pace: timed.length ? paceOf(mean(timed, (m) => m.window.used), mean(timed, (m) => elapsed(m.window, now))) : null, columns: columns.map((c) => (c.window ? { ...c, restores: restores(c) } : c)), next: next ?? null };
 }
