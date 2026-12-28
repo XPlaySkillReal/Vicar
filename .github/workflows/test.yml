@@ -31,7 +31,13 @@ jobs:
       - run: npm ci --omit=optional
       - run: npm run check
       # Includes the page in the runner's own Chrome (test/browser.test.js).
-      - run: npm test
+      - run: npm test 2>&1 | tee "$RUNNER_TEMP/tests.txt"
+        shell: bash # with pipefail: a failed test fails the step
+      - name: Name the failed tests
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/tests.txt" ] || exit 0
+          grep -E -A 24 '^ *(not ok|✖)' "$RUNNER_TEMP/tests.txt" | head -c 6000 | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }' | sed 's/^/::error title=Failed tests::/'
 
   phone-app:
     runs-on: ubuntu-latest
