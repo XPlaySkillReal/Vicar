@@ -181,7 +181,7 @@ test('a plan is a card; carried out in a new thread, that one opens', opts, asyn
   await until(() => b.ev(`document.querySelectorAll('.thread-list .thread-row').length === 3`));
 });
 
-test('the usage page: what is left of the limits, on a wide and a narrow page, read when it opens', opts, async () => {
+test('the usage page: how much is used of the limits, on a wide and a narrow page, read when it opens', opts, async () => {
   const h = 3600e3;
   const now = Date.now();
   world.agents.known = [
@@ -193,16 +193,16 @@ test('the usage page: what is left of the limits, on a wide and a narrow page, r
     await b.ev(`document.querySelectorAll('.toast').forEach((x) => x.remove()); new Promise((r) => setTimeout(r, 300))`);
     await b.shot(path.join(process.env.SHOTS, `${name}.png`));
   };
-  const lefts = () => b.ev(`[...document.querySelectorAll('.limit-card .limit-left b')].map((x) => x.textContent).join(' ')`);
+  const useds = () => b.ev(`[...document.querySelectorAll('.limit-card .limit-used b')].map((x) => x.textContent).join(' ')`);
   const fits = async () => assert.equal(await b.ev(`(() => { const p = document.querySelector('.page'); return p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()`), true, 'nothing sticks out');
   await b.ev(`location.hash = '#/usage'`);
-  await until(async () => (await lefts()) === '36% 62% 88% 100% 9%');
+  await until(async () => (await useds()) === '64% 38% 12% 0% 91%');
   await fits();
   await shot('wide');
 
   // One click keeps the details open; the address is hidden until asked for.
   await b.ev(`document.querySelector('.limit-seg').click()`);
-  assert.match(await b.ev(`document.querySelector('.limit-pop').innerText`), /36%/);
+  assert.match(await b.ev(`document.querySelector('.limit-pop').innerText`), /64%/);
   assert.match(await b.ev(`getComputedStyle(document.querySelector('.hidden-mail')).filter`), /blur/);
   await shot('details');
   await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
@@ -220,17 +220,20 @@ test('the usage page: what is left of the limits, on a wide and a narrow page, r
   // Refresh asks the agents; the other tabs are a key away, and the page remembers the last one.
   world.agents.known[0].limits[0].used = 70;
   await b.ev(`document.querySelector('.usage-tools .icon-btn').click()`);
-  await until(async () => (await lefts()).startsWith('30%'));
+  await until(async () => (await useds()).startsWith('70%'));
   await b.ev(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`);
   await until(() => b.ev(`Boolean(document.querySelector('.figures'))`));
   await shot('cost');
   await open(one);
   await until(() => b.ev(`Boolean(document.querySelector('.det-limits'))`));
+  assert.equal(await b.ev(`document.querySelector('.det-limits summary .limit-value').textContent`), '38%', 'folded: the week, as used');
   await b.ev(`document.querySelector('.det-limits summary').click()`);
   await until(() => b.ev(`document.querySelectorAll('.det-limits[open] .limit-tile').length === 3`));
+  const tiles = await b.ev(`[...document.querySelectorAll('.limit-tile')].map((x) => [x.querySelector('.limit-value').textContent, x.querySelector('.tile-fill').style.width, x.title.split('\\n')[0].split(': ')[1]].join(' '))`);
+  assert.deepEqual(tiles, ['70% 70% 70% used', '38% 38% 38% used', '12% 12% 12% used']);
   await shot('thread');
   await b.ev(`document.querySelector('.limit-tile').click()`);
-  await until(async () => (await lefts()).startsWith('30%'));
+  await until(async () => (await useds()).startsWith('70%'));
   if (process.env.SHOTS) {
     // Several accounts and a failure, in German.
     await b.ev(`Promise.all([import('/js/store.js'), import('/js/i18n.js')]).then(([s, i]) => { i.setLanguage('de'); const u = structuredClone(s.state.usage); s.set('usage', [...u, { ...u[0], machineId: 'm2', machine: 'server-two', account: { email: 'team@example.org' }, plan: 'pro', limits: [{ id: 'five_hour', used: 20, resetsAt: Date.now() + ${h} }, { id: 'seven_day', used: 100, resetsAt: Date.now() + ${50 * h} }] }, { machineId: 'm2', machine: 'server-two', agent: 'agy', at: 1, limits: [], error: 'Antigravity did not tell its limits' }]); })`);

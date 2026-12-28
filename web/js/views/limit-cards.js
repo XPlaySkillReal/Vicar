@@ -1,9 +1,9 @@
-// How much is left of the usage limits: cards per agent on the usage page, with
+// How much is used of the usage limits: cards per agent on the usage page, with
 // all of its accounts in one bar, and the short form next to a thread. The
 // numbers come from limits.js.
 
 import { h, clear, icon } from '../dom.js';
-import { evenLeft, leftOf, paceOf, elapsed, poolsOf, resetsIn, span, windowsOf } from '../limits.js';
+import { evenUsed, paceOf, elapsed, poolsOf, resetsIn, span, usedOf, windowsOf } from '../limits.js';
 import { popover } from '../menu.js';
 import { agentName, state } from '../store.js';
 import { usagePrefs } from '../usage-prefs.js';
@@ -64,8 +64,8 @@ export class LimitCards {
       h(
         'div.limit-head',
         h('h3', w.label),
-        h('div.limit-left', h('b', `${w.left}%`), h('span', tr('left')), pace ? h('span.pace', { role: 'img', title: tr(pace[1]), 'aria-label': tr(pace[1]) }, icon(pace[0])) : null),
-        w.next && several ? h('div.limit-next', h('b', `↻ +${w.next.percent}%`), ` ${tr('in {span}', { span: span(w.next.at - this.now) })}`) : null,
+        h('div.limit-used', h('b', `${w.used}%`), h('span', tr('used')), pace ? h('span.pace', { role: 'img', title: tr(pace[1]), 'aria-label': tr(pace[1]) }, icon(pace[0])) : null),
+        w.next && several ? h('div.limit-next', h('b', `↻ −${w.next.percent}%`), ` ${tr('in {span}', { span: span(w.next.at - this.now) })}`) : null,
       ),
       h('div.limit-bar', h('div.limit-grid', { style: { gridTemplateColumns: `repeat(${w.columns.length}, minmax(0, 1fr))` } }, w.columns.map((c, i) => (c.window ? this.segment(c, i + 1, several) : null)))),
     );
@@ -73,25 +73,25 @@ export class LimitCards {
 
   /** One account in the bar, and its line below where the bar is too narrow for words. */
   segment({ account, window: w, refill, restores }, n, several) {
-    const left = leftOf(w);
-    const even = evenLeft(w, this.now);
+    const used = usedOf(w);
+    const even = evenUsed(w, this.now);
     const banked = account.credits || 0;
     const reset = resetsIn(w, this.now);
     const short = resetsIn(w, this.now, 'refill');
-    const label = [`${account.account?.email ? tr('Account {who}', { who: initials(account.account.email) }) : several ? account.machine : agentName(account.agent)}: ${tr('{n}% left', { n: left })}`, reset, even === null ? null : tr('{n}% of the time left', { n: even }), banked ? credits(banked) : null].filter(Boolean).join(', ');
+    const label = [`${account.account?.email ? tr('Account {who}', { who: initials(account.account.email) }) : several ? account.machine : agentName(account.agent)}: ${tr('{n}% used', { n: used })}`, reset, even === null ? null : tr('{n}% of the time passed', { n: even }), banked ? credits(banked) : null].filter(Boolean).join(', ');
     const ticket = banked ? h('span.banked', icon('ticket'), String(banked)) : null;
     const open = this.opener(() => this.details(account, w, several && w.resetsAt ? restores : 0));
     return [
       h(
         `button.limit-seg${several ? '' : '.single'}`,
         { type: 'button', 'aria-label': label, 'aria-haspopup': 'dialog', style: { gridColumn: String(n), gridRow: '1' }, ...open },
-        h('span.seg-fill', { style: { width: `${left}%` } }),
-        left < 100 && refill > 0 && w.resetsAt ? h('span.seg-hatch', { style: { width: `${Math.min(100 - left, refill)}%` } }) : null,
+        h('span.seg-fill', { style: { width: `${used}%` } }),
+        used > 0 && refill > 0 && w.resetsAt ? h('span.seg-hatch', { style: { left: `${Math.max(0, used - refill)}%`, width: `${Math.min(used, refill)}%` } }) : null,
         even === null ? null : h('span.seg-even', { style: { left: `clamp(3px, ${even}%, calc(100% - 3px))` } }, h('i'), h('i')),
         h('span.seg-n', String(n)),
-        h('span.seg-text', several ? [accountName(account), h('b', `${left}%`)] : null, short || ticket ? h(`span.seg-reset${!several && even > 50 ? '.start' : ''}`, short, short && ticket ? ' · ' : null, ticket) : null),
+        h('span.seg-text', several ? [accountName(account), h('b', `${used}%`)] : null, short || ticket ? h(`span.seg-reset${!several && even > 50 ? '.start' : ''}`, short, short && ticket ? ' · ' : null, ticket) : null),
       ),
-      h('button.limit-row', { type: 'button', 'aria-label': label, 'aria-haspopup': 'dialog', style: { gridRow: String(n + 1) }, ...open }, h('span.row-n', String(n)), account.account?.email ? chip(account.account.email) : h('span.account-name', several ? account.machine : agentName(account.agent)), h('b', `${left}%`), h('span.row-reset', short, short && ticket ? ' · ' : null, ticket?.cloneNode(true))),
+      h('button.limit-row', { type: 'button', 'aria-label': label, 'aria-haspopup': 'dialog', style: { gridRow: String(n + 1) }, ...open }, h('span.row-n', String(n)), account.account?.email ? chip(account.account.email) : h('span.account-name', several ? account.machine : agentName(account.agent)), h('b', `${used}%`), h('span.row-reset', short, short && ticket ? ' · ' : null, ticket?.cloneNode(true))),
     ];
   }
 
@@ -131,7 +131,7 @@ export class LimitCards {
 
   details(a, w, restores) {
     const row = (label, ...value) => h('div', h('dt', label), h('dd', value));
-    const even = evenLeft(w, this.now);
+    const even = evenUsed(w, this.now);
     const email = a.account?.email;
     const address = email ? h('button.hidden-mail', { type: 'button', title: tr('Click to show or hide the address'), 'aria-label': tr('Click to show or hide the address'), onclick: (ev) => ev.currentTarget.classList.toggle('shown') }, email) : null;
     return [
@@ -139,10 +139,10 @@ export class LimitCards {
       h('dl', a.plan ? row(tr('Plan'), a.plan[0].toUpperCase() + a.plan.slice(1)) : null, row(tr('Signed in'), a.machines.join(', '))),
       h(
         'dl',
-        row(tr('Left'), `${leftOf(w)}%`),
+        row(tr('Used'), `${usedOf(w)}%`),
         w.resetsAt ? row(tr('Resets'), w.resetsAt > this.now ? `${at(w.resetsAt)} · ${resetsIn(w, this.now, 'in')}` : tr('now')) : null,
-        even === null ? null : row(tr('Even pace'), tr('{n}% left by now', { n: even })),
-        restores > 0 ? row(tr('Restores'), tr('+{n}% of all accounts', { n: restores })) : null,
+        even === null ? null : row(tr('Even pace'), tr('{n}% used by now', { n: even })),
+        restores > 0 ? row(tr('Restores'), tr('{n}% of all accounts', { n: restores })) : null,
         a.credits ? row(tr('Banked'), credits(a.credits)) : null,
       ),
     ];
@@ -157,28 +157,28 @@ export function threadLimits(machineId, agent) {
   if (!windows.length) return null;
   const now = Date.now();
   const read = windows.map((w) => {
-    const [left, even] = [leftOf(w), evenLeft(w, now)];
+    const [used, even] = [usedOf(w), evenUsed(w, now)];
     const pace = paceOf(w.used, elapsed(w, now));
-    const ahead = pace === 'ahead' && left > 0 && left < even && even < 100;
-    return { w, left, even, pace, ahead, tone: left <= 10 ? '.bad' : left <= 20 || ahead ? '.warn' : '' };
+    const ahead = pace === 'ahead' && used < 100 && used > even && even > 0;
+    return { w, used, even, pace, ahead, tone: used >= 90 ? '.bad' : used >= 80 || ahead ? '.warn' : '' };
   });
   const week = read.find((r) => r.w.kind === 'weekly' && !r.w.whose && (agent !== 'claude' || r.w.id === 'seven_day'));
   const short = week ? [week] : read.slice(0, read.length > 3 ? 2 : 3);
   return h(
     'details.det-block.det-limits',
     { open: !folded, ontoggle: (ev) => (folded = !ev.currentTarget.open) },
-    h('summary', agentBadge(agent), h('span', agentName(agent)), week ? h('span.faint.when-folded', week.w.label) : null, h('span.grow'), h('span.when-folded.num', { title: tr('left') }, short.map((r) => h(`span.limit-value${r.tone}`, `${r.left}%`))), icon('chevron')),
+    h('summary', agentBadge(agent), h('span', agentName(agent)), week ? h('span.faint.when-folded', week.w.label) : null, h('span.grow'), h('span.when-folded.num', { title: tr('used') }, short.map((r) => h(`span.limit-value${r.tone}`, `${r.used}%`))), icon('chevron')),
     h(
       'div.det-limit-rows',
-      read.map(({ w, left, even, pace, ahead, tone }) => {
-        const more = [`${w.label}: ${tr('{n}% left', { n: left })}`, pace ? `${tr(PACE_SHORT[pace])} · ${tr('{n}% of the time left', { n: even })}` : null, w.resetsAt > now ? `${resetsIn(w, now)} · ${at(w.resetsAt)}` : null].filter(Boolean);
+      read.map(({ w, used, even, pace, ahead, tone }) => {
+        const more = [`${w.label}: ${tr('{n}% used', { n: used })}`, pace ? `${tr(PACE_SHORT[pace])} · ${tr('{n}% of the time passed', { n: even })}` : null, w.resetsAt > now ? `${resetsIn(w, now)} · ${at(w.resetsAt)}` : null].filter(Boolean);
         return h(
           `a.limit-tile${tone}${w.label.length > 9 ? '.long' : ''}`,
           { href: '#/usage', title: more.join('\n'), 'aria-label': more.join('. '), onclick: () => usagePrefs({ tab: 'limits' }) },
-          h('span.tile-fill', { style: { width: `${left}%` } }),
+          h('span.tile-fill', { style: { width: `${used}%` } }),
           even === null ? null : h('span.tile-even', { style: { left: `clamp(3px, ${even}%, calc(100% - 4px))` } }),
           h('span.tile-label', w.label),
-          h('span.limit-value', ahead ? icon('trendUp') : null, `${left}%`),
+          h('span.limit-value', ahead ? icon('trendUp') : null, `${used}%`),
         );
       }),
     ),
