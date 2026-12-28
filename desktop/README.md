@@ -30,7 +30,7 @@ Remove it with:
 ```sh
 rm -rf ~/.local/bin/vicar-desktop ~/.config/vicar-desktop ~/.local/share/vicar-desktop ~/.cache/vicar-desktop \
   ~/.local/share/applications/io.github.xplayskillreal.Vicar.desktop \
-  ~/.local/share/icons/hicolor/scalable/apps/io.github.xplayskillreal.Vicar.svg
+  ~/.local/share/icons/hicolor/*/apps/io.github.xplayskillreal.Vicar.*
 ```
 
 ## The app password

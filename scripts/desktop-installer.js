@@ -20,6 +20,7 @@ import { shQuote as quote } from '../src/shell.js';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const UNENCRYPTED = 'The desktop app only connects over https. Leave VICAR_TLS on, or set VICAR_URL=https://… to the address of your TLS proxy.';
 const APP_ID = 'io.github.xplayskillreal.Vicar';
+const ICONS = path.join(ROOT, 'scripts', 'desktop-icon');
 
 /** Vicar's address as the PC sees it: SSH_CONNECTION is "client port server port". */
 export function vicarUrl(env) {
@@ -50,6 +51,14 @@ export function probe({ host, port, servername }) {
   });
 }
 
+/** The app's icon: { svg, pngs: { 16: Buffer, … } }, drawn from the SVG for desktops that want pixels. */
+export function appIcon(dir = ICONS) {
+  const sizes = fs.readdirSync(dir).map((f) => /^(\d+)\.png$/.exec(f)?.[1]).filter(Boolean).sort((a, b) => a - b);
+  return { svg: fs.readFileSync(path.join(dir, 'vicar.svg'), 'utf8'), pngs: Object.fromEntries(sizes.map((n) => [n, fs.readFileSync(path.join(dir, `${n}.png`))])) };
+}
+
+const base64 = (data) => data.toString('base64').replace(/.{76}/g, '$&\n');
+
 /** The script. Everything is in functions and starts on the last line, so half a download does nothing. */
 export function installScript({ url, pem, binary, icon, arch }) {
   return `#!/bin/sh
@@ -59,14 +68,20 @@ APP_ID=${APP_ID}
 
 binary() {
   base64 -d <<'VICAR_EOF'
-${binary.toString('base64').replace(/.{76}/g, '$&\n')}
+${base64(binary)}
 VICAR_EOF
 }
 
 icon() {
   cat <<'VICAR_EOF'
-${icon.trim()}
+${icon.svg.trim()}
 VICAR_EOF
+}
+
+# The icon in one size, in pixels.
+png() {
+  mkdir -p "$data/icons/hicolor/$1x$1/apps"
+  base64 -d >"$data/icons/hicolor/$1x$1/apps/$APP_ID.png"
 }
 
 fail() { echo "Vicar: $*" >&2; exit 1; }
@@ -115,6 +130,7 @@ VICAR_EOF`
 }
   chmod 700 "$config"
   icon >"$data/icons/hicolor/scalable/apps/$APP_ID.svg"
+${Object.entries(icon.pngs).map(([size, data]) => `  png ${size} <<'VICAR_EOF'\n${base64(data)}\nVICAR_EOF`).join('\n')}
   cat >"$data/applications/$APP_ID.desktop" <<VICAR_EOF
 [Desktop Entry]
 Type=Application
@@ -148,8 +164,7 @@ async function run() {
   const arch = 'x86_64';
   const file = path.join(ROOT, 'dist', `vicar-desktop-${arch}`);
   if (!fs.existsSync(file)) throw new Error(`${file} is missing. Build it with scripts/build-desktop.sh.`);
-  const icon = fs.readFileSync(path.join(ROOT, 'web', 'favicon.svg'), 'utf8');
-  process.stdout.write(installScript({ url, pem: found.pem, binary: fs.readFileSync(file), icon, arch }));
+  process.stdout.write(installScript({ url, pem: found.pem, binary: fs.readFileSync(file), icon: appIcon(), arch }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

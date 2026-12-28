@@ -12,10 +12,11 @@ import { tempDir } from './helpers.js';
 
 const dir = tempDir();
 process.env.VICAR_DATA_DIR = dir;
-const { installScript, probe, vicarUrl } = await import('../scripts/desktop-installer.js');
+const { appIcon, installScript, probe, vicarUrl } = await import('../scripts/desktop-installer.js');
 const { loadTls } = await import('../src/tls.js');
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+const icon = appIcon();
 const linux = process.platform === 'linux' && process.arch === 'x64';
 
 test('the address is the one the PC used for SSH', () => {
@@ -47,7 +48,7 @@ test('the script installs the app, its launcher and its settings; again, it repl
   fs.mkdirSync(home);
   const binary = fs.readFileSync('/bin/true');
   const install = (options) => {
-    const script = installScript({ url: 'https://192.168.0.10:3077', pem: 'CERT', icon: '<svg/>', arch: 'x86_64', binary, ...options });
+    const script = installScript({ url: 'https://192.168.0.10:3077', pem: 'CERT', icon, arch: 'x86_64', binary, ...options });
     // No package manager in reach: that part needs a real Arch system.
     const bin = path.join(dir, 'bin');
     fs.mkdirSync(bin, { recursive: true });
@@ -69,6 +70,14 @@ test('the script installs the app, its launcher and its settings; again, it repl
   const launcher = fs.readFileSync(at('.local/share/applications/io.github.xplayskillreal.Vicar.desktop'), 'utf8');
   assert.ok(launcher.includes(`Exec="${at('.local/bin/vicar-desktop')}"\n`));
 
+  const icons = at('.local/share/icons/hicolor');
+  assert.equal(fs.readFileSync(path.join(icons, 'scalable/apps/io.github.xplayskillreal.Vicar.svg'), 'utf8'), icon.svg);
+  assert.deepEqual(Object.keys(icon.pngs), ['16', '22', '24', '32', '48', '64', '128', '256', '512']);
+  for (const [size, png] of Object.entries(icon.pngs)) {
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [Number(size), Number(size)]);
+    assert.deepEqual(fs.readFileSync(path.join(icons, `${size}x${size}/apps/io.github.xplayskillreal.Vicar.png`)), png);
+  }
+
   const second = install({ url: 'https://192.168.0.11:3077', pem: null });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(fs.readFileSync(at('.config/vicar-desktop/url'), 'utf8'), 'https://192.168.0.11:3077\n');
@@ -88,7 +97,7 @@ test('with pacman, only the missing packages are installed', { skip: !linux }, (
   const pacman = `#!/bin/sh\n[ "$1" = -Qq ] && { case " $HAVE " in *" $2 "*) exit 0;; esac; exit 1; }\necho "$(umask) $*" >>'${log}'\n`;
   fs.writeFileSync(path.join(bin, 'pacman'), pacman, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'sudo'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
-  const script = installScript({ url: 'https://192.168.0.10:3077', pem: null, icon: '<svg/>', arch: 'x86_64', binary: fs.readFileSync('/bin/true') });
+  const script = installScript({ url: 'https://192.168.0.10:3077', pem: null, icon, arch: 'x86_64', binary: fs.readFileSync('/bin/true') });
   const install = (name, have) => {
     const home = path.join(dir, name);
     fs.mkdirSync(home);
@@ -106,7 +115,7 @@ test('with pacman, only the missing packages are installed', { skip: !linux }, (
 test('half a download does nothing', { skip: !linux }, () => {
   const home = path.join(dir, 'half');
   fs.mkdirSync(home);
-  const script = installScript({ url: 'https://192.168.0.10:3077', pem: null, icon: '<svg/>', arch: 'x86_64', binary: Buffer.alloc(9000, 1) });
+  const script = installScript({ url: 'https://192.168.0.10:3077', pem: null, icon, arch: 'x86_64', binary: Buffer.alloc(9000, 1) });
   for (const part of [0.3, 0.9]) spawnSync('sh', { input: script.slice(0, script.length * part), env: { HOME: home, PATH: process.env.PATH } });
   assert.deepEqual(fs.readdirSync(home), []);
 });
