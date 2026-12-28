@@ -121,9 +121,9 @@ const obj = (properties, required = []) => ({ type: 'object', properties, requir
 const STATES = ['met', 'partly', 'missing'];
 
 export const REVIEW_TOOLS = [
-  { name: 'work', description: 'The change under review: its files, commits, what Vicar noticed, the results of the checks, and the diff page by page.', inputSchema: obj({ page: { type: 'integer', description: 'Page of the diff, from 1.' }, file: { type: 'string', description: 'Only the diff of this file.' } }) },
-  { name: 'search', description: 'Search the files of the project (extended regular expression). Gives file:line:text.', inputSchema: obj({ pattern: { type: 'string' }, path: { type: 'string', description: 'Only in this folder or file.' } }, ['pattern']) },
-  { name: 'check', description: "Run one of the project's checks again, by its name, and see the end of its output.", inputSchema: obj({ name: { type: 'string' } }, ['name']) },
+  { name: 'work', description: 'The change under review. Page 1 has its files, commits, what Vicar noticed and the results of the checks, then the diff begins; the head of the diff says how many pages there are.', inputSchema: obj({ page: { type: 'integer', description: 'Page of the diff, from 1.' }, file: { type: 'string', description: 'Only the diff of this file: its path, or a part of it.' } }) },
+  { name: 'search', description: 'Search the files of the project (extended regular expression). Gives file:line:text, at most 200 lines, long ones cut off. Files that git ignores are left out.', inputSchema: obj({ pattern: { type: 'string', description: 'At most 500 characters.' }, path: { type: 'string', description: 'Only in this folder or file.' } }, ['pattern']) },
+  { name: 'check', description: "Run one of the project's checks again and see the end of its output. Only the checks Vicar ran can be run.", inputSchema: obj({ name: { type: 'string', description: 'Its command, as it is listed under the checks Vicar ran.' } }, ['name']) },
   {
     name: 'verdict',
     description: 'Your judgement, once, at the end.',
@@ -140,7 +140,7 @@ export const REVIEW_TOOLS = [
 
 export const REVIEW_SYSTEM = `You are an independent reviewer. Another agent did a piece of work; you find out whether it is really done. You did not write it and you owe its author nothing.
 
-You can read files (Read), search them (search), see the change (work) and run the project's checks again (check). You cannot change anything, and you should not try to.
+You can read and search files, see the change and run the project's checks again. You cannot change anything, and you should not try to.
 
 How you work:
 - Read CLAUDE.md, AGENTS.md or similar rules of the project first, if there are any: the work has to follow them.
@@ -380,7 +380,7 @@ function reviewPrompt({ job, item, criteria, said, facts, hints, ran }) {
     job.notes.length ? `Decided by the user meanwhile: ${job.notes.join('; ')}` : null,
     `Criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`,
     facts ? `Changed: ${facts.files.length} files (call work for them and the diff).` : 'The folder is not a git repository, so there is no diff: read the files.',
-    ran.length ? `Checks Vicar ran: ${ran.map((c) => `${c.command} passed`).join(', ')}` : 'No checks ran: the project has none that may run. Be all the more careful.',
+    ran.length ? `Checks Vicar ran: ${ran.map((c) => `${c.command} passed`).join(', ')}` : 'No checks ran: the project has none that may run. So nothing has shown yet that the changed code works; follow its paths through the code yourself.',
     hints.length ? `Vicar noticed, look at it closely:\n${hints.map((h) => `- ${h}`).join('\n')}` : null,
     'Review it and call verdict.',
   ].filter(Boolean).join('\n\n');

@@ -57,7 +57,7 @@ const RULES = `Rules for this work:
 - What you commit may become public: no credentials, no addresses, names or paths of this computer, also not in commit messages and examples.
 - Do not weaken, skip or delete tests to make them pass.
 - Run the project's tests before you say that you are done.
-- Your result is checked independently afterwards: the tests are run again and another agent reviews every criterion. Say plainly what is not done or uncertain.`;
+- Say plainly in your answer what is not done or uncertain.`;
 
 export class Supervisor extends EventEmitter {
   /**
@@ -485,7 +485,7 @@ export class Supervisor extends EventEmitter {
     this.set(job, item, { rounds, last, evidence: r, troubles: 0 });
     this.progress(tr('“{title}”: the check found {n} defects, it goes back (round {round}).', { title: item.title, n: r.findings.length, round: rounds }));
     if (again || cold) return this.fresh(job, item, findings);
-    await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms, and check it yourself before you answer. If a point is wrong, prove it. The rules from the beginning still hold.`);
+    await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms. If a point is wrong, prove it. The rules from the beginning still hold.`);
   }
 
   askRounds(job, item) {
