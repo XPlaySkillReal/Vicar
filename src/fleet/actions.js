@@ -3,11 +3,14 @@
 //   { "actions": [
 //     { "name": "Setup", "command": "npm ci", "onCopy": true },
 //     { "name": "Tests", "command": "npm test", "check": true },
+//     { "name": "Deploy", "command": "npm run deploy", "deploy": true, "health": "https://shop.example.com/health" },
 //     { "name": "Dev", "command": "npm run dev", "url": "http://localhost:5173" } ] }
 //
 // `onCopy` runs in a new copy of the project before its agent starts, `check`
-// is how Ultra checks finished work (orchestrator/verify.js), the rest runs
-// when you press it. The commands come from the repository, so they are
+// is how Ultra checks finished work (orchestrator/verify.js), `deploy` how it
+// brings it live and `health` (an address or a command) how it sees that the
+// service runs then (orchestrator/deploy.js). The rest runs when you press it.
+// "deploy": false next to "actions" says that the project is not deployed. The commands come from the repository, so they are
 // somebody else's until you allowed them: each one by its exact words, per
 // machine and project. A changed one asks again.
 
@@ -57,8 +60,11 @@ export function parseActions(text) {
     if (UNSEEN.test(name) || /\n/.test(name) || UNSEEN.test(command)) throw wrong(tr('“{name}” has characters that cannot be seen', { name: name.replace(/[^\x20-\x7e]/g, '?') }));
     if (names.has(name)) throw wrong(tr('“{name}” is there twice', { name }));
     names.add(name);
+    const deploy = a.deploy === true;
+    const health = deploy && typeof a.health === 'string' ? a.health.trim() : '';
+    if (health.length > 1000 || UNSEEN.test(health)) throw wrong(tr('“{name}” has characters that cannot be seen', { name }));
     const url = typeof a.url === 'string' && /^https?:\/\/[^\s"'<>]+$/.test(a.url) ? a.url : undefined;
-    return { name, command, onCopy: a.onCopy === true, ...(a.check === true ? { check: true } : {}), ...(url ? { url } : {}) };
+    return { name, command, onCopy: a.onCopy === true && !deploy, ...(a.check === true && !deploy ? { check: true } : {}), ...(deploy ? { deploy } : {}), ...(health ? { health } : {}), ...(url ? { url } : {}) };
   });
 }
 
@@ -96,7 +102,7 @@ export function suggestChecks(text) {
 export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
-    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none
+    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, health?, noDeploy?: what you said about deploying it (orchestrator/deploy.js)
   }
 
   of(machineId, project) {
@@ -158,6 +164,14 @@ export class Actions {
       if (suggested) entry.checks = commands;
       else entry.commands = [...new Set([...entry.commands, ...commands.map(hash)])].slice(-200);
     }
+    writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
+  }
+
+  /** What you said about deploying a project: { deploy, health, noDeploy }, `undefined` takes one back. */
+  rememberDeploy(machineId, project, said) {
+    let entry = this.of(machineId, project);
+    if (!entry) this.allowed.push((entry = { machineId, project, commands: [] }));
+    Object.assign(entry, said);
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 

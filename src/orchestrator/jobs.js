@@ -3,7 +3,7 @@
 // data/jobs.json; what happens next is the supervisor's business.
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
-//           request, grant: { merge, push }, hold: { merge, push }, merged, pushed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
+//           request, grant: { merge, push, deploy }, hold: { merge, push, deploy }, merged, pushed, deploy (deploy.js), deployed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
@@ -77,7 +77,7 @@ export class Jobs extends EventEmitter {
       source,
       request: String(request).slice(0, 6000),
       grant: { merge }, // what you said yes to
-      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push) }, // what you do not want done by itself
+      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push), deploy: Boolean(hold.deploy) }, // what you do not want done by itself
       items: [],
       needs: [],
       wakes: [],
@@ -203,10 +203,15 @@ export function criteriaOf(job, item) {
   return [...new Set(job.items.filter((i) => i.kind === 'work').length === 1 ? [...job.criteria, ...own] : own.length ? own : job.criteria)];
 }
 
-/** One word for the whole: working | checking | needs_you | ready | done | stopped */
+const DEPLOYING = new Set(['starting', 'running', 'pushing', 'pipeline', 'health']);
+/** Whether a deployment of this job is on its way (deploy.js). */
+export const isDeploying = (job) => !job.over && DEPLOYING.has(job.deploy?.state);
+
+/** One word for the whole: working | checking | needs_you | ready | deploying | done | stopped */
 export function stateOf(job) {
   if (job.over) return job.over;
   if (job.needs.length) return 'needs_you';
+  if (isDeploying(job)) return 'deploying';
   const tips = job.items.filter((i) => i.state !== 'stopped');
   if (tips.length && tips.every((i) => i.state === 'passed')) return 'ready';
   return tips.some((i) => i.state === 'working' || i.state === 'waiting') ? 'working' : 'checking';
@@ -226,9 +231,10 @@ export const publicJob = (job) => ({
   summary: job.summary,
   merged: job.merged ? { into: job.merged.into, commit: job.merged.commit } : null,
   pushed: job.pushed ?? null,
+  deployed: job.deployed ?? job.notDeployed ?? null,
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
-  needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),
+  needs: job.needs.map(({ id, kind, title, detail, options, data, at }) => ({ id, kind, title, detail, options, at, words: kind === 'ask' || Boolean(data?.words) })),
   items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
 });
 

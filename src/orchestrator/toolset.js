@@ -100,13 +100,14 @@ export const TOOLS = [
       },
       merge: bool('Checked work is merged without it. true: the user said in this very message to merge it. false: they want to decide about the merge themselves.'),
       push: bool('What is merged is pushed without it. false: the user does not want it pushed.'),
+      deploy: bool('What is merged and pushed is deployed without it, the way the project has. false: the user, their rules or the project say not to. true: the user said in this very message to deploy it after all.'),
       need: str('Id of an open decision the user just made.'),
       answer: str('What they decided: the option in its words, or their own.'),
       stop: bool('The user wants this job to end.'),
     }),
   },
   { name: 'verify_job', description: 'Only while Ultra is on: have Vicar check the finished items of a job once more.', inputSchema: obj({ job: str('Its id.') }, ['job']) },
-  { name: 'finish_job', description: 'Only while Ultra is on: end a job whose items are all checked: Vicar merges and pushes it, or asks the user where something speaks against it. Vicar refuses while anything is unchecked.', inputSchema: obj({ job: str('Its id.'), summary: str('For the user: the outcome as a short first line to be spoken, an empty line, then what changed and what is open. Nothing about a merge or a push.') }, ['job', 'summary']) },
+  { name: 'finish_job', description: 'Only while Ultra is on: end a job whose items are all checked: Vicar merges, pushes and deploys it, or asks the user where something speaks against it. Vicar refuses while anything is unchecked.', inputSchema: obj({ job: str('Its id.'), summary: str('For the user: the outcome as a short first line to be spoken, an empty line, then what changed and what is open. Nothing about a merge, a push or a deployment.'), deploy: str('The exact command this project is deployed with, only when its rules, the user or your memory name it. Vicar finds the way in the project itself; where it finds none, it offers yours to the user. Never make one up.'), health: str('Likewise: the address or command that shows that the service runs.') }, ['job', 'summary']) },
 ];
 
 /** What an automation may run without you, besides `say` and `wake`. */
