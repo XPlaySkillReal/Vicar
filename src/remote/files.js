@@ -103,14 +103,14 @@ const str = (description) => ({ type: 'string', description });
 export const TOOLS = [
   {
     name: 'read',
-    description: 'Read a file on the machine you work on. Text comes with line numbers, images as images.',
+    description: 'Read a file on the machine you work on. Text comes with line numbers, images as images. Files over 10 MB and other binary files are refused; very long lines are cut off.',
     inputSchema: { type: 'object', required: ['path'], properties: { path: str('Full path'), offset: { type: 'number', description: 'First line, from 1' }, limit: { type: 'number', description: `Number of lines (default ${MAX_LINES})` } } },
     annotations: { readOnlyHint: true },
   },
   {
     name: 'edit',
     description: 'Replace text in a file on the machine you work on. old_text must match the file exactly (without the line numbers of read) and be in it once, unless replace_all is set.',
-    inputSchema: { type: 'object', required: ['path', 'old_text', 'new_text'], properties: { path: str('Full path'), old_text: str('The text to replace'), new_text: str('What to put there'), replace_all: { type: 'boolean' } } },
+    inputSchema: { type: 'object', required: ['path', 'old_text', 'new_text'], properties: { path: str('Full path'), old_text: str('The text to replace'), new_text: str('What to put there'), replace_all: { type: 'boolean', description: 'Replace every place it is in, not just one' } } },
   },
   {
     name: 'write',
