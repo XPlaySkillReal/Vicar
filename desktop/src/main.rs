@@ -11,6 +11,7 @@
 //! (the sign-in, view settings, drafts) is in the encrypted vault (`vault.rs`).
 
 mod session;
+mod update;
 mod vault;
 
 use std::cell::{Cell, RefCell};
@@ -35,6 +36,13 @@ const APP_ID: &str = "io.github.xplayskillreal.Vicar";
 const LOCK_MINUTES: u64 = 15;
 
 fn main() -> glib::ExitCode {
+    // An update asks the new program this before it takes the old one's place:
+    // it only answers if this PC has every library it needs.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", update::VERSION);
+        return glib::ExitCode::SUCCESS;
+    }
+    update::remember_program();
     harden();
     // The name the desktop matches the window with its launcher and icon by.
     glib::set_prgname(Some(APP_ID));
@@ -45,7 +53,9 @@ fn main() -> glib::ExitCode {
         Some(window) => window.present(), // started a second time
         None => Shell::open(app),
     });
-    app.run()
+    let code = app.run();
+    update::start_new_program();
+    code
 }
 
 /// Before any other thread runs.

@@ -67,6 +67,8 @@ It loads the web UI live, so web changes need no new build.
 
 - After a change in `host/`, raise the version in `host/package.json` (and its lock
   file): Vicar offers other servers an update only when the version differs.
+- After a change in `desktop/`, raise the version in `desktop/Cargo.toml` (and its
+  lock file): the app offers itself as an update only when it is higher.
 - New UI text goes through `tr()`, with its German entry in `web/js/de.js`.
 - This repository is public: no real addresses, host names, local paths or
   credentials in code, docs, tests or screenshots.

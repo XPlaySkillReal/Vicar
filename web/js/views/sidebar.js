@@ -52,6 +52,7 @@ export class Sidebar {
     on(['fleet', 'view'], () => this.render());
     on(['orchestrator', 'view'], () => this.renderOrch());
     on(['view', 'plans', 'schedules', 'souffleur', 'settings'], () => this.renderPages());
+    on('desktopUpdate', () => this.renderPages());
     on('unlocked', () => this.renderLocked());
     on('socket', (s) => {
       this.conn.hidden = s === 'open';
@@ -163,11 +164,19 @@ export class Sidebar {
     clear(
       this.pages,
       PAGES.map(([id, label, name]) => h(`a.side-page${state.view.kind === id ? '.active' : ''}`, { href: `#/${id}`, 'aria-current': state.view.kind === id ? 'page' : null }, icon(name), h('span.grow', tr(label)), waiting[id] ? h('span.faint', String(waiting[id])) : null)),
+      this.updateRow(),
       h('button.side-page', { type: 'button', onclick: () => this.openSettings() }, icon('settings'), h('span.grow', tr('Settings'))),
       inApp
         ? h('a.side-page', { href: 'vicar-app://settings' }, icon('phone'), h('span.grow', tr('App settings')))
         : h('button.side-page', { type: 'button', onclick: async () => (await post('/api/logout').catch(toastError), location.reload()) }, icon('logout'), h('span.grow', tr('Sign out'))),
     );
+  }
+
+  /** Only there while the desktop app has an update to get. */
+  updateRow() {
+    const u = state.desktopUpdate;
+    if (!u?.available) return null;
+    return h('button.side-page.side-update', { type: 'button', onclick: () => this.openSettings('desktop') }, u.busy ? h('span.spin') : icon('download'), h('span.grow', u.busy ? tr('Updating…') : tr('Update available')), h('span.faint', u.newest));
   }
 
   /**

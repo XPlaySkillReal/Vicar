@@ -16,6 +16,7 @@ use webkit2gtk::*;
 use webkit2gtk::SettingsExt;
 
 use crate::tr;
+use crate::update;
 use crate::vault::{State, Vault};
 
 /// Marks that the page's storage has been filled from the vault.
@@ -23,6 +24,8 @@ const RESTORED: &str = "vicar-desktop.restored";
 
 /// The message handler `notify.js` talks to.
 const NOTIFY: &str = "vicarNotify";
+/// The message handler behind `window.vicarDesktop.update()`.
+const UPDATE: &str = "vicarUpdate";
 /// The app action a click on a notification runs, with its tag.
 pub const NOTE_ACTION: &str = "open-notification";
 
@@ -41,6 +44,7 @@ pub struct Session {
     /// Tags of the notifications on the desktop.
     notes: RefCell<HashSet<String>>,
     ended: Cell<bool>,
+    updating: Cell<bool>,
     network_watch: RefCell<Option<glib::SignalHandlerId>>,
 }
 
@@ -75,6 +79,7 @@ impl Session {
             failed: Cell::new(true),
             notes: RefCell::default(),
             ended: Cell::new(false),
+            updating: Cell::new(false),
             network_watch: RefCell::default(),
         });
         session.connect();
@@ -99,6 +104,9 @@ impl Session {
                 }
             });
             content.register_script_message_handler(NOTIFY);
+            let update = on(|s| s.update());
+            content.connect_script_message_received(Some(UPDATE), move |_, _| update());
+            content.register_script_message_handler(UPDATE);
         }
         let input = on(|s| s.last_input.set(now()));
         self.view.connect_event(move |_, event| {
@@ -183,6 +191,54 @@ impl Session {
     pub fn notification_clicked(&self, tag: &str) {
         let script = format!("window.vicarNotificationClicked?.({})", json(tag));
         self.view.evaluate_javascript(&script, None, None, gio::Cancellable::NONE, |_| {});
+    }
+
+    /// The page asks for the update. It cannot say from where or to what: the
+    /// app only takes a newer version of itself from its own Vicar.
+    fn update(self: &Rc<Self>) {
+        if self.ended.get() || self.updating.replace(true) {
+            return;
+        }
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let done = session.fetch_and_install().await;
+            session.updating.set(false);
+            if session.ended.get() {
+                return; // locked in the meantime
+            }
+            match done {
+                // Closing saves first; main() then starts the new program.
+                Ok(()) => {
+                    update::restart_after_exit();
+                    if let Some(window) = session.view.toplevel().and_downcast::<gtk::Window>() {
+                        window.close();
+                    }
+                }
+                Err(text) => {
+                    let script = format!("window.vicarDesktop?.onfailed?.({})", json(&text));
+                    session.view.evaluate_javascript(&script, None, None, gio::Cancellable::NONE, |_| {});
+                }
+            }
+        });
+    }
+
+    async fn fetch_and_install(&self) -> Result<(), String> {
+        if let Some(pin) = &self.pin {
+            if !self.home.presents(pin).await.map_err(|e| e.message().to_string())? {
+                return Err(tr("Vicar's certificate has changed.", "Vicars Zertifikat hat sich geändert.").into());
+            }
+        }
+        let home = self.home.to_string();
+        let cookies = match self.context.cookie_manager() {
+            Some(manager) => manager.cookies_future(&home).await.map_err(|e| e.message().to_string())?,
+            None => Vec::new(),
+        };
+        let cookies = cookies.into_iter().filter_map(|mut c| c.to_cookie_header()).map(|c| c.to_string()).collect::<Vec<_>>().join("; ");
+        let program = update::fetch(&home, &cookies, self.pin.as_ref()).await?;
+        if self.ended.get() {
+            return Err(String::new());
+        }
+        update::install(program).await
     }
 
     /// Puts the sign-in back, then opens Vicar.
@@ -433,10 +489,14 @@ fn start_script(storage: &str, home: &Origin) -> UserScript {
            for (const [k, v] of Object.entries(session)) sessionStorage.setItem(k, v);
            sessionStorage.setItem({RESTORED:?}, '1');
          }}
-         if (location.origin === {0}) {{ {2} }}",
+         if (location.origin === {0}) {{
+           {2}
+           window.vicarDesktop = {{ version: {3}, update: () => webkit.messageHandlers.{UPDATE}.postMessage('') }};
+         }}",
         json(&home.to_string()),
         json(storage),
         include_str!("notify.js"),
+        json(update::VERSION),
     );
     UserScript::new(&source, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[])
 }

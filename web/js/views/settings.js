@@ -8,6 +8,7 @@ import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
 import { copy } from '../clipboard.js';
+import { checkDesktopUpdate, inDesktopApp, installDesktopUpdate } from '../desktop.js';
 import { ownZone } from '../clock.js';
 import { addRemote, removeRemote, testRemote } from './remote-machine.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
@@ -19,6 +20,7 @@ const SECTIONS = [
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
   ['phone', 'Phone app'],
+  ...(inDesktopApp ? [['desktop', 'Desktop app']] : []),
   ['appearance', 'Appearance'],
   ['security', 'Security'],
 ];
@@ -44,6 +46,7 @@ const USES = {
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices'],
+  desktop: ['desktopUpdate'],
   appearance: ['settings'],
   security: [],
 };
@@ -101,7 +104,7 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices', 'desktopUpdate'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
       on('machineInstall', (_v, msg) => this.onInstall(msg)),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showProgress('model', p)),
@@ -110,6 +113,7 @@ class SettingsModal {
     ];
     document.body.append(this.backdrop);
     this.show(section);
+    if (section === 'desktop') checkDesktopUpdate();
     this.refreshMachines();
   }
 
@@ -909,6 +913,36 @@ class SettingsModal {
     const shown = this.installs[kind];
     if (p && shown?.el.isConnected) shown.update(p);
     else this.renderSoon();
+  }
+
+  // ------------------------------------------------------------ desktop app
+  render_desktop() {
+    const u = state.desktopUpdate ?? {};
+    const check = h('button.btn', { type: 'button', disabled: Boolean(u.checking || u.busy), onclick: () => checkDesktopUpdate({ force: true }) }, u.checking ? h('span.spin') : icon('refresh'), u.checking ? tr('Checking…') : tr('Check for updates'));
+    const error = u.error ? h('div.callout.bad', { role: 'alert' }, u.error) : null;
+    const installed = u.installed ? h('p.muted', tr('Installed: version {version}', { version: u.installed })) : null;
+    if (!u.available) {
+      const text = u.newest ? tr('Vicar is up to date.') : u.command ? tr('This Vicar has no desktop app to hand out yet.') : null;
+      return [h('div.section', text ? h('h2', text) : null, installed), error, check];
+    }
+    return [
+      h('div.section', h('h2', tr('Version {version} is available', { version: u.newest })), installed),
+      error,
+      u.byItself
+        ? [
+            h('p', tr('Vicar downloads it, restarts and asks for your app password. Your agents keep working in the meantime.')),
+            h('div.row', h('button.btn.primary', { type: 'button', disabled: Boolean(u.busy), onclick: installDesktopUpdate }, u.busy ? h('span.spin') : icon('download'), u.busy ? tr('Updating…') : tr('Update and restart')), u.busy ? null : check),
+          ]
+        : null,
+      // The app cannot do it itself, or it just did not work.
+      u.command && (!u.byItself || u.error)
+        ? [
+            h('p', u.byItself ? tr('You can also update in a terminal on this PC. Then close Vicar and open it again:') : tr('This version cannot update itself yet. Run this once in a terminal on this PC, then close Vicar and open it again. From then on there is a button here.')),
+            h('code.pubkey', u.command),
+            h('div.row', { style: { marginTop: '8px' } }, h('button.btn', { type: 'button', onclick: () => copy(u.command) }, icon('copy'), tr('Copy')), u.byItself ? null : check),
+          ]
+        : null,
+    ];
   }
 
   // ------------------------------------------------------------ notifications

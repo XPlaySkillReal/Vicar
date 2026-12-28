@@ -51,6 +51,7 @@ import { VoicePipeline } from './voice/pipeline.js';
 import { Hub } from './hub.js';
 import { Devices } from './devices.js';
 import { Notifier } from './notify.js';
+import { setupDesktop } from './desktop.js';
 import { setupPhones } from './phone.js';
 import { Router, SECURITY_HEADERS, clientOf, contentPolicy, hostAllowed, httpError, parseCookies, readJsonBody, requestUrl, sameOrigin, sendFile, sendJson, serveStatic } from './http/http.js';
 import { certificateState, loadTls } from './tls.js';
@@ -593,6 +594,7 @@ export async function createApp({ ultraTimes = {} } = {}) {
 
   const r = new Router();
   const phones = setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, kept: (session, item) => ultra.keeps(session, item) });
+  setupDesktop({ r });
 
   // You have read which files were damaged at the start.
   r.on('POST', '/api/damaged/seen', () => {
