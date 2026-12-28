@@ -1,19 +1,21 @@
 // Vicar's own voice, synthesized on the machine Vicar runs on:
-//   English: Kokoro-82M (Apache-2.0 weights) via ONNX Runtime (kokoro-js),
-//            24 kHz. fp32 runs about 2x faster than real time on a small x86
+//   English: Kokoro-82M (Apache-2.0 weights) via ONNX Runtime (kokoro-js) in
+//            a child process (kokoro-worker.js), 24 kHz. fp32 runs about 2x faster than real time on a small x86
 //            server; q8 needs less RAM but is slower there.
 //   German:  Supertonic 3 (see supertonic.js) or Pocket TTS (see pocket.js),
 //            by the voice picked; each downloaded once.
 // The models take hundreds of MB, so they are loaded only when someone can
-// hear them and unloaded again after a while without speech
-// (voice.unloadAfterMinutes).
+// hear them and unloaded again when nobody is here any more (presence.js) or
+// after a while without speech (voice.unloadAfterMinutes).
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { paths, ensureDir } from '../config.js';
 import { logger } from '../log.js';
+import { WorkerEngine } from './worker-engine.js';
 import { spellOutGerman } from './speech.js';
 import { tr } from '../../web/js/i18n.js';
 import { POCKET_SIZE, POCKET_VOICES, PocketEngine, installPocket, isPocketInstalled, pocketAvailable, removePocket } from './pocket.js';
@@ -22,6 +24,10 @@ import { DEFAULT_GERMAN_VOICE, GERMAN_VOICES, SUPERTONIC_SIZE, SupertonicEngine,
 const log = logger('tts');
 const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 const MODEL_REVISION = '1939ad2a8e416c0acfeecc08a694d14ef25f2231'; // never a newer one unseen
+
+const KOKORO_WORKER = fileURLToPath(new URL('./kokoro-worker.js', import.meta.url));
+const KOKORO_LOAD_TIMEOUT = 30 * 60_000; // the first time it is downloaded with that
+const KOKORO_SYNTH_TIMEOUT = 60_000;
 
 export const KOKORO_VOICES = [
   { id: 'af_heart', label: 'Heart (US, female)' },
@@ -58,13 +64,15 @@ export class TtsService extends EventEmitter {
   constructor({ settings }) {
     super();
     this.settings = settings;
-    this.tts = null; // Kokoro
+    this.tts = null; // Kokoro: a WorkerEngine
     this.loading = null;
+    this.loadingGeneration = 0; // the `generation` it was started in
     this.loadedDtype = null;
     this.error = null;
     this.german = null; // the loaded German voice
     this.germanAs = null; // which one it is
     this.germanLoading = null;
+    this.germanGeneration = 0;
     this.germanError = null;
     this.install = null; // { done, total } while the German voice downloads
     this.installing = null;
@@ -104,7 +112,7 @@ export class TtsService extends EventEmitter {
     const german = this.language === 'de';
     return {
       engine: this.config.engine,
-      ready: Boolean(german ? this.german?.alive && this.germanAs === this.germanModel.loadedAs(this.germanVoice) : this.tts),
+      ready: Boolean(german ? this.german?.alive && this.germanAs === this.germanModel.loadedAs(this.germanVoice) : this.tts?.alive),
       loading: Boolean(german ? this.germanLoading : this.loading),
       error: german ? this.germanError : this.error,
       voices: KOKORO_VOICES,
@@ -130,7 +138,8 @@ export class TtsService extends EventEmitter {
 
   async loadGerman() {
     this.armIdle();
-    while (this.germanLoading && this.germanLoadingAs !== this.germanModel.loadedAs(this.germanVoice)) await this.germanLoading.catch(() => {}); // another voice, picked before
+    // Another voice, picked before, or one that was unloaded while it loads: neither is of use.
+    while (this.germanLoading && (this.germanGeneration !== this.generation || this.germanLoadingAs !== this.germanModel.loadedAs(this.germanVoice))) await this.germanLoading.catch(() => {});
     if (this.germanLoading) return this.germanLoading;
     const voice = this.germanVoice;
     const model = this.germanModel;
@@ -139,7 +148,7 @@ export class TtsService extends EventEmitter {
     this.german?.dispose();
     this.german = null;
     this.germanLoadingAs = as;
-    const generation = this.generation;
+    const generation = (this.germanGeneration = this.generation);
     this.germanLoading = (async () => {
       try {
         if (!model.available()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
@@ -155,8 +164,10 @@ export class TtsService extends EventEmitter {
         log.info(`German voice (${as}) ready in ${Date.now() - started} ms`);
         return engine;
       } catch (err) {
-        this.germanError = err.message;
-        log.warn(`German voice unavailable: ${err.message}`);
+        if (generation === this.generation) {
+          this.germanError = err.message;
+          log.warn(`German voice unavailable: ${err.message}`);
+        }
         throw err;
       } finally {
         this.germanLoading = null;
@@ -166,40 +177,36 @@ export class TtsService extends EventEmitter {
   }
 
   async loadKokoro() {
-    const dtype = this.config.dtype || 'fp32';
     this.armIdle();
-    if (this.tts && this.loadedDtype === dtype) return this.tts;
+    while (this.loading && this.loadingGeneration !== this.generation) await this.loading.catch(() => {}); // unloaded while it loads: of no use
+    const dtype = this.config.dtype || 'fp32';
+    if (this.tts?.alive && this.loadedDtype === dtype) return this.tts;
     if (this.loading) return this.loading;
-    const generation = this.generation;
+    this.tts?.dispose();
+    this.tts = null;
+    const generation = (this.loadingGeneration = this.generation);
     this.loading = (async () => {
+      let engine = null;
       try {
-        const tf = await import('@huggingface/transformers');
-        const { KokoroTTS } = await import('kokoro-js');
         ensureDir(paths.kokoroDir);
-        tf.env.cacheDir = paths.kokoroDir;
         keepKokoro(path.join(paths.kokoroDir, MODEL_ID));
         const started = Date.now();
         const threads = Math.max(1, Math.min(os.cpus().length, 4));
-        const model = await tf.StyleTextToSpeech2Model.from_pretrained(MODEL_ID, {
-          dtype,
-          revision: MODEL_REVISION,
-          device: 'cpu',
-          session_options: { intraOpNumThreads: threads, interOpNumThreads: 1 },
-        });
-        const tokenizer = await tf.AutoTokenizer.from_pretrained(MODEL_ID, { revision: MODEL_REVISION });
-        if (generation !== this.generation) {
-          // Unloaded (or the precision changed) while loading.
-          await model.dispose?.().catch(() => {});
-          throw new Error('The voice model was unloaded while loading');
-        }
-        this.tts = new KokoroTTS(model, tokenizer);
+        engine = new WorkerEngine(KOKORO_WORKER, 'voice');
+        await engine.request({ type: 'load', model: MODEL_ID, revision: MODEL_REVISION, dtype, threads, cacheDir: paths.kokoroDir }, KOKORO_LOAD_TIMEOUT);
+        // Unloaded (or the precision changed) while loading.
+        if (generation !== this.generation) throw new Error('The voice model was unloaded while loading');
+        this.tts = engine;
         this.loadedDtype = dtype;
         this.error = null;
         log.info(`Kokoro ${dtype} ready in ${Date.now() - started} ms`);
         return this.tts;
       } catch (err) {
-        this.error = err.code === 'ERR_MODULE_NOT_FOUND' ? 'kokoro-js is not installed (npm install)' : err.message;
-        log.warn(`Kokoro unavailable: ${this.error}`);
+        engine?.dispose();
+        if (generation === this.generation) {
+          this.error = err.message;
+          log.warn(`Kokoro unavailable: ${this.error}`);
+        }
         throw err;
       } finally {
         this.loading = null;
@@ -230,14 +237,7 @@ export class TtsService extends EventEmitter {
       }
       const tts = await this.loadKokoro();
       const { voice, speed } = this.config;
-      const audio = await tts.generate(text, { voice: voice || 'af_heart', speed: Number(speed) || 1 });
-      const f = audio.audio;
-      const pcm = new Int16Array(f.length);
-      for (let i = 0; i < f.length; i++) {
-        const s = Math.max(-1, Math.min(1, f[i]));
-        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      }
-      return whole({ pcm, sampleRate: audio.sampling_rate });
+      return whole(await tts.request({ type: 'synth', text, voice: voice || 'af_heart', speed: Number(speed) || 1 }, KOKORO_SYNTH_TIMEOUT));
     });
     this.chain = job.catch(() => {});
     return job;
@@ -258,14 +258,22 @@ export class TtsService extends EventEmitter {
     this.idleTimer.unref?.();
   }
 
+  /** Nobody is here any more: free the memory once the queued sentences are done, unless someone came back (`needed()`). */
+  release(needed = () => false) {
+    return this.chain.then(() => {
+      if (needed()) return;
+      if (this.tts || this.loading || this.german || this.germanLoading) log.info('unloading the voice, nobody is here');
+      this.unload();
+    });
+  }
+
   /** Free the models' memory; the next sentence loads what it needs again. */
   unload() {
     clearTimeout(this.idleTimer);
     this.generation += 1;
-    const model = this.tts?.model;
+    this.tts?.dispose();
     this.tts = null;
     this.loadedDtype = null;
-    model?.dispose?.().catch?.(() => {});
     this.german?.dispose();
     this.german = null;
   }

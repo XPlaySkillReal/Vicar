@@ -52,8 +52,10 @@ function liveText(s) {
 }
 
 export class KrokoService extends EventEmitter {
-  constructor({ settings, secondPass = null }) {
+  /** `needed()`: whether anyone is here to talk; else nothing is loaded in advance. */
+  constructor({ settings, secondPass = null, needed = () => true }) {
     super();
+    this.needed = needed;
     this.settings = settings;
     this.secondPass = secondPass; // ParakeetService
     this.child = null;
@@ -142,6 +144,7 @@ export class KrokoService extends EventEmitter {
 
   /** Load the recognizer in the background so the first utterance is fast. */
   warm() {
+    if (!this.needed()) return;
     if (this.config.engine !== 'kroko' || this.config.krokoUrl) return;
     if (!isInstalled(this.modelKey) || !engineAvailable().ok) return;
     this.ensure().catch(() => {});
@@ -272,6 +275,14 @@ export class KrokoService extends EventEmitter {
         if (s.waiting.length || s.partial) s.emit('partial', liveText(s));
       })
       .catch((err) => log.warn(err.message));
+  }
+
+  /** Nobody is here any more: give the memory back. */
+  release() {
+    if (!this.child) return;
+    log.info('stopping Kroko, nobody is here');
+    this.stop();
+    this.emit('status');
   }
 
   stop() {

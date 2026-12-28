@@ -45,6 +45,7 @@ import { KrokoService, KROKO_MODELS } from './voice/kroko.js';
 import { ParakeetService } from './voice/parakeet.js';
 import { TtsService } from './voice/tts.js';
 import { VoicePipeline } from './voice/pipeline.js';
+import { Presence } from './voice/presence.js';
 import { Hub } from './hub.js';
 import { Devices } from './devices.js';
 import { Notifier } from './notify.js';
@@ -137,12 +138,25 @@ export async function createApp() {
   const reflector = new Reflector({ memory, settings, think: engine });
   settings.onChange(() => reflector.schedule());
   const hub = new Hub({ fleet });
-  const parakeet = new ParakeetService({ settings });
-  const kroko = new KrokoService({ settings, secondPass: parakeet });
+  const parakeet = new ParakeetService({ settings, needed: () => hub.present });
+  const kroko = new KrokoService({ settings, secondPass: parakeet, needed: () => hub.present });
   const tts = new TtsService({ settings });
   settings.onChange(() => tts.ensureGermanVoice());
   tts.ensureGermanVoice();
   const voice = new VoicePipeline({ settings, orchestrator, kroko, tts, hub });
+  // The speech models need several hundred MB: they are there only while someone is.
+  const presence = new Presence({
+    present: () => hub.present,
+    load: () => {
+      voice.preload();
+      if (process.env.VICAR_SPEECH_MODELS !== 'off') warmSpeechInput();
+    },
+    unload: () => {
+      kroko.release();
+      parakeet.release();
+      tts.release(() => hub.present);
+    },
+  });
   const devices = new Devices();
   // A new password makes every phone's seal of the vault key old (devices.js).
   vault.on('rekeyed', () => devices.forgetSeals());
@@ -352,12 +366,12 @@ export async function createApp() {
     client.send({ type: 'hello', version: VERSION });
     // Changes since the page loaded its state would not be sent again.
     client.send({ type: 'fleet', ...fleetState(fleet.sessions()) });
-    // Someone is here who may talk or listen: get the speech models ready.
-    // Without a browser they are never loaded (they need several hundred MB).
-    voice.preload();
-    if (process.env.VICAR_SPEECH_MODELS !== 'off') warmSpeechInput();
+    presence.arrived();
   });
-  hub.on('close', (client) => voice.dropClient(client));
+  hub.on('close', (client) => {
+    voice.dropClient(client);
+    presence.left();
+  });
   hub.on('audio', (client, data) => voice.feed(client, data));
   hub.on('message', (client, msg) => {
     switch (msg.type) {
@@ -685,7 +699,7 @@ export async function createApp() {
     // Free what is no longer used (another precision, engine or language) and
     // load what now is.
     if (clean.voice?.tts?.dtype || clean.voice?.tts?.engine || spoken !== undefined || clean.language) tts.unload();
-    if (clean.voice?.tts || clean.language) voice.preload();
+    if (hub.present && (clean.voice?.tts || clean.language)) voice.preload();
     hub.broadcast({ type: 'settings', settings: next });
     hub.broadcast({ type: 'voice', voice: voiceStatus() });
     return { settings: next };
@@ -1270,6 +1284,7 @@ export async function createApp() {
     reflector.stop();
     notifier.closeAll();
     hub.closeAll();
+    presence.stop();
     orchestrator.stop();
     kroko.stop();
     parakeet.unload();
