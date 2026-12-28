@@ -16,6 +16,7 @@ import { sentFiles } from './attach.js';
 import { planRows } from './automations.js';
 import { Composer } from './composer.js';
 import { copyButton } from './items.js';
+import { jobCard, openJobs } from './jobs.js';
 import { agentBadge, tokensText } from './parts.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { agentsAtWork, endedTasks, taskEl } from './task-list.js';
@@ -44,6 +45,9 @@ const TOOL_LABELS = {
   write_note: 'Wrote a note',
   usage_limits: 'Looked at the usage limits',
   list_tasks: 'Checked tasks',
+  job: 'Worked on a job',
+  verify_job: 'Had a job checked',
+  finish_job: 'Finished a job',
 };
 
 function toolLabel(t) {
@@ -78,6 +82,7 @@ export class OrchestratorView {
     this.jump = h('button.jump', { type: 'button', hidden: true, onclick: () => this.toEnd(true) }, icon('chevron'), tr('Latest'));
 
     this.handsfree = h('button.chip.toggle-chip', { type: 'button', onclick: () => this.toggleHandsfree() }, icon('mic'), h('span.chip-text', tr('Hands-free')));
+    this.ultra = h('button.chip.toggle-chip', { type: 'button', onclick: () => saveSettings({ orchestrator: { ultra: !state.settings.orchestrator.ultra } }).catch(toastError) }, icon('shield'), h('span.chip-text', 'Ultra'));
     this.speaker = h('button.icon-btn', { type: 'button', onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
     this.hush = h('button.btn.small.ghost', { type: 'button', hidden: true, onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
     this.composer = new Composer({
@@ -86,7 +91,7 @@ export class OrchestratorView {
       voice: ctx.voice,
       placeholder: tr('What should your agents do?'),
       label: tr('Message the orchestrator'),
-      tools: [this.speaker, this.handsfree, this.hush],
+      tools: [this.speaker, this.handsfree, this.ultra, this.hush],
       talk: () => ({ continuous: state.settings.voice.mode === 'handsfree' }),
       onSend: async ({ text }) => {
         this.voice.speaker.ensure();
@@ -104,7 +109,7 @@ export class OrchestratorView {
 
     this.unsubs = [
       on('transcript', (_v, d) => this.onTranscript(d)),
-      on(['orchestrator', 'settings', 'fleet', 'tasks'], () => this.renderBelow()),
+      on(['orchestrator', 'settings', 'fleet', 'tasks', 'ultra'], () => this.renderBelow()),
       on(['orchestrator', 'settings'], () => this.renderState()),
       on(['fleet', 'tasks', 'plans', 'usage'], () => this.renderSide()),
       on(['voiceui', 'voice', 'settings'], () => this.renderVoice()),
@@ -150,6 +155,7 @@ export class OrchestratorView {
       (close) => [
         state.orchestrator.brainSession ? menuItem({ label: tr('Everything it did, as a thread'), icon: 'panel', run: () => (close(), this.ctx.navigate(`#/t/${encodeURIComponent(state.orchestrator.brainSession)}`)) }) : null,
         menuItem({ label: s.on ? tr('Souffleur on') : tr('Souffleur off'), note: s.title, icon: 'quill', on: s.on, run: () => (close(), toggleSouffleur()) }),
+        state.ultra.on && openJobs(state.ultra).length ? menuItem({ label: tr('Stop everything'), note: tr('Switches Ultra off and stops its agents'), icon: 'stop', danger: true, run: () => (close(), post('/api/ultra/halt').catch(toastError)) }) : null,
         menuLine(),
         menuItem({ label: tr('Settings'), icon: 'settings', run: () => (close(), this.ctx.openSettings('orchestrator')) }),
       ],
@@ -193,6 +199,10 @@ export class OrchestratorView {
     const o = state.orchestrator;
     this.sub.textContent = brainLabel() ?? tr('No agent yet');
     this.composer.setWorking(Boolean(o.busy));
+    const on = Boolean(state.settings.orchestrator.ultra);
+    this.ultra.classList.toggle('on', on);
+    this.ultra.setAttribute('aria-pressed', String(on));
+    this.ultra.title = on ? tr('Ultra is on: it carries jobs through to a checked result by itself') : tr('Ultra: let it carry jobs through to a checked result by itself');
     this.renderStatus();
   }
 
@@ -292,21 +302,26 @@ export class OrchestratorView {
   renderBelow() {
     const near = this.atEnd();
     const { held, question, confirms = [], brainSession } = state.orchestrator;
-    const open = agentsAtWork(state.tasks);
+    const { jobs, kept } = state.ultra;
+    // The agents of a job are on its card.
+    const busy = new Set(openJobs(state.ultra).flatMap((j) => j.items.map((i) => i.thread)));
+    const open = agentsAtWork(state.tasks).filter((t) => !busy.has(t.sessionId));
     const cards = new Map();
     for (const t of allThreads({ own: true })) {
       if (t.role && t.id !== brainSession) continue;
       for (const item of t.asks) {
+        if (kept.includes(item.id)) continue;
         const old = this.asks.get(item.id);
         cards.set(item.id, old ?? { el: this.askFor(t, item) });
       }
     }
     this.asks = cards;
-    const sig = JSON.stringify([held, question, confirms, open.map((t) => [t.id, t.state, findThread(t.sessionId)?.todos, findThread(t.sessionId)?.title]), [...cards.keys()]]);
+    const sig = JSON.stringify([jobs, jobs.flatMap((j) => j.items.map((i) => Boolean(findThread(i.thread)))), held, question, confirms, open.map((t) => [t.id, t.state, findThread(t.sessionId)?.todos, findThread(t.sessionId)?.title]), [...cards.keys()]]);
     if (sig === this.belowSig) return;
     this.belowSig = sig;
     clear(
       this.below,
+      jobs.map((j) => jobCard(j, { open: (id) => this.open(id), send: (m) => this.ctx.socket.send(m) })),
       open.length ? this.running(open) : null,
       [...cards.values()].map((c) => c.el),
       question ? this.questionCard(question) : null,

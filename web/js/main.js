@@ -125,7 +125,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'schedules', 'plans', 'overlaps', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'schedules', 'plans', 'ultra', 'overlaps', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'neutral');
 }
 
@@ -229,7 +229,7 @@ function handleMessage(msg) {
       emit('transcript', { op: 'done', id: msg.data.id, entry: e });
       // Vicar reports on its own (an agent finished, asks, hit a limit):
       // seen wherever you are, not only in the conversation.
-      if (msg.data.kind === 'event' && msg.data.state === 'done' && msg.data.text?.trim() && state.view.kind !== 'orchestrator') {
+      if (msg.data.kind === 'event' && !msg.data.quiet && msg.data.state === 'done' && msg.data.text?.trim() && state.view.kind !== 'orchestrator') {
         toast(headline(msg.data.text), { kicker: 'Vicar', action: { label: tr('Open'), run: () => navigate('#/') }, timeout: 15000 });
       }
       break;
@@ -251,6 +251,10 @@ function handleMessage(msg) {
       break;
     case 'plans':
       set('plans', msg.plans);
+      break;
+    case 'ultra':
+      set('ultra', msg.ultra);
+      tellAsks();
       break;
     case 'overlaps':
       set('overlaps', msg.overlaps);
@@ -363,6 +367,7 @@ function tellAsks({ quiet = false } = {}) {
   const open = new Set();
   for (const t of allThreads()) {
     for (const ask of t.asks) {
+      if (state.ultra.kept.includes(ask.id)) continue; // Vicar answers it
       open.add(ask.id);
       if (told.has(ask.id)) continue;
       told.add(ask.id);
@@ -377,8 +382,8 @@ function tellAsks({ quiet = false } = {}) {
   for (const id of told) if (!open.has(id)) told.delete(id);
 }
 
-function tellEnded({ session, state: how, task, more }) {
-  if (more) return; // it goes on by itself
+function tellEnded({ session, state: how, task, more, quiet }) {
+  if (more || quiet) return; // it goes on by itself, or is checked first
   const t = findThread(session.id);
   if (!t || t.role || how === 'interrupted' || !state.settings.notifications?.announceDone) return;
   const failed = how === 'error';

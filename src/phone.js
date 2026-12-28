@@ -48,7 +48,7 @@ export function apkVersion(apk) {
   }
 }
 
-export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls, vault }) {
+export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls, vault, kept = () => false }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
   function deviceList() {
@@ -185,8 +185,9 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
   // What agents ask: one notification per thread, changed when it asks
   // something else and removed when that is answered or gone.
   const shown = new Map(); // session id -> id of the ask
-  fleet.on('change', () => {
-    const now = new Map(fleet.asks().map((a) => [a.session.id, a]));
+  const look = () => {
+    // Without what Ultra answers by itself.
+    const now = new Map(fleet.asks().filter((a) => a.role || !kept(a.session, a.item)).map((a) => [a.session.id, a]));
     for (const id of [...shown.keys()]) {
       if (now.has(id)) continue;
       shown.delete(id);
@@ -197,7 +198,8 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
       shown.set(id, a.item.id);
       notifier.send(askEvent(a));
     }
-  });
+  };
+  fleet.on('change', look);
 
   // The orchestrator asks before a risky action.
   orchestrator.on('confirm.request', ({ id, title, detail }) => {
@@ -227,7 +229,8 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
   orchestrator.on('question.done', ({ id }) => notifier.clear(`o:${id}`));
 
   // The orchestrator answered (a request, or an event it was told about).
-  orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
+  orchestrator.on('transcript.done', ({ id, state, text, kind, quiet }) => {
+    if (quiet) return; // about a job of Ultra: you hear of it when it is done
     if (state !== 'done' || !text?.trim()) return;
     if (orchestrator.question?.entry === id) return; // the phone has the question itself
     notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(headline(text)), asked: kind !== 'event' });
@@ -243,6 +246,14 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
       else notifier.send({ kind: 'agents', key: `a:${session.id}`, title: done ? tr('{label} is done', { label }) : tr('{label} stopped with an error', { label }), body: done ? tr('on {machine}', { machine: session.machine }) : (error ?? ''), session: session.id });
     },
     deviceList,
+    look,
+    /** A decision about a job of Ultra; it stays until it is made. */
+    needs(job, { id, kind, title, detail, options }) {
+      const [head, more] = kind === 'checks' ? [title, detail] : [title, plain(detail).slice(0, 300)];
+      notifier.send({ kind: 'attention', key: `n:${id}`, title: tr('Vicar needs a decision'), body: [head, more].filter(Boolean).join('\n'), actions: options.length <= 3 ? options.map((o, option) => ({ label: o.slice(0, 40), answer: { session: 'ultra', option, id } })) : [] });
+    },
+    settled: ({ id }) => notifier.clear(`n:${id}`),
+    jobDone: (job, text) => notifier.send({ kind: 'tasks', key: `j:${job.id}`, title: tr('“{title}” is done.', { title: job.title }), body: plain(headline(text)) }),
   };
 }
 

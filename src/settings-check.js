@@ -31,6 +31,7 @@ const FIELDS = {
     models: Object.assign(perKind(model), { message: model.message }),
     language: text(/^[\p{L}\p{M} ,()-]{0,40}$/u), // goes into the agent's instructions
     confirmDangerous: bool,
+    ultra: bool,
   },
   sessions: {
     agent: (v) => v === '' || isKnownKind(v),
@@ -100,13 +101,13 @@ export function checkSettings(patch, fields = FIELDS, at = '') {
 
 /**
  * Whether a change loosens what protects you: no more questions before risky
- * actions, full access for new threads, your voice to another machine. A browser left
+ * actions, full access for new threads, an orchestrator that acts by itself, your voice to another machine. A browser left
  * open, or a lost phone, must not be enough for it.
  */
 export function loosens(patch, now) {
-  const { confirmDangerous } = patch.orchestrator ?? {};
+  const { confirmDangerous, ultra } = patch.orchestrator ?? {};
   const url = patch.voice?.stt?.krokoUrl;
   return Boolean(
-    (patch.sessions?.mode === 'full' && now.sessions.mode !== 'full') || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (url && url !== now.voice.stt.krokoUrl),
+    (patch.sessions?.mode === 'full' && now.sessions.mode !== 'full') || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (ultra === true && !now.orchestrator.ultra) || (url && url !== now.voice.stt.krokoUrl),
   );
 }

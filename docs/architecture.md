@@ -122,6 +122,22 @@ Its standing instructions are its system prompt (`prompt.js`). A changed version
 
 **Cold cache.** Hosts report until when the provider keeps a thread's conversation in its prompt cache. Before a message goes to an orchestrator whose cache is cold and whose conversation is long, Vicar asks: a new conversation, send it anyway, or not at all. The orchestrator in turn does not give work to a resting thread with a cold cache without asking you.
 
+### Ultra
+
+With `orchestrator.ultra` on, a request becomes a job that Vicar carries through to a checked result. The orchestrator's agent plans, answers and judges; what happens when is decided by code:
+
+- `orchestrator/jobs.js` keeps the jobs (`data/jobs.json`): goal, criteria, items, evidence, and the decisions that wait for you ("needs"), which never expire.
+- `orchestrator/supervisor.js` compares every minute, and whenever something happens, what the jobs say with what the threads really do. Events only make it look sooner, so a restart, a usage limit or switching Ultra off loses nothing. It starts up to three agents side by side, each in its own copy, and none on an account above 90 % of its limit. It wakes the orchestrator when an agent takes no new step for 10 minutes (20 while a command runs) or fails with the same step three times.
+- `orchestrator/verify.js` checks finished work: the real changes from git, the project's checks, then a reviewer (`role: reviewer`, preferably another agent than the author) that can only read, search and run those checks and has to prove every criterion. Only texts changed: no checks and no reviewer. Sensitive files or more than 20: two reviewers. The result counts for one commit and one state of the files; any later change makes it void.
+- Defects go back to the agent. The same defect twice, or a cold cache: a fresh thread takes over in the same copy. After three rounds you decide.
+- Several results are merged into one copy and checked again as a whole. When the project moved on, its new commits are merged into the copy first, so the merge into the project (`worktrees.merge`) never meets a conflict.
+- `orchestrator/approvals.js` says which permissions Vicar may give by itself.
+- Threads you started are looked at, too, once their turn is over, you have not written there for ten minutes and they are not open anywhere.
+
+The instructions always contain the section about Ultra; a line in the message says whether it is on. So the switch works at once and leaves the prompt cache warm. Turns about a job are quiet: they are in the conversation, but not spoken and not sent to a phone.
+
+Not checked by a reviewer: work on machines whose agents run here (`remote/`), since those have no host of their own.
+
 ## Souffleur
 
 `src/souffleur/` improves prompts: those you write in the workshop and, if `souffleur.orchestrator` is on, the tasks the orchestrator sends to Claude threads. Both use the same path:
@@ -227,6 +243,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 | `worktrees.json` | the copies of projects Vicar made for threads |
 | `projects.json` | which project each folder belongs to, per machine |
 | `actions.json` | which project commands you allowed, as SHA-256 per machine and project |
+| `jobs.json` | the jobs of Ultra with their evidence and open decisions, and which threads it leaves alone |
 | `remote/` | machines whose agents run here: keys and host keys |
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
 | `memory/` | items, projects, journal, ledger |

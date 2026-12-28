@@ -47,7 +47,7 @@ export const put = (p, b = {}) => api('PUT', p, b);
 export const del = (p) => api('DELETE', p);
 
 // What is still meant once the connection is back; the rest is about this moment, or sent anew then.
-const KEPT = new Set(['say', 'confirm', 'held', 'seen']);
+const KEPT = new Set(['say', 'confirm', 'held', 'need', 'seen']);
 
 /** Auto-reconnecting WebSocket. onMessage(json), onAudio(ArrayBuffer). */
 export class Socket {

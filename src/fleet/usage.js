@@ -45,9 +45,9 @@ export class Usage extends EventEmitter {
   }
 
   /** The limit of an account that is nearly used up, or null. Those of a single model and of paid extras do not count. */
-  full(machineId, agent) {
+  full(machineId, agent, at = 95) {
     const a = this.list().find((x) => x.machineId === machineId && x.agent === agent);
-    return a?.limits.find((l) => l.used >= 95 && l.resetsAt > Date.now() && !/^(seven_day|monthly)_/.test(l.id)) ?? null;
+    return a?.limits.find((l) => l.used >= at && l.resetsAt > Date.now() && !/^(seven_day|monthly)_/.test(l.id)) ?? null;
   }
 
   /** What was used, per day, agent, model and project of each machine. */

@@ -18,6 +18,7 @@ export const paths = {
   transcript: path.join(DATA_DIR, 'transcript.json'),
   schedules: path.join(DATA_DIR, 'schedules.json'),
   plans: path.join(DATA_DIR, 'plans.json'),
+  jobs: path.join(DATA_DIR, 'jobs.json'),
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
   devices: path.join(DATA_DIR, 'devices.json'),
@@ -56,6 +57,8 @@ export const DEFAULT_SETTINGS = {
     models: {},
     language: 'English',
     confirmDangerous: true,
+    // Ultra: it carries jobs through to a checked result by itself (supervisor.js).
+    ultra: false,
   },
   sessions: {
     // Agents the orchestrator starts for you, unless you name something else.

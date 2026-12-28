@@ -30,6 +30,9 @@ import { newKeyPair } from './fleet/keypair.js';
 import { STILL_OPEN, addRemote, listRemotes, plainFolder, remoteKey, removeRemote, testRemote, testShell } from './fleet/remotes.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
+import { Jobs } from './orchestrator/jobs.js';
+import { Verifier } from './orchestrator/verify.js';
+import { Supervisor } from './orchestrator/supervisor.js';
 import { AGENTS, sessionLabel } from './orchestrator/agents.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
@@ -70,7 +73,8 @@ const validZone = (zone) => {
   }
 };
 
-export async function createApp() {
+/** `ultraTimes`: how patient Ultra is, for tests. */
+export async function createApp({ ultraTimes = {} } = {}) {
   ensureDir(DATA_DIR);
   const settings = new Settings();
   setLanguage(settings.get().language);
@@ -122,7 +126,22 @@ export async function createApp() {
       return nearLimit({ kind: args.agent === 'default' ? '' : args.agent, machine: fleet.findMachine(args.machine)?.id });
     },
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit });
+  // Ultra: carries jobs through to a checked result (orchestrator/supervisor.js).
+  const ultra = new Supervisor({
+    settings,
+    fleet,
+    jobs: new Jobs(),
+    tasks,
+    verifier: new Verifier({ fleet, actions, worktrees, usage, settings, times: ultraTimes }),
+    worktrees,
+    actions,
+    usage,
+    watched: (id) => hub.isWatched(id),
+    tell: (session, item) => tellAsk(session, item),
+    times: ultraTimes,
+  });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit, ultra });
+  Object.assign(ultra, { orchestrator, runner: orchestrator.runner, audit: orchestrator.audit });
   // What waited in the time before threads was made for sessions that no longer exist.
   const left = [
     ...leftBehind(paths.plans, (p) => p && !p.run?.do).map((p) => (Array.isArray(p.argv) ? p.argv.join(' ') : p.command)),
@@ -179,11 +198,32 @@ export async function createApp() {
     });
   }
   // Copies nobody needs any more go by themselves, if nothing is lost with that.
-  worktrees.watch({ fleet, wanted: (machineId, dir) => [...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir)) });
+  worktrees.watch({ fleet, wanted: (machineId, dir) => [...ultra.jobs.open().flatMap((j) => j.items.map((i) => [j.machineId, i.cwd])), ...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir)) });
   for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
   }
   orchestrator.on('state', (state) => hub.broadcast({ type: 'orchestrator', state }));
+  let sentUltra = '';
+  const sendUltra = () => {
+    const now = JSON.stringify({ type: 'ultra', ultra: ultra.publicState() });
+    if (now === sentUltra) return;
+    sentUltra = now;
+    hub.broadcastText(now);
+  };
+  ultra.on('change', sendUltra);
+  fleet.on('change', sendUltra); // an agent's question was answered; sent only when something differs
+  // A decision about a job: said once, then it waits on its card and on the phone.
+  ultra.jobs.on('need', ({ job, need }) => {
+    if (!ultra.enabled) return;
+    orchestrator.tell([need.title, need.detail].filter(Boolean).join('\n\n'), { need: need.id, urgent: true, spoken: () => (need.kind === 'merge' || need.kind === 'tool' ? tr('{title} Say yes or no.', { title: need.title }) : need.title) });
+    phones.needs(job, need);
+  });
+  ultra.jobs.on('settled', ({ need }) => phones.settled(need));
+  ultra.on('done', ({ job, text, quiet }) => {
+    if (quiet) return orchestrator.addEntry({ role: 'event', text: text.replace(/\n+/g, ' · ') });
+    orchestrator.tell(text);
+    phones.jobDone(job, text);
+  });
   tasks.onChange(() => hub.broadcast({ type: 'tasks', tasks: tasks.recent() }));
   memory.on('learned', ({ item, actor, updated }) => {
     hub.broadcast({ type: 'learned', item: { id: item.id, kind: item.kind, text: item.text ?? item.title, status: item.status }, actor, updated: Boolean(updated) });
@@ -235,6 +275,8 @@ export async function createApp() {
     // Its subagents still work in the background: it goes on by itself, and that is the end to tell about.
     if (more) return hub.broadcast({ type: 'ended', session, state, code, task: null, more });
     const task = tasks.ended(ids ?? [], state, reply);
+    // Work for a job of Ultra: it is checked first, and told about when the job is done.
+    if (ultra.onEnded(session)) return hub.broadcast({ type: 'ended', session, state, code, task, quiet: true });
     hub.broadcast({ type: 'ended', session, state, code, task });
     // You read along in its thread: nothing to report, unless the orchestrator gave it the task.
     const reading = !task && hub.isWatched(session.id);
@@ -282,6 +324,12 @@ export async function createApp() {
 
   /** An agent needs you. */
   fleet.on('ask', ({ session, item }) => {
+    if (!ultra.onAsk(session, item)) tellAsk(session, item);
+  });
+
+  function tellAsk(session, item) {
+    sendUltra(); // whether the page shows it, too
+    phones.look();
     const n = settings.get().notifications;
     const task = fleet.locate(session.id).thread?.turnTasks.length;
     if (!n.announceBlocked || (!task && hub.isWatched(session.id)) || noticedRecently(`${session.id}:${item.id}`)) return;
@@ -297,7 +345,7 @@ export async function createApp() {
       // A permission is announced in fixed words: the command is for reading.
       said: item.kind === 'approval' ? () => spokenAsk(sessionLabel(session), item) : null,
     });
-  });
+  }
 
   /** Start a thread as the page, or a schedule, describes it. Gives its id. */
   const startSession = (args) => orchestrator.runner.startForUser(args);
@@ -394,6 +442,10 @@ export async function createApp() {
       case 'answer':
         voice.silence();
         orchestrator.answerQuestion(msg.id, Number.isInteger(msg.option) ? msg.option : null);
+        break;
+      case 'need': // your decision about a job of Ultra
+        voice.silence();
+        ultra.answer(String(msg.id ?? ''), msg.option).catch((err) => client.send({ type: 'notice', level: 'warn', text: err.message }));
         break;
       case 'cancel':
         voice.silence();
@@ -518,6 +570,7 @@ export async function createApp() {
       overlaps: overlap.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
+      ultra: ultra.publicState(),
       souffleur: souffleur.publicState(),
       voice: voiceStatus(),
       certificate: certificateState(tlsCert),
@@ -539,7 +592,7 @@ export async function createApp() {
   // --- routes -----------------------------------------------------------------
 
   const r = new Router();
-  const phones = setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault });
+  const phones = setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, kept: (session, item) => ultra.keeps(session, item) });
 
   // You have read which files were damaged at the start.
   r.on('POST', '/api/damaged/seen', () => {
@@ -639,6 +692,10 @@ export async function createApp() {
   // The phone's notification buttons: one of the choices of what is asked (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
     const { session, option, id } = ctx.body ?? {};
+    if (session === 'ultra') {
+      if (!Number.isInteger(option) || !(await ultra.answer(String(id ?? ''), option))) throw httpError(409, tr('This question is no longer open.'));
+      return { ok: true };
+    }
     if (session === 'orchestrator') {
       if (!orchestrator.answerQuestion(id, option)) throw httpError(409, tr('This question is no longer open.'));
       return { ok: true };
@@ -886,6 +943,21 @@ export async function createApp() {
   }));
   r.on('GET', '/api/audit', (ctx) => orchestrator.audit.find(page(ctx)));
 
+  // Jobs of Ultra. Stopping is always possible, whatever the switch says.
+  r.on('POST', '/api/ultra/halt', async () => {
+    const next = settings.update({ orchestrator: { ultra: false } });
+    hub.broadcast({ type: 'settings', settings: next });
+    await ultra.halt();
+    return { ok: true };
+  });
+  r.on('POST', '/api/jobs/:id/stop', async (ctx) => ({ ok: await ultra.stopJob(ctx.params.id) }));
+  r.on('DELETE', '/api/jobs/:id', (ctx) => ({ ok: ultra.jobs.dismiss(ctx.params.id) }));
+  r.on('POST', '/api/threads/:id/ultra', (ctx) => {
+    findThread(ctx.params.id);
+    ultra.handsOff(ctx.params.id, ctx.body.off === true);
+    return { ok: true };
+  });
+
   // What the orchestrator planned (automate).
   r.on('DELETE', '/api/plans/:id', (ctx) => ({ ok: plans.remove(ctx.params.id) }));
 
@@ -952,22 +1024,23 @@ export async function createApp() {
     return { ok: true, note: worktreeNote(await closeSession(ctx.params.id, { keepCopy: ctx.query.get('keep') === '1' })) };
   });
   r.on('GET', '/api/threads/:id/items', threadCall(({ machine, thread, ctx }) => machine.call('thread.read', { thread: thread.id, parent: ctx.query.get('parent') || null, before: ctx.query.get('before') || null, limit: 200 })));
-  r.on('POST', '/api/threads/:id/send', threadCall(async ({ machine, thread, body }) => {
+  r.on('POST', '/api/threads/:id/send', threadCall(async ({ machine, thread, body, ctx }) => {
     const ids = attachmentIds(body.attachments);
     const said = String(body.text ?? '');
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
+    ultra.touch(ctx.params.id);
     await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
     return machine.call('thread.send', { thread: thread.id, text, show: said, files: placed.map(({ id, name, type }) => ({ id, name, type })), steer: body.steer === true, source: 'user' });
   }));
-  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body }) => machine.call('thread.answer', { thread: thread.id, ask: String(body.ask ?? ''), reply: body.reply })));
+  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => ultra.touch(ctx.params.id) ?? machine.call('thread.answer', { thread: thread.id, ask: String(body.ask ?? ''), reply: body.reply })));
   r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body }) => {
     const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };
   }));
   for (const [route, method] of Object.entries({ interrupt: 'thread.interrupt', compact: 'thread.compact' })) {
-    r.on('POST', `/api/threads/:id/${route}`, threadCall(async ({ machine, thread }) => ({ ok: true, done: await machine.call(method, { thread: thread.id }) })));
+    r.on('POST', `/api/threads/:id/${route}`, threadCall(async ({ machine, thread, ctx }) => ({ ok: ultra.touch(ctx.params.id) ?? true, done: await machine.call(method, { thread: thread.id }) })));
   }
   r.on('POST', '/api/threads/:id/stop-agent', threadCall(async ({ machine, thread, body }) => void (await machine.call('thread.stopAgent', { thread: thread.id, item: String(body.item ?? '') }))));
   // A message that waits: send it now, or take it off (its text goes back into the box).
@@ -1254,6 +1327,7 @@ export async function createApp() {
     orchestrator.start();
     schedules.begin();
     plans.begin();
+    ultra.begin();
     await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
@@ -1263,6 +1337,7 @@ export async function createApp() {
 
   async function shutdown() {
     overlap.stop();
+    ultra.stop();
     schedules.stop();
     worktrees.stop();
     plans.stop();

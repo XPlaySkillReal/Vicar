@@ -497,6 +497,8 @@ class SettingsModal {
         h('div.field', h('label', { for: 'or-lang' }, tr('Reply language')), h('input.input#or-lang', { value: o.language ?? '', placeholder: 'English', onchange: (ev) => save({ language: ev.target.value }) }), h('span.hint', tr('Pick a voice that speaks it, too.'))),
       ),
       loading ? h('p.hint', tr('Checking which agents are installed…')) : usable.length ? null : h('div.callout.warn', tr('No coding agent found there. Install one (Claude Code, Codex, Antigravity or OpenCode) and sign in.')),
+      h('label.switch', h('input', { type: 'checkbox', checked: Boolean(o.ultra), onchange: (ev) => save({ ultra: ev.target.checked }) }), tr('Ultra: carries jobs through to a checked result by itself')),
+      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. You are asked before a merge and for whatever cannot be undone. This uses clearly more of your agents’ limits.')),
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (deleting threads, allowing what agents ask for, running commands)')),
       h('div.row', { style: { marginTop: '16px' } }, h('button.btn', { type: 'button', onclick: () => post('/api/conversation/new', {}).then(() => toast(tr('The next message starts a new conversation.'), { timeout: 2500 }), toastError) }, icon('refresh'), tr('New conversation')), h('span.hint', tr('Memory is kept.'))),
     ];

@@ -7,6 +7,7 @@ import { LOCAL_ID, ORCHESTRATOR } from '../fleet/fleet.js';
 import { agentLabel, isAgent } from './agents.js';
 import { instructions } from './prompt.js';
 import { TOOLS } from './toolset.js';
+import { REVIEWER } from './verify.js';
 import { logger } from '../log.js';
 import { tr, trError } from '../../web/js/i18n.js';
 
@@ -111,6 +112,7 @@ export class Brain {
     this.wired.add(machine);
     machine.offerTools(ORCHESTRATOR, TOOLS);
     machine.on('tool', async (call) => {
+      if (machine.all.get(call.thread)?.role === REVIEWER) return; // verify.js answers those
       const res = await Promise.resolve()
         .then(() => (machine.all.get(call.thread)?.role === ORCHESTRATOR ? this.onTool(call) : { ok: false, text: 'These tools are not for this thread.' }))
         .catch((err) => ({ ok: false, text: `Error: ${err.message}` }));

@@ -13,6 +13,7 @@ import { attachmentIds, withAttachments } from '../attachments.js';
 import { agentLabel } from './agents.js';
 import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
+import { stateOf } from './jobs.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
@@ -30,7 +31,7 @@ function threadLine(s) {
 }
 
 /** What the orchestrator knows of everything at the start of a turn. */
-export function fleetContext(fleet, usage = null, overlap = null) {
+export function fleetContext(fleet, usage = null, overlap = null, ultra = null) {
   const machines = fleet.list().map((m) => `${m.label} [${m.id}] ${m.status}${m.error ? ` (${m.error})` : ''}`);
   const sessions = fleet.sessions({ settled: false }).sort((a, b) => b.updated - a.updated);
   const lines = [`Machines: ${machines.join('; ') || 'none'}`];
@@ -47,6 +48,7 @@ export function fleetContext(fleet, usage = null, overlap = null) {
     for (const { session, item } of open.slice(0, 8)) lines.push(`- ${session.id} (${session.name}, ask ${item.id}): ${describeAsk(item).replace(/\n/g, ' | ')}`);
   }
   for (const o of overlap?.list() ?? []) lines.push(`At work in the same checkout, so they may change the same files: ${o.sessions.join(', ')} (${o.root})`);
+  lines.push(...(ultra?.lines() ?? []));
   const limits = usage?.summary();
   if (limits) lines.push(limits);
   return lines.join('\n');
@@ -342,7 +344,7 @@ const IMPL = {
         ...choice,
         plan: Boolean(input.plan),
         ...(title ? { title: title.slice(0, 80) } : {}),
-        autoContinue: Boolean(settings.get().sessions?.continueAfterLimit),
+        autoContinue: ctx.autoContinue ?? Boolean(settings.get().sessions?.continueAfterLimit),
         origin,
         ...(copy ? { copy: { path: copy.path, branch: copy.branch } } : {}),
         ...(setup.length ? { setup } : {}),
@@ -479,6 +481,65 @@ const IMPL = {
     return `Planned (${p.id}): ${plans.when(p)}.`;
   },
 
+  async job(input, ctx) {
+    const { ultra, fleet } = ctx;
+    const user = ctx.turnKind === 'user';
+    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, need, answer, stop } = input;
+    if (need !== undefined) {
+      if (!user) throw new Error('Only the user can decide that, in a message of theirs.');
+      if (answer === undefined) throw new Error('answer is missing.');
+      const found = ultra.jobs.findNeed(need);
+      if (!found) throw new Error('That is no longer open.');
+      if (!(await ultra.answer(need, answer))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      return `Decided: ${answer}.`;
+    }
+    if (!id) {
+      if (!goal && !items) return ultra.lines().join('\n') || 'No jobs.';
+      if (!user) throw new Error('A new job needs a request of the user.');
+      const machine = pickMachine(fleet, ref);
+      const cwd = String(folder ?? '').trim();
+      if (!/^[/~]/.test(cwd)) throw new Error('folder must be a full path or start with ~');
+      const full = (await machine.exec(`cd ${shFolder(cwd)} 2>/dev/null || exit 3; pwd -P`).catch(() => {
+        throw new Error(`There is no folder ${cwd} on ${machine.label}.`);
+      })).replace(/\n$/, '');
+      const granted = Boolean(merge) && wantsMerge(ctx.turnText);
+      const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted });
+      ultra.soon();
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do.${merge && !granted ? ' The merge still needs a yes at the end: the user did not ask for it in this message.' : ''}`;
+    }
+    const job = ultra.jobs.get(id);
+    if (!job) throw new Error(`There is no job ${id}.`);
+    if (stop) {
+      if (!user) throw new Error('Only the user can end a job. Ask them with ask_user and the id of the job.');
+      return (await ultra.stopJob(id)) ? `Job "${job.title}" is stopped. What its agents did is still there.` : 'It is over already.';
+    }
+    if (goal || criteria || folder || ref || title) throw new Error('Goal and criteria of a job stay as they are. Add items, or stop it and make a new one when the user wants something else.');
+    if (items || assumptions) {
+      if (job.over) throw new Error('This job is over.');
+      if (items) {
+        ultra.jobs.add(job, items);
+        job.asked = false;
+      }
+      if (assumptions) job.assumptions = [...new Set([...job.assumptions, ...assumptions.map((a) => String(a).replace(/\s+/g, ' ').trim().slice(0, 300))])].filter(Boolean).slice(-20);
+      ultra.jobs.save();
+      ultra.soon();
+      return 'Noted.';
+    }
+    return [`${job.id} "${job.title}": ${stateOf(job)}`, `Goal: ${job.goal}`, `Criteria: ${job.criteria.join('; ')}`, ...job.items.map((i) => `${i.id} "${i.title}" ${i.state}, thread ${i.thread ?? 'none yet'}, sent back ${i.rounds} times${i.evidence?.findings?.length ? `\n  found: ${i.evidence.findings.map((f) => flat(f.text, 500)).join(' | ')}` : ''}`), ...job.needs.map((n) => `The user has to decide (${n.id}): ${n.title}`)].join('\n');
+  },
+
+  async verify_job({ job: id }, { ultra }) {
+    const job = ultra.jobs.get(id);
+    if (!job || job.over) throw new Error(`There is no open job ${id}.`);
+    return ultra.recheck(job) ? 'It is checked once more; Vicar tells you.' : 'Nothing in it is finished yet; Vicar checks it by itself when it is.';
+  },
+
+  async finish_job({ job: id, summary }, { ultra }) {
+    const job = ultra.jobs.get(id);
+    if (!job) throw new Error(`There is no job ${id}.`);
+    return ultra.finish(job, summary);
+  },
+
   async forget({ query }, { memory, notes }) {
     if (notes?.remove(query)) return `Deleted the note "${query}" (a copy stays in the trash folder).`;
     if (!memory) throw new Error('Memory is not available');
@@ -518,6 +579,13 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
   if (!copy || shared || keepCopy) return null;
   await sleep(500); // its processes are ending
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
+}
+
+/** Whether these words of the user ask for a merge. In doubt they are asked at the end. */
+export function wantsMerge(text) {
+  const t = String(text ?? '').toLowerCase();
+  if (!/\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/.test(t)) return false;
+  return !/\b(?:not|don't|dont|never|without|no|nicht|kein\w*|ohne|nie|noch)\b|\?/.test(t);
 }
 
 const slug = (text) =>
@@ -596,6 +664,13 @@ export class ToolRunner {
     return id;
   }
 
+  /** A thread for a job of Ultra (supervisor.js): its prompt goes out as it is, and it goes on by itself after a usage limit. */
+  async startForJob(args) {
+    let id = null;
+    await IMPL.start_thread(args, { ...this.ctx, souffleur: null, autoContinue: true, onStarted: (x) => (id = x) });
+    return id;
+  }
+
   async run(name, input, hooks = {}) {
     let args;
     try {
@@ -605,7 +680,7 @@ export class ToolRunner {
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
-    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions) };
+    const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions), ultra: Boolean(this.ctx.ultra?.enabled), job: hooks.job ? this.ctx.ultra?.context(hooks.job) : null };
     const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
     // `approved`: a plan, whose command you agreed to when it was made.
     const verdict = hooks.approved ? null : decide(name, args, turn);
@@ -614,6 +689,12 @@ export class ToolRunner {
       return { ok: false, text: verdict.refuse };
     }
     let confirmed = hooks.approved ? 'planned' : undefined;
+    if (verdict === 'confirm' && turn.job) {
+      // Nobody may be there right now: it waits as a decision about that job.
+      const ask = describeRisk(name, args, this.ctx);
+      note('asked', '');
+      return { ok: true, text: this.ctx.ultra.propose(turn.job.id, { tool: name, args, ...ask }) };
+    }
     if (verdict === 'confirm' && this.ctx.settings.get().orchestrator.confirmDangerous) {
       const ask = describeRisk(name, args, this.ctx);
       const approved = await this.ctx.confirm({ ...ask, spoken: () => describeRisk(name, args, this.ctx) });
@@ -628,7 +709,7 @@ export class ToolRunner {
       confirmed = 'yes';
     }
     try {
-      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, signal: hooks.signal, onStarted: hooks.onStarted });
+      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, turnText: hooks.turnText ?? '', signal: hooks.signal, onStarted: hooks.onStarted });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };

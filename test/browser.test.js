@@ -317,6 +317,30 @@ test('the orchestrator asks back: its question with the answers to pick, which t
   }
 });
 
+test('Ultra: the switch, a job with its decision, on a wide and a narrow page', opts, async () => {
+  await b.go(`${v.url}/#/`);
+  await until(() => b.ev(`[...document.querySelectorAll('.toggle-chip')].some((c) => c.textContent === 'Ultra')`));
+  await b.ev(`[...document.querySelectorAll('.toggle-chip')].find((c) => c.textContent === 'Ultra').click()`);
+  await until(() => b.ev(`[...document.querySelectorAll('.toggle-chip.on')].some((c) => c.textContent === 'Ultra')`));
+  const job = {
+    id: 'j_x', title: 'Export the list', goal: 'The list can be exported as CSV', criteria: ['An empty list gives only the header'], assumptions: ['Commas, not semicolons'], source: 'user', state: 'needs_you', paused: false, summary: '', merged: null, createdAt: 1, endedAt: null,
+    items: [{ id: 'i1', title: 'Export', state: 'passed', rounds: 1, thread: one, after: null, evidence: { ok: true, level: 'normal', files: 3, checks: [{ name: 'Tests', ok: true }], reviewers: [{ agent: 'codex', ok: true }], criteria: [{ n: 1, state: 'met', text: 'An empty list gives only the header', proof: 'test/export.test.js:12 asserts it' }], findings: [], notes: [], accepted: false } }],
+    needs: [{ id: 'n_x', kind: 'merge', title: '“Export the list” is done and checked. Merge it into main?', detail: 'a/very/long/path/'.repeat(12), options: ['Merge', 'Leave it on its branch'] }],
+  };
+  await b.ev(`import('/js/store.js').then((m) => m.set('ultra', { on: true, kept: [], off: [], jobs: [${JSON.stringify(job)}] }))`);
+  await until(() => b.ev(`document.querySelectorAll('.job-need .btn').length === 2`));
+  await b.ev(`document.querySelector('.job-card details summary').click()`);
+  for (const [w, height] of [[390, 844], [1400, 900]]) {
+    await b.size(w, height);
+    await new Promise((r) => setTimeout(r, 200));
+    if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, `ultra-${w}.png`));
+    assert.equal(await b.ev(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.job-card, .job-card .btn, .composer .toggle-chip')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; })`), true, `fits ${w}`);
+  }
+  assert.match(await b.ev(`document.querySelector('.job-card').innerText`), /test\/export\.test\.js:12/);
+  await b.ev(`[...document.querySelectorAll('.toggle-chip')].find((c) => c.textContent === 'Ultra').click()`);
+  await until(() => b.ev(`!document.querySelector('.job-card')`));
+});
+
 test('a comment on a changed line goes to the agent, and what you see can be committed', opts, async () => {
   const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' });
   git('init', '-q', '-b', 'main');

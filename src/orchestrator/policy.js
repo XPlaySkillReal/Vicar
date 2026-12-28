@@ -8,6 +8,11 @@
 //                work for any other one, a new agent or a plan needs your OK
 //   plan         a plan's command, agreed to when it was planned
 //
+// With Ultra on (supervisor.js), an event turn can be about one of its jobs.
+// Within that job it may act: write to its agents, answer them, have their
+// plans carried out. Everything else asks you as before, only that the
+// question waits for you instead of running out.
+//
 // `null`: runs. 'confirm': Vicar asks you first. { refuse }: does not run, and
 // the agent is told why.
 
@@ -47,12 +52,24 @@ const POLICY = {
   write_note: (input, turn) => (input.replace && turn.kind !== 'user' ? { refuse: `${NOT_ASKED} Adding to a note, without replace, is fine.` } : null),
 };
 
+const ULTRA = new Set(['job', 'verify_job', 'finish_job']);
+const mine = (input, job) => job.mine(input.thread);
+const IN_JOB = { send_message: mine, implement_plan: mine, interrupt_thread: mine, settle_thread: mine, answer_thread: (input, job) => job.mayAnswer(input) };
+
 /**
  * @param {object} turn
  * @param {string} [turn.kind]  none: outside any turn, treated like an event
  * @param {(input: object) => boolean} [turn.askedBefore]
+ * @param {boolean} [turn.ultra]  whether Ultra is on
+ * @param {{ id: string, mine: Function, mayAnswer: Function }} [turn.job]  the job of Ultra this event turn is about
  * @param {(session: string) => boolean} [turn.reports]  whether the event is about that session
  */
 export function decide(tool, input, turn) {
+  if (ULTRA.has(tool)) {
+    if (!turn.ultra) return { refuse: 'Not done: Ultra is off. Only the user can switch it on.' };
+    if (yours(turn)) return null;
+    return turn.job && input[tool === 'job' ? 'id' : 'job'] === turn.job.id ? null : { refuse: turn.job ? `Not done: this turn is about job ${turn.job.id} only.` : NOT_ASKED };
+  }
+  if (turn.job && IN_JOB[tool]?.(input, turn.job)) return null;
   return POLICY[tool]?.(input, turn) ?? null;
 }

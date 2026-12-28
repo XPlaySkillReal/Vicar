@@ -68,13 +68,13 @@ export async function until(fn, ms = 5000) {
 }
 
 /** Start Vicar; `api(method, path, body)` is signed in and gives { status, body }. */
-export async function startVicar(world, { brain = false } = {}) {
+export async function startVicar(world, { brain = false, ...options } = {}) {
   world ??= await fakeWorld();
   const { createApp } = await import('../src/app.js');
   const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
   // Most tests want no orchestrator among the threads.
   if (!brain) Orchestrator.prototype.startBrain = () => {};
-  const app = await createApp();
+  const app = await createApp(options);
   const { server } = await app.listen();
   const url = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';

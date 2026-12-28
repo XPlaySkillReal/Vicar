@@ -1311,6 +1311,11 @@ div.step,
   color: var(--text-faint);
 }
 
+/* the tick of a checked part, not the arrow at the end */
+.job-card .agent-row > .icon:first-child {
+  rotate: none;
+}
+
 .agent-row > .dot,
 .agent-row > .spin {
   margin: 0 3px;
@@ -4062,4 +4067,54 @@ i.key {
   .modal {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Jobs of Ultra */
+.job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.job-card .card-head {
+  margin: 0;
+}
+
+.job-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.job-need {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.job-need .out {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.job-more {
+  overflow-wrap: anywhere;
+}
+
+.job-more p {
+  margin: 0 0 8px;
+  white-space: pre-line;
+}
+
+.job-more ul {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.job-proof {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.bad-text {
+  color: var(--danger);
 }

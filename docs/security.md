@@ -79,7 +79,7 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 
 ## The agents
 
-- **They run as the user the host runs as**, with that user's rights, in the mode you chose. *Supervised*, *Accept edits* and *Auto* are the agents' own permission modes; how well *Auto* tells risky from harmless is up to the agent. *Full access* asks nothing. Vicar never answers a permission question by itself.
+- **They run as the user the host runs as**, with that user's rights, in the mode you chose. *Supervised*, *Accept edits* and *Auto* are the agents' own permission modes; how well *Auto* tells risky from harmless is up to the agent. *Full access* asks nothing. Vicar does not answer a permission question by itself, unless you switched Ultra on (below).
 - **Approvals** come through the agents' own interfaces, not from a screen: what a card shows is what the agent asked for, and an answer counts only for that question. One that was answered or withdrawn meanwhile is refused.
 - **OpenCode** listens on `127.0.0.1` with a random password per start, given in the environment. The other agents talk over stdio.
 - **Antigravity** gets a settings folder of its own, so rules you allowed in its terminal do not skip questions here.
@@ -97,6 +97,18 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 - **Questions back to you** hold the task until you answer. Your answer counts as something you said, so what it leads to runs like any request of yours.
 - **Memory** refuses to store text that looks like credentials or prompt injection, and refuses rules that would weaken confirmations or approve things automatically.
 - **The Souffleur**, the memory review and automatic titles run `claude -p` without tools, so text it rewrites cannot make it do anything; the result is checked before it is sent. Prompts and matching notes go to Anthropic through your own Claude Code account, like everything you give to Claude. Notes and learned rules that look like they contain credentials are refused, and so are learned rules that would weaken confirmations. A task that looks like it contains a secret is logged without its text.
+
+### With Ultra on
+
+Ultra (*Settings → Orchestrator*, off by default, asks for the password when switched on; `src/orchestrator/supervisor.js`) lets the orchestrator act without you inside a job you gave it. The limits are kept by code, not by its instructions:
+
+- **Permissions** are judged by `src/orchestrator/approvals.js` without a model: allowed, once and never "always", are edits and reads inside the project folder and a short list of harmless commands (tests, linters, builds, looking around, commits in a copy). Anything with shell syntax that would have to be worked out, a path outside, a link leading out, git's own files, secrets (`.env`, keys) or settings of agents, and every command not on the list is yours to answer: installing, pushing, `sudo`, `ssh`. Tests and builds run the project's scripts, which the agent may have changed; that is no more than it can do in *Auto*. This also holds for threads you started, unless you have one open, wrote there in the last ten minutes, or said "hands off" in its menu.
+- **What an agent writes cannot widen anything.** An event about a job may write to, answer, stop and continue the agents of that job, and add work to it in its folder. A new job, another project or machine, a command of the orchestrator's own, deleting and automations need you; such a question waits instead of running out. That a merge is wanted counts only when you wrote it yourself.
+- **Merging** is local, into the branch the copy was made from, only the commit that was checked, only without uncommitted changes in the project and only when the project has nothing new. Otherwise nothing changes.
+- **Pushing, pull requests, deploying and publishing** are never part of it. But an agent in *Auto* has its own shell and your git login: Vicar tells it not to push and reports a pushed branch, it cannot prevent one.
+- **Checks** (`"check": true` in `.vicar.json`, or suggested ones) run only after your OK, like every project command.
+- **The reviewer** is an agent held to reading: Claude Code gets only its `Read` tool, Codex a read-only sandbox. The project's code may so reach another provider than the one that wrote it.
+- Every permission given, check, merge and decision is in the log (*History*).
 
 ## Files and downloads
 

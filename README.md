@@ -100,12 +100,12 @@ sequenceDiagram
 {
   "actions": [
     { "name": "Setup", "command": "npm ci", "onCopy": true },
-    { "name": "Test", "command": "npm test" }
+    { "name": "Test", "command": "npm test", "check": true }
   ]
 }
 ```
 
-What has `onCopy` runs in every new copy before the agent begins; if it fails, its output is in the thread and the agent hears of it. The rest is in the thread's menu and in the search (Ctrl+K). Vicar shows you each command once per machine and project before it runs, and again when it changes.
+What has `onCopy` runs in every new copy before the agent begins; if it fails, its output is in the thread and the agent hears of it. `check` marks what tells whether the work is right: Ultra runs it (below). The rest is in the thread's menu and in the search (Ctrl+K). Vicar shows you each command once per machine and project before it runs, and again when it changes.
 
 **Active and earlier sessions.** The sidebar lists your active threads by server and project; a thread in a worktree or a subfolder stands under its project. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
 
@@ -174,6 +174,8 @@ node bin/vicar.js remote test shop /srv/shop
 | **OpenCode** | `opencode serve` | ✓ | ✓ | | |
 
 Each of them can be the orchestrator; by default Vicar takes the one that is ready on its own server. As the orchestrator an agent has only Vicar's tools: it cannot change files or run commands by itself. Change the agent, its model and the machine it runs on under *Settings → Orchestrator*, and the defaults for new threads under *Settings → Agents*.
+
+**Ultra** lets the orchestrator work by itself: switch it on next to *Hands-free* in its message box, say what you want, and get a checked result back. It cuts the request into parts, starts agents in copies of the project, answers their questions and gets stuck ones going. Nothing counts as done because an agent says so: Vicar looks at the real changes, runs the project's tests, and has another agent review every point; defects go back until they are fixed, after three rounds you decide. You are asked once before the result is merged, and for everything that cannot be undone; pushing and deploying stay with you. Threads you start yourself are checked too when you are away from them (*Ultra: hands off* in a thread's menu leaves one alone). It uses clearly more of your agents' limits.
 
 ## Memory and security
 

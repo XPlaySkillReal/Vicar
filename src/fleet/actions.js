@@ -2,9 +2,11 @@
 //
 //   { "actions": [
 //     { "name": "Setup", "command": "npm ci", "onCopy": true },
+//     { "name": "Tests", "command": "npm test", "check": true },
 //     { "name": "Dev", "command": "npm run dev", "url": "http://localhost:5173" } ] }
 //
-// `onCopy` runs in a new copy of the project before its agent starts, the rest
+// `onCopy` runs in a new copy of the project before its agent starts, `check`
+// is how Ultra checks finished work (orchestrator/verify.js), the rest runs
 // when you press it. The commands come from the repository, so they are
 // somebody else's until you allowed them: each one by its exact words, per
 // machine and project. A changed one asks again.
@@ -56,14 +58,45 @@ export function parseActions(text) {
     if (names.has(name)) throw wrong(tr('“{name}” is there twice', { name }));
     names.add(name);
     const url = typeof a.url === 'string' && /^https?:\/\/[^\s"'<>]+$/.test(a.url) ? a.url : undefined;
-    return { name, command, onCopy: a.onCopy === true, ...(url ? { url } : {}) };
+    return { name, command, onCopy: a.onCopy === true, ...(a.check === true ? { check: true } : {}), ...(url ? { url } : {}) };
   });
+}
+
+const checkHints = (dir) =>
+  [
+    `cd ${shFolder(dir)} || exit 3`,
+    'if [ -f package.json ]; then for l in pnpm-lock.yaml yarn.lock bun.lockb bun.lock; do [ ! -f $l ] || echo "lock:$l"; done; fi',
+    '[ ! -f Cargo.toml ] || echo cargo; [ ! -f go.mod ] || echo go',
+    "[ ! -f pytest.ini ] && ! grep -qs 'pytest' pyproject.toml setup.cfg tox.ini || echo pytest",
+    `[ ! -f package.json ] || { printf '\\036'; head -c ${MAX_BYTES} package.json; }`,
+    'exit 0',
+  ].join('\n');
+
+/** From what lies at the top of a project, the commands that would check it. */
+export function suggestChecks(text) {
+  const [hints, pkg = ''] = text.split(MARK);
+  const has = (h) => hints.split('\n').includes(h);
+  const out = [];
+  try {
+    const scripts = JSON.parse(pkg || '{}').scripts ?? {};
+    const by = has('lock:pnpm-lock.yaml') ? 'pnpm' : has('lock:yarn.lock') ? 'yarn' : /lock:bun/.test(hints) ? 'bun' : 'npm';
+    for (const name of ['typecheck', 'lint', 'test']) {
+      const s = scripts[name];
+      if (typeof s === 'string' && s.trim() && !/no test specified/.test(s)) out.push(`${by} run ${name}`);
+    }
+  } catch {
+    /* no package.json one could read */
+  }
+  if (has('cargo')) out.push('cargo test');
+  if (has('go')) out.push('go test ./...');
+  if (has('pytest')) out.push('python3 -m pytest -q');
+  return out;
 }
 
 export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
-    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash] }]
+    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none
   }
 
   of(machineId, project) {
@@ -90,6 +123,42 @@ export class Actions {
     entry.commands = [...new Set([...entry.commands, ...commands.map(hash)])].slice(-200);
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
     return this.list(machine, dir);
+  }
+
+  /**
+   * How finished work in `dir` can be checked: { project, checks: [{ name, command, allowed }], suggested, declined }.
+   * The project's own list counts as well as the copy's: an agent cannot take a check off by editing its file.
+   */
+  async checks(machine, dir) {
+    const here = await this.list(machine, dir);
+    const main = here.project && here.project !== here.root ? await this.list(machine, here.project).catch(() => null) : null;
+    const entry = this.of(machine.id, here.project);
+    const known = new Set(entry?.commands);
+    const all = new Map();
+    for (const a of [...(main?.actions ?? []), ...here.actions]) if (a.check && !all.has(a.command)) all.set(a.command, { name: a.name, command: a.command, allowed: known.has(hash(a.command)) });
+    let suggested = false;
+    if (!all.size) {
+      for (const command of entry?.checks ?? []) all.set(command, { name: command, command, allowed: true });
+      if (!all.size && !entry?.noChecks) {
+        const files = await machine.exec(checkHints(here.root));
+        for (const command of suggestChecks(files)) all.set(command, { name: command, command, allowed: false });
+        suggested = true;
+      }
+    }
+    return { root: here.root, project: here.project, checks: [...all.values()], suggested, declined: Boolean(entry?.noChecks) };
+  }
+
+  /** Your answer to "may Vicar run this to check?". `commands` null: no, and do not ask again for this project. */
+  allowChecks(machine, project, commands, { suggested = false } = {}) {
+    let entry = this.of(machine.id, project);
+    if (!entry) this.allowed.push((entry = { machineId: machine.id, project, commands: [] }));
+    if (!commands) entry.noChecks = true;
+    else {
+      delete entry.noChecks;
+      if (suggested) entry.checks = commands;
+      else entry.commands = [...new Set([...entry.commands, ...commands.map(hash)])].slice(-200);
+    }
+    writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 
   /** What to run in a new copy before its agent starts: { setup, note }, `note` for the orchestrator. */

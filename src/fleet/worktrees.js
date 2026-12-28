@@ -140,6 +140,52 @@ export class Worktrees extends EventEmitter {
     return { path: w.path, removed: true, branch: gone ? 'gone' : 'kept', name: w.branch };
   }
 
+  /**
+   * Its branch into the branch of the project it was made from, as a merge
+   * commit. Only exactly the commit that was checked (`head`), only when the
+   * project itself has nothing new (else the result would be one nobody
+   * checked), and only into a project without changes of its own. Gives
+   * { merged: commit } or { why, text }; the project is as it was then.
+   */
+  async merge(machine, w, { head, message }) {
+    if (!/^[0-9a-f]{40,64}$/.test(head ?? '')) throw new Error('head is required');
+    const no = (why, text) => ({ why, text });
+    if (!w.from) return no('branch', tr('The project was on no branch when the copy was made.'));
+    const out = await askGit(
+      machine,
+      w.root,
+      [
+        'export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true LC_ALL=C',
+        ...inRepo(w.root),
+        `say() { printf '%s\\036%s' "$1" "$2"; exit 0; }`,
+        `[ "$(${GIT} symbolic-ref --short -q HEAD)" = ${shQuote(w.from)} ] || say branch "$(${GIT} symbolic-ref --short -q HEAD)"`,
+        `[ "$(${GIT} rev-parse -q --verify ${shQuote(`refs/heads/${w.branch}`)})" = ${head} ] || say moved`,
+        `before=$(${GIT} rev-parse HEAD)`,
+        `[ "$before" != ${head} ] && ! ${GIT} merge-base --is-ancestor ${head} "$before" || say merged "$before"`,
+        `${GIT} merge-base --is-ancestor "$before" ${head} || say behind`,
+        `for f in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD; do [ ! -e "$(${GIT} rev-parse --git-path $f)" ] || say dirty; done`,
+        `[ -z "$(${GIT} status --porcelain --untracked-files=no --ignore-submodules=dirty | head -n 1)" ] || say dirty`,
+        `if err=$(git merge -q --no-ff --no-edit -m ${shQuote(message)} ${head} 2>&1 </dev/null); then say merged "$(${GIT} rev-parse HEAD)"; fi`,
+        // Only its own: you may have begun one there this very moment.
+        `[ "$(${GIT} rev-parse -q --verify MERGE_HEAD)" != ${head} ] || git merge --abort >/dev/null 2>&1`,
+        `[ "$(${GIT} rev-parse HEAD)" = "$before" ] && say failed "$err"`,
+        'say broken "$err"',
+      ].join('\n'),
+      120_000,
+    );
+    const [state, text = ''] = out.split(MARK);
+    if (state === 'merged') {
+      log.info(`${w.branch} merged into ${w.from} in ${w.root} on ${machine.label}`);
+      return { merged: text.trim() };
+    }
+    return no(state, {
+      branch: tr('The project is on the branch {now} and not on {from}.', { now: text.trim() || '?', from: w.from }),
+      dirty: tr('The project has changes that are not committed.'),
+      behind: tr('The project has new commits.'),
+      moved: tr('The branch changed after it was checked.'),
+    }[state] ?? tr('git could not merge: {error}', { error: text.trim().slice(-400) }));
+  }
+
   /** Before a thread goes on in `cwd`: a copy that was cleaned up is made again, as it was. */
   async restore(machine, cwd) {
     const w = this.of(machine.id, cwd);

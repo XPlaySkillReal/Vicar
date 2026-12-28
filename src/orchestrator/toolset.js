@@ -46,7 +46,7 @@ export const TOOLS = [
   { name: 'delete_thread', description: 'Delete a thread with its conversation (asks the user first).', inputSchema: obj({ thread: THREAD }, ['thread']) },
   { name: 'rename_thread', description: 'Give a thread a short title.', inputSchema: obj({ thread: THREAD, title: str('One to four words.') }, ['thread', 'title']) },
   { name: 'run_command', description: 'Run a shell command on a machine and return what it prints (asks the user first; at most two minutes).', inputSchema: obj({ folder: str('Full path, or starting with ~.'), command: str('The command.'), machine: str('Machine id or name.') }, ['folder', 'command']) },
-  { name: 'ask_user', description: 'Ask the user the one thing you must know before you can give out a task, instead of a spoken answer. Rarely needed. Ends your turn; the answer comes as the next message.', inputSchema: obj({ question: str('One short question, at most 300 characters.'), why: str('What depends on the answer, at most 200 characters.'), options: { type: 'array', items: { type: 'string' }, maxItems: 4, description: 'Two to four likely answers, the one you recommend first; or none.' } }, ['question', 'why']) },
+  { name: 'ask_user', description: 'Ask the user the one thing you must know before you can give out a task, instead of a spoken answer. Rarely needed. Ends your turn; the answer comes as the next message.', inputSchema: obj({ question: str('One short question, at most 300 characters.'), why: str('What depends on the answer, at most 200 characters.'), options: { type: 'array', items: { type: 'string' }, maxItems: 4, description: 'Two to four likely answers, the one you recommend first; or none.' }, job: str('In an event about a job of Ultra: its id. The question then waits for as long as it takes.') }, ['question', 'why']) },
   { name: 'card', description: 'The short written result of a finished task, for the overview: one to three points of at most twelve words, the outcome first, the words that matter in **bold**.', inputSchema: obj({ task: str('The task id from the event.'), points: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 } }, ['task', 'points']) },
   {
     name: 'automate',
@@ -80,6 +80,30 @@ export const TOOLS = [
   { name: 'write_note', description: 'Write a Markdown note, or add to the one with that title. Link others with [[Title]].', inputSchema: obj({ title: str('A title one would search for.'), text: str('Markdown.'), replace: bool('Rewrite it instead of adding.') }, ['title', 'text']) },
   { name: 'usage_limits', description: "Usage limits of the agents' accounts (5-hour, weekly), per machine.", inputSchema: obj({ refresh: bool('Ask the agents now instead of the last known values.') }) },
   { name: 'list_tasks', description: 'Tasks you gave to agents and how they ended. With find or days: all there ever were.', inputSchema: obj({ find: str('Words in the task, its answer, title or folder.'), days: int('Only the last days.') }) },
+  {
+    name: 'job',
+    description: 'Only while Ultra is on: a job that Vicar carries through to a checked result. With goal, criteria and items it starts one; with id and more it changes that one; with id alone it shows it; without anything it lists them.',
+    inputSchema: obj({
+      id: str('An existing job.'),
+      title: str('One to four words.'),
+      goal: str('What the user wants, complete, in their sense.'),
+      criteria: { type: 'array', items: { type: 'string' }, description: 'How one can tell that the whole is done: each one something a reviewer can check and prove.' },
+      assumptions: { type: 'array', items: { type: 'string' }, description: 'What you assumed because the user did not say. They see it with the result.' },
+      folder: str('Project folder: a full path or one starting with ~.'),
+      machine: str('Machine id or name. Needed when several are connected.'),
+      items: {
+        type: 'array',
+        description: 'The pieces of work, each small enough for one agent in one go. They run side by side, each in its own copy of the project, unless after says otherwise.',
+        items: obj({ title: str('One to four words.'), prompt: str('The task for the agent, self-contained.'), criteria: { type: 'array', items: { type: 'string' }, description: 'What this piece has to fulfil.' }, agent: str('Only when the user named one.', { enum: AGENTS }), after: str('Title or id of the item it builds on: it goes on in the same copy. Use it when two would change the same files.') }, ['title', 'prompt', 'criteria']),
+      },
+      merge: bool('The user said in this very message that it is to be merged when it is done.'),
+      need: str('Id of an open decision the user just made.'),
+      answer: str('What they decided: the option in its words, or their own.'),
+      stop: bool('The user wants this job to end.'),
+    }),
+  },
+  { name: 'verify_job', description: 'Only while Ultra is on: have Vicar check the finished items of a job once more.', inputSchema: obj({ job: str('Its id.') }, ['job']) },
+  { name: 'finish_job', description: 'Only while Ultra is on: end a job whose items are all checked, or have the user asked for the merge. Vicar refuses while anything is unchecked.', inputSchema: obj({ job: str('Its id.'), summary: str('For the user: the outcome as a short first line to be spoken, an empty line, then what changed and what is open. Nothing about a merge.') }, ['job', 'summary']) },
 ];
 
 /** What an automation may run without you, besides `say` and `wake`. */
