@@ -485,7 +485,7 @@ export class Supervisor extends EventEmitter {
     this.set(job, item, { rounds, last, evidence: r, troubles: 0 });
     this.progress(tr('“{title}”: the check found {n} defects, it goes back (round {round}).', { title: item.title, n: r.findings.length, round: rounds }));
     if (again || cold) return this.fresh(job, item, findings);
-    await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms. If a point is wrong, prove it. The rules from the beginning still hold.`);
+    await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms, and check the fix yourself before you answer, with the project's tests where there are any. If a point is wrong, prove it. The rules from the beginning still hold.`);
   }
 
   askRounds(job, item) {

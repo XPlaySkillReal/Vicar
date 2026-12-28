@@ -131,6 +131,8 @@ test('from a request to the merge: two agents at once, a defect goes back, one y
   assert.match(merge.detail, /All there\.[\s\S]*Tests[\s\S]*2 criteria met/);
   assert.equal(fs.existsSync(path.join(root, 'a.txt')), false, 'nothing in the project before your yes');
   assert.match(seen.worker.find((t) => /independent check/.test(t)), /> 1\. Criterion 1 \(b\.txt is right\) is not met: b\.txt:1 says wrong/);
+  // Also for a thread of yours, whose agent never got the rules for a job.
+  assert.match(seen.worker.find((t) => /independent check/.test(t)), /check the fix yourself before you answer, with the project's tests/);
   assert.match(seen.orchestrator.join('\n'), /\[Vicar\] Ultra is on\./);
   const j = await job('Letters');
   assert.deepEqual(j.items.map((i) => [i.title, i.state, i.rounds]), [['Write a', 'passed', 0], ['Write b', 'passed', 1], ['Bring it together', 'passed', 0]]);
