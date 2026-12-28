@@ -208,6 +208,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 - **Web view:** exactly that certificate is allowed for Vicar's host (WebSockets included), so the page is a secure context and the microphone works. Only Vicar's own origin loads in the window; other links open in the browser.
 
 - **Vault:** WebKit runs in its ephemeral mode, without files on disk. Every few seconds and before locking, `session.rs` takes the session cookie and the page's local and session storage and `vault.rs` writes them, encrypted, to `~/.local/share/vicar-desktop/vault`; after unlocking they are put back before the page's scripts run. Locking ends WebKit's processes.
+- **Updates:** the build script also writes `dist/vicar-desktop-x86_64.json` (version, size, SHA-256), and `GET /api/app/desktop` (`src/desktop.js`) passes it on. The page compares it with `window.vicarDesktop.version` (`web/js/desktop.js`) and shows a row in the sidebar and *Settings → Desktop app*. On the button, `update.rs` fetches the program itself, checks its sum, asks it for `--version` (which fails if a library is missing), renames it over the running one, saves, and starts it in the same process.
 - **Notifications:** WebKit refuses them in ephemeral mode, so `notify.js` replaces the page's `Notification` and the app shows them; locking takes them back.
 
 ## What the orchestrator may do

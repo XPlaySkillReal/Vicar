@@ -11,8 +11,22 @@ On the PC, with the SSH key that gets you onto Vicar's machine:
 ssh user@vicar-server node /path/to/vicar/scripts/desktop-installer.js | sh
 ```
 
-It installs for the current user. Run it again to update, or after Vicar got a
-new address or certificate.
+It installs for the current user. Run it again after Vicar got a new address or
+certificate.
+
+## Update it
+
+When Vicar has a newer app, *Update available* appears at the bottom left, above
+Settings. *Settings → Desktop app* shows your version and the newest one;
+*Update and restart* gets it and starts it. The app looks at every start, every
+hour and when you press *Check for updates*.
+
+Versions before 0.3 have no such button: there, the page shows the install
+command to run one last time. That command also works if an update fails; it adds
+missing packages and renews the menu entry and icon, which the button leaves
+as they are.
+
+## What it needs
 
 The PC needs:
 
@@ -71,4 +85,6 @@ scripts/build-desktop.sh       # in the project folder
 ```
 
 The script puts the program in `dist/vicar-desktop-x86_64`, where the
-installer takes it from. A deploy that carries `dist/` brings it along.
+installer and the update button take it from, with its version in a `.json` next
+to it. Raise the version in `Cargo.toml` (and `Cargo.lock`) with every change:
+the app offers itself as an update only when it is higher. A deploy that carries `dist/` brings it along.

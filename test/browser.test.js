@@ -64,6 +64,8 @@ async function browser() {
     errors,
     size: (width, height) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 }, sessionId),
     go: (to) => call('Page.navigate', { url: to }, sessionId),
+    /** Runs in every page from now on, before its own scripts. */
+    inject: async (source) => (await call('Page.enable', {}, sessionId), call('Page.addScriptToEvaluateOnNewDocument', { source }, sessionId)),
     shot: async (file) => fs.writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {}, sessionId)).data, 'base64')),
     type: (text) => call('Input.insertText', { text }, sessionId),
     enter: async () => {
@@ -665,5 +667,41 @@ test('"/" offers the agent’s commands with what they do, in a thread and befor
   await b.size(1400, 900);
   world.agents.offers = [];
   await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+  assert.deepEqual(b.errors, []);
+});
+
+// The last one: from here on the page takes this browser for the desktop app.
+test('the desktop app offers its update, and says when it failed', opts, async () => {
+  const shot = async (name) => process.env.SHOTS && b.shot(path.join(process.env.SHOTS, `${name}.png`));
+  const text = (sel) => b.ev(`document.querySelector('${sel}')?.innerText ?? ''`);
+  await b.inject(`
+    window.newest = '0.3.1';
+    window.updates = 0;
+    window.vicarDesktop = { version: '0.3.0', update: () => window.updates++ };
+    const real = window.fetch;
+    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: window.newest, size: 1, sha256: '' }, command: 'ssh me@192.168.0.10 … | sh' })) : real(url, o));
+  `);
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(window.vicarDesktop && document.querySelector('.side-update'))`), 15_000);
+  assert.match(await text('.side-update'), /Update available\s*0\.3\.1/);
+  await b.ev(`document.querySelector('.side-update').click()`);
+  await until(async () => (await text('.modal')).includes('Version 0.3.1 is available'));
+  assert.match(await text('.modal'), /Installed: version 0\.3\.0/);
+  await shot('desktop-update');
+  await click('Update and restart', "document.querySelector('.modal')");
+  await until(async () => (await text('.modal')).includes('Updating…'));
+  assert.equal(await b.ev('window.updates'), 1);
+  await shot('desktop-updating');
+
+  await b.ev(`window.vicarDesktop.onfailed('no space left')`);
+  await until(async () => (await text('.modal .callout.bad')) === 'The update failed: no space left');
+  assert.match(await text('.modal'), /ssh me@192\.168\.0\.10/, 'the other way to get it');
+  await shot('desktop-update-failed');
+
+  await b.ev(`window.newest = '0.3.0'`);
+  await click('Check for updates', "document.querySelector('.modal')");
+  await until(async () => (await text('.modal')).includes('Vicar is up to date.'));
+  assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
+  await shot('desktop-up-to-date');
   assert.deepEqual(b.errors, []);
 });

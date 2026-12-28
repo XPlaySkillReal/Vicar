@@ -667,6 +667,21 @@ summary::-webkit-details-marker {
   border-top: 1px solid var(--line);
 }
 
+.side-update {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.side-update .icon {
+  color: var(--accent);
+}
+
+/* On a filled button the spinner's own colour would not show. */
+.btn.primary .spin {
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+}
+
 .side-page .icon {
   width: 16px;
   height: 16px;

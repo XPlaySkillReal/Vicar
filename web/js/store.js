@@ -17,6 +17,7 @@ export const state = {
   overlaps: [], // agents at work in the same checkout (overlap.js on the server)
   usage: [], // usage limits of the agents' accounts (fleet/usage.js on the server)
   devices: [], // phones with the Vicar app
+  desktopUpdate: null, // inside the desktop app: its version and the newest one (desktop.js)
   orchestrator: { busy: false, queued: 0, brain: null, confirms: [] },
   souffleur: { fallback: null, proposed: 0 }, // what happened to the last task (souffleur.js on the server)
   voice: null,
