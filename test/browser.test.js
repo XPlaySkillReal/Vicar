@@ -114,6 +114,10 @@ before(async () => {
   if (!bin) return;
   world = await fakeWorld();
   [one, two] = [await world.thread({ title: 'Fix login' }), await world.thread({ agent: 'codex', title: 'List the routes' })];
+  // A saved prompt with two versions: only a model could make one here.
+  const prompt = { id: 'p_1', title: 'One', target: 'auto', tags: [], status: 'draft', createdAt: 1, updatedAt: 1, revisions: [{ rev: 1, ts: 1, text: 'one', kind: 'enhance', input: 'one' }, { rev: 2, ts: 2, text: 'one two', kind: 'edit', from: 1 }] };
+  fs.mkdirSync(path.join(process.env.VICAR_DATA_DIR, 'souffleur'), { recursive: true });
+  fs.writeFileSync(path.join(process.env.VICAR_DATA_DIR, 'souffleur', 'prompts.json'), JSON.stringify({ items: [prompt] }));
   v = await startVicar(world);
   b = await browser();
   await b.go(v.url);
@@ -701,6 +705,43 @@ test('"/" offers the agent’s commands with what they do, in a thread and befor
   await b.size(1400, 900);
   world.agents.offers = [];
   await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+  assert.deepEqual(b.errors, []);
+});
+
+test('Memory: a piece of the bar leads to its entry, the map opens notes, also ones not written yet', opts, async () => {
+  await v.signIn();
+  const { body: rule } = await v.api('POST', '/api/memory', { kind: 'rule', text: 'Use pnpm in the shop.' });
+  await v.api('PUT', '/api/notes/Backup', { text: 'See [[Network]].' });
+  await b.ev(`location.hash = '#/memory'`);
+  await until(() => b.ev(`document.querySelector('.v-part')?.getAttribute('aria-label')?.startsWith('Use pnpm')`));
+  await b.ev(`document.querySelector('.v-part').click()`);
+  await until(() => b.ev(`document.querySelector('.mem-item.found')?.dataset.id === ${JSON.stringify(rule.id)}`));
+
+  // What is typed stays when the server has news.
+  await b.focus('.mem-add input');
+  await b.type('Half a');
+  await v.api('POST', '/api/memory', { kind: 'fact', text: 'The staging server is stage-2.' });
+  await until(() => b.ev(`document.querySelectorAll('.mem .mem-item').length === 2`));
+  await b.type(' sentence');
+  assert.equal(await b.ev(`document.querySelector('.mem-add input').value`), 'Half a sentence');
+
+  await b.ev(`location.hash = '#/memory/brain'`);
+  await until(() => b.ev(`document.querySelectorAll('.v-node').length === 2`));
+  await b.ev(`document.querySelector('.v-node.missing').dispatchEvent(new MouseEvent('click'))`);
+  await until(() => b.ev(`document.querySelector('.dialog input')?.value === 'Network'`));
+  await b.ev(`document.querySelector('.modal-backdrop').remove()`);
+  assert.deepEqual(b.errors, []);
+});
+
+test('Souffleur: the workshop counts what goes in, a version is picked from the row', opts, async () => {
+  await b.ev(`location.hash = '#/souffleur'`);
+  await b.focus('.sf-input');
+  await b.type('make the search faster');
+  await until(() => b.ev(`document.querySelector('.v-step b')?.textContent === '4'`));
+  await b.ev(`location.hash = '#/souffleur/p/p_1'`);
+  await until(() => b.ev(`document.querySelectorAll('.v-version').length === 2`));
+  await b.ev(`document.querySelector('.v-version').click()`);
+  await until(() => b.ev(`document.querySelector('.v-version').getAttribute('aria-pressed') === 'true' && document.querySelector('.sf-text').textContent === 'one'`));
   assert.deepEqual(b.errors, []);
 });
 
