@@ -26,7 +26,7 @@ export function askPast({ machine = '', navigate }) {
 
   const found = () => {
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
-    return items.filter((s) => (!at || s.machine.id === at) && words.every((w) => `${s.title} ${s.cwd} ${s.branch ?? ''} ${s.machine.label}`.toLowerCase().includes(w)));
+    return items.filter((s) => (!at || s.machine.id === at) && words.every((w) => `${s.title} ${s.project ?? ''} ${s.cwd} ${s.branch ?? ''} ${s.machine.label}`.toLowerCase().includes(w)));
   };
 
   const row = (s) => h('button.past-row', { type: 'button', disabled: busy, onclick: () => open(s) }, agentBadge(s.agent), h('span.row-text', h('span.row-title', s.title || tildify(s.cwd)), s.branch ? h('span.row-sub', s.branch) : null), h('span.when', timeAgo(s.at)));

@@ -21,6 +21,8 @@ export class Fleet extends EventEmitter {
     this.vault = vault;
     this.machines = new Map();
     this.changeTimer = null;
+    this.projectOf = (_machineId, cwd) => cwd ?? null; // the project a folder belongs to (projects.js)
+    this.beforeWork = null; // (machine, thread): before its agent gets something to do
     vault.on('unlocked', () => this.syncFromVault());
     vault.on('machines', () => this.syncFromVault());
     vault.on('locked', () => this.dropVaultMachines());
@@ -63,6 +65,7 @@ export class Fleet extends EventEmitter {
   add(machine) {
     this.machines.set(machine.id, machine);
     machine.on('change', () => this.scheduleChange());
+    machine.beforeWork = (t) => this.beforeWork?.(this.ownerOf(machine, t), t);
     machine.on('status', () => {
       this.scheduleChange();
       if (machine.status === 'online') this.emit('machine-online', machine.id);
@@ -138,6 +141,7 @@ export class Fleet extends EventEmitter {
 
   /** A thread as the orchestrator, plans and tasks know it. */
   describe(machine, t) {
+    const root = this.projectOf(machine.id, t.cwd);
     return {
       id: `${machine.id}/${t.id}`,
       machineId: machine.id,
@@ -147,7 +151,8 @@ export class Fleet extends EventEmitter {
       name: t.title ?? null,
       status: statusOf(t),
       cwd: t.cwd ?? null,
-      project: folderName(t.cwd),
+      root,
+      project: folderName(root),
       branch: t.branch ?? null,
       model: t.model || null,
       error: t.error ?? null,
@@ -169,7 +174,7 @@ export class Fleet extends EventEmitter {
     return this.list().map((m) => ({
       ...m.publicState(),
       outdated: m.status === 'online' && m.kind !== 'remote' && m.info.version !== HOST_VERSION,
-      threads: [...m.threads.values()].map((t) => ({ ...t, id: `${m.id}/${t.id}`, threadId: t.id, machineId: m.id, ...(t.parent ? { parent: `${m.id}/${t.parent}` } : {}) })),
+      threads: [...m.threads.values()].map((t) => ({ ...t, id: `${m.id}/${t.id}`, threadId: t.id, machineId: m.id, project: this.projectOf(m.id, t.cwd), ...(t.parent ? { parent: `${m.id}/${t.parent}` } : {}) })),
     }));
   }
 

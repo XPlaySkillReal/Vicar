@@ -64,6 +64,13 @@ test('memory learns projects from the fleet', () => {
   const p = memory.projects.find((x) => x.name === 'shop');
   assert.ok(p);
   assert.match(memory.contextBlock('work on the shop', { fresh: true }), /shop: \/home\/a\/projects\/shop on build/);
+  // Learned before Vicar knew that it is a worktree of the shop.
+  const seen = p.seen;
+  memory.learnProject({ machineId: 'm1', machine: 'build', cwd: '/home/a/projects/shop-worktrees/fix', agent: 'codex' });
+  memory.projectOf = (_id, cwd) => cwd.replace(/-worktrees\/.*/, '');
+  memory.joinProjects();
+  const shops = memory.projects.filter((x) => x.cwd.includes('shop'));
+  assert.deepEqual(shops.map((x) => [x.name, x.cwd, x.seen, x.agents]), [['shop', '/home/a/projects/shop', seen + 1, { claude: 1, codex: 1 }]]);
 });
 
 // --- the review ------------------------------------------------------------

@@ -84,6 +84,10 @@ export const threadTitle = (t) => t.title || agentName(t.agent);
 export const tildify = (dir) => dir?.replace(/^\/(root|home\/[^/]+)(?=\/|$)/, '~');
 export const folderName = (dir) => String(dir ?? '').split('/').filter(Boolean).pop() ?? '/';
 
+/** The project a thread, task or conversation belongs to (fleet/projects.js on the server), whatever folder in it or worktree of it is meant. */
+export const projectOf = (x) => x.project ?? x.cwd;
+export const projectName = (x) => folderName(projectOf(x));
+
 /** Which agent the orchestrator runs as, and where. */
 export function brainLabel() {
   const srv = state.orchestrator;

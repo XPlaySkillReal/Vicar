@@ -31,7 +31,7 @@ export function askDeleteThread(id) {
         if (!w) return;
         copy.hidden = false;
         copy.append(
-          h('p', w.dirty ? tr('Its copy of the project has changes that are not committed, so it stays: {path}', { path: w.path }) : w.commits ? tr('Its copy of the project is removed. Commits in it: {n}. They stay on the branch {branch}, unless they are merged already.', { n: w.commits, branch: w.branch }) : tr('Its copy of the project is removed, nothing was changed in it.')),
+          h('p', w.dirty ? tr('Its copy of the project has changes or files that are nowhere else, so it stays: {path}', { path: w.path }) : w.commits ? tr('Its copy of the project is removed. Commits in it: {n}. They stay on the branch {branch}, unless they are merged already.', { n: w.commits, branch: w.branch }) : tr('Its copy of the project is removed, nothing was changed in it.')),
           w.dirty ? '' : h('label.switch', keep, tr('Keep the copy')),
         );
       })

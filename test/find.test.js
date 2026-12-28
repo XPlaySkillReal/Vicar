@@ -40,5 +40,8 @@ test('by server and folder, by name; the order within a folder stays', () => {
     ['home', [['/srv/web', [2]], ['~/old/web', [5]]]],
     ['work', [['api', [3]], ['shop', [1, 4]]]],
   ]);
+  // A worktree and a folder inside stand under their project.
+  const one = byPlace([{ ...t(1, a, '/srv/shop-worktrees/fix'), project: '/srv/shop' }, { ...t(2, a, '/srv/shop/web'), project: '/srv/shop' }, { ...t(3, a, '/srv/shop'), project: '/srv/shop' }]);
+  assert.deepEqual(one[0].folders.map((f) => [f.name, f.cwd, f.items.length]), [['shop', '/srv/shop', 3]]);
   assert.deepEqual(byPlace([]), []);
 });

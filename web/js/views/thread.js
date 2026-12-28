@@ -6,7 +6,7 @@ import { h, clear, icon, debounce } from '../dom.js';
 import { del, get, post, put } from '../api.js';
 import { latestTodos } from '../blocks.js';
 import { menuItem, menuLine, popover } from '../menu.js';
-import { agentName, agentsOf, allThreads, findThread, folderName, knownAgent, on, STATE_LABEL, state, threadState, threadTitle, tildify } from '../store.js';
+import { agentName, agentsOf, allThreads, findThread, knownAgent, on, STATE_LABEL, state, threadState, threadTitle, tildify, projectName } from '../store.js';
 import { saidBefore } from '../mention.js';
 import { toast, toastError } from '../toast.js';
 import { cacheText } from './cache.js';
@@ -228,14 +228,14 @@ export class ThreadView {
 
   renderBar(t) {
     const st = threadState(t);
-    const sig = JSON.stringify([t.title, st, t.machine.label, t.cwd, t.branch, t.settled, this.panel?.kind]);
+    const sig = JSON.stringify([t.title, st, t.machine.label, t.cwd, t.project, t.branch, t.settled, this.panel?.kind]);
     if (sig === this.barSig) return;
     this.barSig = sig;
     const more = h('button.icon-btn', { type: 'button', title: tr('More'), 'aria-label': tr('More'), 'aria-haspopup': 'menu', onclick: (ev) => this.menu(ev.currentTarget) }, icon('more'));
     clear(
       this.bar,
       h('button.icon-btn.menu-btn', { type: 'button', onclick: this.ctx.toggleDrawer, 'aria-label': tr('Menu') }, icon('menu')),
-      h('div.bar-what', h('button.bar-title', { type: 'button', title: tr('Rename'), onclick: () => askRenameThread(this.id) }, threadTitle(t)), h('span.bar-sub', [folderName(t.cwd), t.branch, state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · '))),
+      h('div.bar-what', h('button.bar-title', { type: 'button', title: tr('Rename'), onclick: () => askRenameThread(this.id) }, threadTitle(t)), h('span.bar-sub', [projectName(t), t.branch, state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · '))),
       STATE_LABEL[st] ? h(`span.state.${st}`, tr(STATE_LABEL[st])) : null,
       h('span.grow'),
       h(`button.btn.small.ghost${this.panel?.kind === 'changes' ? '.on' : ''}`, { type: 'button', onclick: () => (this.panel?.kind === 'changes' ? this.closePanel() : this.openPanel({ kind: 'changes' })) }, icon('branch'), h('span.hide-narrow', tr('Changes'))),

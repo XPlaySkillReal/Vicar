@@ -8,7 +8,7 @@ import { draftText, keepText } from '../drafts.js';
 import { saveSettings } from '../main.js';
 import { markdown } from '../markdown.js';
 import { menuItem, menuLine, popover } from '../menu.js';
-import { allThreads, brainLabel, findThread, folderName, on, state, threadTitle } from '../store.js';
+import { allThreads, brainLabel, findThread, on, state, threadTitle, projectName } from '../store.js';
 import { stepsLine } from '../steps.js';
 import { toastError } from '../toast.js';
 import { askCard } from './ask-card.js';
@@ -323,7 +323,7 @@ export class OrchestratorView {
       tasks.map((t) => {
         const thread = findThread(t.sessionId);
         const now = thread?.todos?.now ?? thread?.agents[0]?.title ?? t.text;
-        return h('button.agent-row', { type: 'button', onclick: () => this.open(t.sessionId) }, t.state === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (t.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? folderName(thread.cwd) : ''), icon('chevron'));
+        return h('button.agent-row', { type: 'button', onclick: () => this.open(t.sessionId) }, t.state === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (t.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
       }),
     );
   }
@@ -335,7 +335,7 @@ export class OrchestratorView {
   /** What an agent asks, answered without leaving. */
   askFor(t, item) {
     const card = askCard(item, (reply) => post(`/api/threads/${encodeURIComponent(t.id)}/answer`, { ask: item.id, reply }).then(() => true, (err) => (toastError(err), false)));
-    return h('div.ask-from', t.role ? null : h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, agentBadge(t.agent), threadTitle(t), h('span.faint', folderName(t.cwd))), card);
+    return h('div.ask-from', t.role ? null : h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, agentBadge(t.agent), threadTitle(t), h('span.faint', projectName(t))), card);
   }
 
   /** It cannot give out a task before it knows this. Typing or talking answers, too. */

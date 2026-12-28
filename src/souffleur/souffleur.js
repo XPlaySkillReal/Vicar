@@ -197,7 +197,7 @@ export class Souffleur extends EventEmitter {
    * 'question': do not send it, `reason` is what the user has to answer first.
    * `place` (machine and folder) keeps it from asking twice in a row there.
    */
-  async prepare({ text, cwd, place, signal }) {
+  async prepare({ text, cwd, project, place, signal }) {
     const started = Date.now();
     const result = (mode, more = {}) => ({ id: 'd_' + randomToken(6), mode, raw: text, text, reason: null, rules: [], notes: [], learned: [], ms: Date.now() - started, ...more });
     try {
@@ -207,7 +207,7 @@ export class Souffleur extends EventEmitter {
       if (Date.now() < this.pausedUntil) return result('fallback', { reason: tr('paused for a few minutes after several failures'), paused: true });
       const notes = [];
       let room = TASK_NOTES;
-      for (const { note } of this.store.matchNotes({ text, cwd })) {
+      for (const { note } of this.store.matchNotes({ text, cwd, project })) {
         if (note.text.length > room) continue;
         room -= note.text.length;
         notes.push({ id: note.id, title: note.title, text: note.text, always: note.always });

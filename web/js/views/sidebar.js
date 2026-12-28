@@ -5,7 +5,7 @@ import { h, clear, icon, debounce, duration } from '../dom.js';
 import { post, put } from '../api.js';
 import { byPlace, groupThreads, matches, threadFields } from '../find.js';
 import { menuItem, menuLine, popover } from '../menu.js';
-import { allThreads, findThread, folderName, inApp, lastMoved, on, state, threadState, threadTitle } from '../store.js';
+import { allThreads, findThread, inApp, lastMoved, on, state, threadState, threadTitle, projectName } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { agentBadge } from './parts.js';
 import { askDeleteThread, askRenameThread } from './thread-dialogs.js';
@@ -123,7 +123,7 @@ export class Sidebar {
     const st = threadState(t);
     const active = state.view.kind === 'thread' && state.view.id === t.id;
     const end = st === 'waiting' ? h('span.state.waiting', tr('asks')) : st === 'working' ? h('span.spin') : st === 'done' ? h('span.state.done', tr('new')) : st === 'error' ? h('span.state.error', tr('stopped')) : h('span.when', ago(lastMoved(t)));
-    const where = [placed ? null : folderName(t.cwd), t.branch && !/^(main|master)$/.test(t.branch) ? t.branch : null, !placed && state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · ');
+    const where = [placed ? null : projectName(t), t.branch && !/^(main|master)$|^vicar\//.test(t.branch) ? t.branch : null, !placed && state.fleet.tree.length > 1 ? t.machine.label : null].filter(Boolean).join(' · ');
     const now = t.todos && st === 'working' ? `${t.todos.done}/${t.todos.total}${t.todos.now ? ` ${t.todos.now}` : ''}` : null;
     return h(
       `div.thread-row${active ? '.active' : ''}${t.unread ? '.unread' : ''}`,

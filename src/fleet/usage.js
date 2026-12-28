@@ -6,9 +6,10 @@ import { limitName } from '../../web/js/limits.js';
 import { agentLabel } from '../orchestrator/agents.js';
 
 export class Usage extends EventEmitter {
-  constructor({ fleet }) {
+  constructor({ fleet, projects = null }) {
     super();
     this.fleet = fleet;
+    this.projects = projects;
     let sent = '';
     fleet.on('limits', () => {
       const now = JSON.stringify(this.list());
@@ -52,6 +53,9 @@ export class Usage extends EventEmitter {
   /** What was used, per day, agent, model and project of each machine. */
   async stats(range) {
     const rows = await Promise.all(this.machines().map((m) => (m.status === 'online' ? m.call('usage.stats', range).then((list) => list.map((r) => ({ ...r, machineId: m.id, machine: m.label })), () => []) : [])));
-    return rows.flat();
+    const all = rows.flat();
+    if (!this.projects) return all;
+    await this.projects.learn(all);
+    return all.map((r) => ({ ...r, project: this.projects.of(r.machineId, r.cwd) ?? r.cwd }));
   }
 }

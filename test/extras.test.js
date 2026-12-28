@@ -22,11 +22,18 @@ let world;
 let p1;
 let p2;
 let v;
+let trees; // the app's copies (worktrees.js)
 before(async () => {
   fs.mkdirSync(process.env.VICAR_DATA_DIR, { recursive: true });
   fs.writeFileSync(path.join(process.env.VICAR_DATA_DIR, 'tasks.json'), '[{"id":');
   world = await fakeWorld();
   [p1, p2] = [await world.thread({ cwd: shop }), await world.thread({ cwd: shop, title: 'Second' })];
+  const { Worktrees } = await import('../src/fleet/worktrees.js');
+  const { watch } = Worktrees.prototype;
+  Worktrees.prototype.watch = function (...args) {
+    trees = this;
+    return watch.apply(this, args);
+  };
   v = await startVicar(world);
   await v.signIn();
   await v.api('PUT', '/api/settings', { notifications: { report: 'off' } });
@@ -61,6 +68,8 @@ test('a thread in a copy of the project; deleting it takes the copy along', asyn
   const params = world.get(body.thread).meta;
   assert.equal(params.cwd, `${shop}-worktrees/own`);
   await until(() => !world.get(body.thread).turn);
+  const shown = async () => (await v.api('GET', '/api/bootstrap')).body.fleet.tree[0].threads.find((t) => t.id === body.thread);
+  assert.equal((await shown()).project, shop); // under its project, not under the copy
   const { worktree } = (await v.api('GET', at(body.thread, '/worktree'))).body;
   assert.deepEqual(worktree, { path: params.cwd, branch: 'vicar/own', dirty: false, commits: 0 });
   assert.equal((await v.api('GET', at(p1, '/worktree'))).body.worktree, null);
@@ -69,6 +78,21 @@ test('a thread in a copy of the project; deleting it takes the copy along', asyn
   const closed = await v.api('DELETE', at(body.thread));
   assert.match(closed.body.note, /is removed/);
   assert.equal(fs.existsSync(params.cwd), false);
+});
+
+test('a copy that was cleaned up is there again before its agent gets your message', async () => {
+  const { body } = await v.api('POST', '/api/threads', { cwd: shop, agent: 'claude', title: 'rested', text: 'hi', worktree: true });
+  await until(() => !world.get(body.thread).turn);
+  const { cwd } = world.get(body.thread).meta;
+  const machine = { id: 'local', label: 'here', exec: (script, o) => trees.fleet.get('local').exec(script, o) };
+  assert.equal((await trees.remove(machine, trees.of('local', cwd), { later: true })).removed, true);
+  assert.equal(fs.existsSync(cwd), false);
+  const { items } = (await v.api('GET', '/api/history')).body;
+  for (const t of items.filter((x) => x.cwd === cwd)) assert.equal(t.project, shop);
+  assert.equal((await v.api('POST', at(body.thread, '/send'), { text: 'go on' })).status, 200);
+  assert.ok(fs.existsSync(path.join(cwd, 'a.txt')));
+  await until(() => !world.get(body.thread).turn);
+  assert.match((await v.api('DELETE', at(body.thread))).body.note, /is removed/);
 });
 
 test('a chain planned in the web UI, step after step', async () => {

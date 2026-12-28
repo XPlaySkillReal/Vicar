@@ -4,7 +4,7 @@
 
 import { get } from './api.js';
 import { matches, threadFields } from './find.js';
-import { agentName, allThreads, folderName, threadTitle } from './store.js';
+import { agentName, allThreads, projectName, threadTitle } from './store.js';
 import { tr } from './i18n.js';
 
 const MAX_THREADS = 4;
@@ -24,7 +24,7 @@ export async function findMentions({ machine, cwd, thread = null }, query) {
     ? allThreads()
         .filter((t) => t.id !== thread && matches(query, threadFields(t)))
         .slice(0, MAX_THREADS)
-        .map((t) => ({ label: threadTitle(t), note: `${agentName(t.agent)} · ${folderName(t.cwd)} · ${tr('its conversation goes along as a file')}`, icon: 'copy', thread: t }))
+        .map((t) => ({ label: threadTitle(t), note: `${agentName(t.agent)} · ${projectName(t)} · ${tr('its conversation goes along as a file')}`, icon: 'copy', thread: t }))
     : [];
   const { files } = cwd ? await get(`/api/files?${new URLSearchParams({ machine, cwd, q: query })}`).catch(() => ({ files: [] })) : { files: [] };
   return [...files.map((f) => ({ label: f.slice(f.lastIndexOf('/') + 1), note: f, icon: 'file', text: fileMention(f) })), ...threads];

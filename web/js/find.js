@@ -1,7 +1,7 @@
 // Finding a thread: the sidebar's search, the quick switcher and the jump to
 // the next one that needs you.
 
-import { folderName, state, threadState, tildify } from './store.js';
+import { folderName, projectOf, state, threadState, tildify } from './store.js';
 
 /** Every word has to be somewhere in what names a thread. */
 export function matches(query, fields) {
@@ -9,7 +9,7 @@ export function matches(query, fields) {
   return query.toLowerCase().split(/\s+/).every((w) => text.includes(w));
 }
 
-export const threadFields = (t) => [t.title, t.agent, t.cwd, t.branch, t.machine.label];
+export const threadFields = (t) => [t.title, t.agent, t.project, t.cwd, t.branch, t.machine.label];
 
 /** Better matches first: the title starts with it, a word in it does, it is in it, it is elsewhere. */
 export function rank(query, items) {
@@ -48,16 +48,17 @@ export function groupThreads(threads) {
 }
 
 /**
- * Threads or earlier conversations by server and folder, both by name; within
- * a folder they keep their order: [{ machine, folders: [{ cwd, name, items }] }].
+ * Threads or earlier conversations by server and project, both by name; within
+ * a project they keep their order: [{ machine, folders: [{ cwd, name, items }] }].
  */
 export function byPlace(items) {
   const machines = new Map();
   for (const it of items) {
     if (!machines.has(it.machine.id)) machines.set(it.machine.id, { machine: it.machine, folders: new Map() });
     const { folders } = machines.get(it.machine.id);
-    if (!folders.has(it.cwd)) folders.set(it.cwd, { cwd: it.cwd, name: folderName(it.cwd), items: [] });
-    folders.get(it.cwd).items.push(it);
+    const cwd = projectOf(it);
+    if (!folders.has(cwd)) folders.set(cwd, { cwd, name: folderName(cwd), items: [] });
+    folders.get(cwd).items.push(it);
   }
   const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   return [...machines.values()]

@@ -6,7 +6,7 @@ import { post } from '../api.js';
 import { agentsOf, allThreads, folderName, on, state, tildify } from '../store.js';
 import { askSetup } from './actions.js';
 import { Composer } from './composer.js';
-import { folderPicker, projects } from './folder-picker.js';
+import { folderPicker, projectAt, projects } from './folder-picker.js';
 import { modelPicker, modePicker, planToggle } from './pickers.js';
 import { topbar } from './parts.js';
 import { tr } from '../i18n.js';
@@ -126,7 +126,7 @@ export class NewThreadView {
     if (this.v.worktree && !(await askSetup({ machine: this.v.machine, cwd: this.v.cwd }))) throw NOT_NOW;
     const { thread } = await post('/api/threads', { ...this.v, text, attachments });
     const { machine, cwd, agent, model, effort, mode, plan } = this.v;
-    localStorage.setItem(KEY, JSON.stringify({ machine, cwd, agent, model, effort, mode, plan }));
+    localStorage.setItem(KEY, JSON.stringify({ machine, cwd: projectAt(machine, cwd), agent, model, effort, mode, plan }));
     this.composer.set('');
     this.composer.tray.clear();
     if (!this.dead) this.ctx.navigate(`#/t/${encodeURIComponent(thread)}`);

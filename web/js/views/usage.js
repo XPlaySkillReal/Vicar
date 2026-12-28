@@ -3,7 +3,7 @@
 
 import { h, clear, icon } from '../dom.js';
 import { get, post } from '../api.js';
-import { agentName, folderName, on, set, state } from '../store.js';
+import { agentName, folderName, on, projectOf, set, state } from '../store.js';
 import { toastError } from '../toast.js';
 import { niceMax, perDay, sumBy } from '../usage-sums.js';
 import { RANGES, TABS, usagePrefs } from '../usage-prefs.js';
@@ -123,7 +123,7 @@ export class UsageView {
       this.body,
       h('div.figures', Object.keys(VALUE).map((m) => h('div', h('b', show(m, total(m))), h('span', m === 'cost' ? tr('at API prices, estimated') : tr(VALUE[m]))))),
       rows.length ? this.chart(rows) : h('p.faint', tr('Nothing used in this time.')),
-      rows.length ? h('div.usage-tables', this.table(tr('By model'), rows, (r) => `${r.agent}\n${r.model || ''}`, (key) => [agentBadge(key.split('\n')[0]), key.split('\n')[1] || agentName(key.split('\n')[0])]), this.table(tr('By project'), rows, (r) => r.cwd, (cwd) => h('span', { title: cwd }, folderName(cwd)))) : null,
+      rows.length ? h('div.usage-tables', this.table(tr('By model'), rows, (r) => `${r.agent}\n${r.model || ''}`, (key) => [agentBadge(key.split('\n')[0]), key.split('\n')[1] || agentName(key.split('\n')[0])]), this.table(tr('By project'), rows, projectOf, (cwd) => h('span', { title: cwd }, folderName(cwd)))) : null,
       h('p.faint.usage-note', tr('A subscription is not charged these amounts. They show what the same work would cost at API prices.'), rows.some((r) => r.unpriced) ? ` ${tr('Some turns have no known price and are missing in the cost.')}` : ''),
     );
   }

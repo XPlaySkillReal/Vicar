@@ -7,7 +7,7 @@ import { del, post, put } from '../api.js';
 import { ownZone } from '../clock.js';
 import { dialog } from '../dialog.js';
 import { planWhen } from '../plans.js';
-import { STATE_LABEL, agentName, agentsOf, allThreads, findThread, folderName, on, state, threadState, threadTitle, tildify } from '../store.js';
+import { STATE_LABEL, agentName, agentsOf, allThreads, findThread, on, state, threadState, threadTitle, tildify, projectName } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { projects } from './folder-picker.js';
 import { effortLabel } from './pickers.js';
@@ -151,7 +151,7 @@ export class AutomationsView {
       h(
         'div.auto-meta',
         h('span', s.kind ? [agentBadge(s.kind), agentName(s.kind)] : tr('Your default agent')),
-        h('span', { title: tildify(s.cwd) }, icon('folder'), folderName(s.cwd)),
+        h('span', { title: tildify(s.cwd) }, icon('folder'), projectName(s)),
         h('span', icon('server'), state.fleet.tree.find((m) => m.id === s.machine)?.label ?? s.machine),
       ),
       this.runs(s),
