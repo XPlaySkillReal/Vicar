@@ -648,19 +648,22 @@ export class Supervisor extends EventEmitter {
       if (!thread || !this.minds(s.id) || this.watched(s.id) || this.recently(s.id) || this.jobs.ofThread(s.id)) continue;
       if (thread.status !== 'idle' || thread.lastState !== 'done' || !(thread.doneAt > since) || thread.queue?.length || thread.limitedUntil > Date.now() || thread.agents?.length || thread.plan || thread.proposed || Date.now() - thread.doneAt < this.times.settle) continue;
       if (this.jobs.looked[s.id] === thread.doneAt) continue;
+      // Made for a job of yours: that one checked it. Yours only once you write there after its end.
+      const made = this.jobs.madeFor(s.id);
+      if (made && !made.over) continue;
       // Once per ended turn, whatever comes of it.
       this.jobs.looked[s.id] = thread.doneAt;
       const { items } = await machine.call('thread.read', { thread: thread.id, limit: 400 });
       const changes = items.filter((i) => i.type === 'changes' && i.at > since);
       const last = this.jobs.items.findLast((j) => j.source === 'thread' && j.items[0].thread === s.id);
-      const from = Math.max(since, last?.createdAt ?? 0);
+      const from = Math.max(since, last?.createdAt ?? 0, made?.endedAt ?? 0);
       const fresh = changes.filter((c) => c.at > from);
       // What you asked for since then; the first message says what the thread is about.
       const said = items.filter((i) => i.type === 'user' && !['restart', 'limit'].includes(i.source));
       const words = said.filter((i) => i.at > from);
       const goal = (words.length ? words : said.slice(-1)).map((i) => String(i.show ?? i.text).trim()).join('\n');
       const about = said[0] && said[0].at <= from && words.length ? `\n(The thread began with: ${line(said[0].show ?? said[0].text, 500)})` : '';
-      if (!goal || !fresh.length) {
+      if (!goal || !fresh.length || (made && !words.length)) {
         this.jobs.save();
         continue;
       }

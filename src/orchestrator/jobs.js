@@ -58,6 +58,11 @@ export class Jobs extends EventEmitter {
     return null;
   }
 
+  /** The newest job of yours that thread was started for, also when a fresh one took its place there. */
+  madeFor(thread) {
+    return this.items.findLast((j) => j.source === 'user' && j.items.some((i) => i.thread === thread || i.threads?.includes(thread))) ?? null;
+  }
+
   create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false }) {
     const job = {
       id: id('j'),

@@ -190,6 +190,11 @@ test('an agent that says it is done while the tests fail is sent back three time
   const j = await over('Broken');
   assert.equal(j.merged, null);
   assert.equal(fs.existsSync(path.join(root, 'broken')), false);
+  // Its threads are not taken for yours, also when they are back among the active ones.
+  for (const t of world.host.threads.values()) if (t.meta.cwd.startsWith(`${root}-worktrees`)) await world.host.call('thread.update', { thread: t.id, settled: false });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.deepEqual((await ultra()).jobs.filter((x) => x.source === 'thread'), []);
+  assert.equal(turns, 4);
 });
 
 test('a change after the check makes it void', async () => {
@@ -276,6 +281,26 @@ test('harmless permissions are given once and quietly; a push is yours', async (
   await until(async () => (await job('Asks')).items[0].state !== 'asks');
   await answer(await need('Asks', 'merge'), 1);
   await over('Asks');
+});
+
+test('a plan the agent makes unasked goes to the orchestrator within a job, not to you', async () => {
+  const root = repo('planned');
+  await allow(root);
+  play.worker = async ({ text, t, put }) => {
+    if (/IMPLEMENT THIS PLAN/.test(text)) put('a.txt', 'a\n');
+    else t.proposePlan('# Write a.txt');
+  };
+  play.reviewer = approve;
+  let plans = 0;
+  play.orchestrator = conductor({ title: 'Planned', goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Unasked', prompt: 'a', criteria: ['a is there'] }] }, async ({ text, tool }) => {
+    const thread = /\(thread (\S+)\) proposes a plan/.exec(text)?.[1];
+    if (thread) assert.equal((await tool('implement_plan', { thread })).ok, true, String(plans++));
+  });
+  await say('go');
+  await answer(await need('Planned', 'merge'), 1);
+  await over('Planned');
+  assert.equal(plans, 1);
+  assert.equal((await transcript()).some((e) => e.role === 'event' && /has a plan that waits for your approval/.test(e.text)), false);
 });
 
 test('switched off or restarted in the middle, nothing is lost and nothing happens twice', async () => {
