@@ -150,6 +150,7 @@ export class TtsService extends EventEmitter {
     this.germanLoadingAs = as;
     const generation = (this.germanGeneration = this.generation);
     this.germanLoading = (async () => {
+      await null; // one that fails at once must not end before it is noted above, or it is never forgotten
       try {
         if (!model.available()) throw new Error(tr('The German voice needs the optional packages; run "npm install" again.'));
         const started = Date.now();
@@ -187,6 +188,7 @@ export class TtsService extends EventEmitter {
     const generation = (this.loadingGeneration = this.generation);
     this.loading = (async () => {
       let engine = null;
+      await null; // as in loadGerman
       try {
         ensureDir(paths.kokoroDir);
         keepKokoro(path.join(paths.kokoroDir, MODEL_ID));

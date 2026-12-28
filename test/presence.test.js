@@ -80,6 +80,9 @@ test('the voice: released after what is queued, and back at once for who returns
   const tick = () => new Promise((r) => setImmediate(r));
   const tts = new TtsService({ settings: { get: () => ({ language: 'de', voice: { unloadAfterMinutes: 0, tts: { engine: 'server', language: 'de', voiceDe: 'F1' } } }) } });
 
+  // Also where the optional packages are missing.
+  Object.defineProperty(tts, 'germanModel', { value: { available: () => true, installed: () => true, load: () => SupertonicEngine.load(), loadedAs: () => 'supertonic' } });
+
   tts.load().catch(() => {});
   await tick();
   await tts.release(); // everyone left while it loads
@@ -100,4 +103,13 @@ test('the voice: released after what is queued, and back at once for who returns
   await tts.release();
   assert.equal(second.alive, false);
   assert.equal(tts.german, null);
+});
+
+test('a voice that cannot load here fails again and again, and does not hang', async () => {
+  const tts = new TtsService({ settings: { get: () => ({ language: 'de', voice: { unloadAfterMinutes: 0, tts: { engine: 'server', language: 'de', voiceDe: 'F1' } } }) } });
+  Object.defineProperty(tts, 'germanModel', { value: { available: () => false, installed: () => false, loadedAs: () => 'supertonic' } });
+  await assert.rejects(tts.load(), /optional packages/);
+  assert.equal(tts.germanLoading, null);
+  await tts.release();
+  await assert.rejects(tts.load(), /optional packages/);
 });
