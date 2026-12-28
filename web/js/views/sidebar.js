@@ -52,7 +52,7 @@ export class Sidebar {
     on(['fleet', 'view'], () => this.render());
     on(['orchestrator', 'view'], () => this.renderOrch());
     on(['view', 'plans', 'schedules', 'souffleur', 'settings'], () => this.renderPages());
-    on('desktopUpdate', () => this.renderPages());
+    on(['desktopUpdate', 'phoneUpdate'], () => this.renderPages());
     on('unlocked', () => this.renderLocked());
     on('socket', (s) => {
       this.conn.hidden = s === 'open';
@@ -172,11 +172,11 @@ export class Sidebar {
     );
   }
 
-  /** Only there while the desktop app has an update to get. */
+  /** Only there while the desktop or phone app around this page has an update to get. */
   updateRow() {
-    const u = state.desktopUpdate;
+    const u = state.desktopUpdate ?? state.phoneUpdate;
     if (!u?.available) return null;
-    return h('button.side-page.side-update', { type: 'button', onclick: () => this.openSettings('desktop') }, u.busy ? h('span.spin') : icon('download'), h('span.grow', u.busy ? tr('Updating…') : tr('Update available')), h('span.faint', u.newest));
+    return h('button.side-page.side-update', { type: 'button', onclick: () => this.openSettings(state.desktopUpdate ? 'desktop' : 'phone') }, u.busy ? h('span.spin') : icon('download'), h('span.grow', u.busy ? tr('Updating…') : tr('Update available')), h('span.faint', u.newest));
   }
 
   /**

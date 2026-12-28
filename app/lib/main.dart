@@ -52,11 +52,15 @@ class _VicarAppState extends State<VicarApp> {
   @override
   Widget build(BuildContext context) {
     final pairing = _pairing;
-    return MaterialApp(
+    return ValueListenableBuilder(
+      valueListenable: Look.current,
+      builder: (context, look, home) => MaterialApp(
       title: 'Vicar',
       debugShowCheckedModeBanner: false,
-      theme: vicarTheme(),
-      home: !_ready
+      theme: vicarTheme(look),
+      home: home,
+      ),
+      child: !_ready
           ? const Scaffold(body: Center(child: VicarMark(size: 64)))
           : pairing == null
           ? PairScreen(key: ValueKey(_link), link: _link, onPaired: (p) => setState(() => _pairing = p))

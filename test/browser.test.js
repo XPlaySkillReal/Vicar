@@ -65,7 +65,8 @@ async function browser() {
     size: (width, height) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 }, sessionId),
     go: (to) => call('Page.navigate', { url: to }, sessionId),
     /** Runs in every page from now on, before its own scripts. */
-    inject: async (source) => (await call('Page.enable', {}, sessionId), call('Page.addScriptToEvaluateOnNewDocument', { source }, sessionId)),
+    inject: async (source) => (await call('Page.enable', {}, sessionId), (await call('Page.addScriptToEvaluateOnNewDocument', { source }, sessionId)).identifier),
+    uninject: (identifier) => call('Page.removeScriptToEvaluateOnNewDocument', { identifier }, sessionId),
     shot: async (file) => fs.writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {}, sessionId)).data, 'base64')),
     type: (text) => call('Input.insertText', { text }, sessionId),
     enter: async () => {
@@ -770,6 +771,78 @@ test('Souffleur: the workshop counts what goes in, a version is picked from the 
   await until(() => b.ev(`document.querySelectorAll('.v-version').length === 2`));
   await b.ev(`document.querySelector('.v-version').click()`);
   await until(() => b.ev(`document.querySelector('.v-version').getAttribute('aria-pressed') === 'true' && document.querySelector('.sf-text').textContent === 'one'`));
+  assert.deepEqual(b.errors, []);
+});
+
+test('Settings → Phone app: get the app, pair a phone, and what a paired one is told', opts, async () => {
+  const shot = async (name) => process.env.SHOTS && b.shot(path.join(process.env.SHOTS, `${name}.png`));
+  const call = (method, url, body) => b.ev(`fetch('${url}', { method: '${method}', headers: { 'content-type': 'application/json' }, body: ${body ? `JSON.stringify(${JSON.stringify(body)})` : 'undefined'} }).then((r) => r.json())`);
+  const { code } = await call('POST', '/api/devices/pairing', {});
+  const { device } = await call('POST', '/api/devices/pair', { code, name: 'Pixel 9', platform: 'android' });
+  await click('Settings');
+  await click('Phone app', "document.querySelector('.modal')");
+  await until(() => b.ev(`Boolean(document.querySelector('.device-row'))`));
+  await shot('phone-tab');
+  await b.size(412, 850);
+  await shot('phone-tab-narrow');
+  await b.ev(`document.querySelector('.device-row').scrollIntoView()`);
+  await shot('phone-tab-narrow-device');
+  await b.size(1400, 900);
+  await call('DELETE', `/api/devices/${device.id}`);
+  await until(() => b.ev(`!document.querySelector('.device-row')`));
+  await b.ev(`document.querySelector('.modal-head .icon-btn').click()`);
+  assert.deepEqual(b.errors, []);
+});
+
+test('the Android app offers its update in the sidebar and the settings', opts, async () => {
+  const shot = async (name) => process.env.SHOTS && b.shot(path.join(process.env.SHOTS, `${name}.png`));
+  const panel = () => b.ev(`document.querySelector('.phone-update')?.innerText ?? ''`);
+  const link = () => b.ev(`document.querySelector('.phone-update a.btn.primary')?.getAttribute('href') ?? null`);
+  const info = { android: true, size: 25e6, version: { name: '1.3.0', code: 8, sha256: '' }, addresses: ['https://192.168.0.10:3077'] };
+  const openAs = async (app) => {
+    const script = await b.inject(`
+      Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Linux; Android 16) ${app}' });
+      const real = window.fetch;
+      window.fetch = (url, o) => (String(url).endsWith('/api/app') ? Promise.resolve(Response.json(${JSON.stringify(info)})) : real(url, o));
+    `);
+    await b.go('about:blank');
+    await b.go(v.url);
+    await until(() => b.ev(`Boolean(document.querySelector('.side-page'))`), 15_000);
+    return script;
+  };
+  await b.size(412, 850);
+  try {
+    // An app that knows nothing of this yet: the download in the phone's browser, at Vicar's own address.
+    let script = await openAs('VicarApp/1.0 (android)');
+    await until(() => b.ev(`Boolean(document.querySelector('.side-update'))`));
+    await b.ev(`document.querySelector('.side-update').click()`);
+    await until(async () => (await panel()).includes('Version 1.3.0 is available'));
+    assert.match(await panel(), /by hand once/);
+    // Its tab is in view, next to others.
+    assert.ok(await b.ev(`(() => { const n = document.querySelector('.modal-nav').getBoundingClientRect(), a = document.querySelector('.modal-nav .active').getBoundingClientRect(); return a.left >= n.left && a.right <= n.right && a.width < n.width / 2; })()`));
+    assert.equal(await link(), 'https://192.168.0.10:3077/api/app/android.apk');
+    await shot('phone-update-old-app');
+    await b.uninject(script);
+
+    script = await openAs('VicarApp/1.2.9+7 (android)');
+    await until(() => b.ev(`Boolean(document.querySelector('.side-update'))`));
+    await b.ev(`document.querySelector('.side-update').click()`);
+    await until(async () => (await panel()).includes('Installed: version 1.2.9'));
+    assert.equal(await link(), 'vicar-app://update');
+    await shot('phone-update');
+    await b.uninject(script);
+
+    script = await openAs('VicarApp/1.3.0+8 (android)');
+    await click('Settings');
+    await click('Phone app', "document.querySelector('.modal')");
+    await until(async () => (await panel()).includes('The app is up to date.'));
+    assert.equal(await link(), null);
+    assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
+    await shot('phone-up-to-date');
+    await b.uninject(script);
+  } finally {
+    await b.size(1400, 900);
+  }
   assert.deepEqual(b.errors, []);
 });
 

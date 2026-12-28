@@ -1,4 +1,5 @@
 import { watchDesktopUpdate } from './desktop.js';
+import { watchPhoneUpdate } from './phone-app.js';
 import { headline } from './headline.js';
 import { ownZone } from './clock.js';
 import { h, clear } from './dom.js';
@@ -180,6 +181,7 @@ async function enterApp() {
   route();
   installShortcuts();
   watchDesktopUpdate();
+  watchPhoneUpdate();
   // The first gesture anywhere unlocks audio playback.
   window.addEventListener('pointerdown', () => voice.speaker.ensure(), { once: true });
 }

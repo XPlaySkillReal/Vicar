@@ -3704,6 +3704,28 @@ i.key {
   color: var(--text);
 }
 
+@media (max-width: 760px) {
+  .modal-nav .nav-item {
+    width: auto;
+  }
+}
+
+a.btn {
+  text-decoration: none;
+}
+
+a.btn:not(.primary) {
+  color: var(--text);
+}
+
+.section > h2 + .device-list {
+  margin-top: 10px;
+}
+
+.phone-update .row {
+  flex-wrap: wrap;
+}
+
 .modal-content h2 {
   margin: 0;
   font-size: 15px;

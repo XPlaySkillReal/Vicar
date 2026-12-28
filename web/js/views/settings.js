@@ -9,6 +9,7 @@ import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
 import { copy } from '../clipboard.js';
 import { checkDesktopUpdate, inDesktopApp, installDesktopUpdate } from '../desktop.js';
+import { checkPhoneUpdate, inAndroidApp } from '../phone-app.js';
 import { ownZone } from '../clock.js';
 import { addRemote, removeRemote, testRemote } from './remote-machine.js';
 import { getLanguage, LANGUAGES, tr } from '../i18n.js';
@@ -45,7 +46,7 @@ const USES = {
   sessions: ['settings'],
   voice: ['settings', 'voice'],
   notifications: ['settings'],
-  phone: ['devices'],
+  phone: ['devices', 'phoneUpdate'],
   desktop: ['desktopUpdate'],
   appearance: ['settings'],
   security: [],
@@ -106,7 +107,7 @@ class SettingsModal {
     this.onKey = (ev) => ev.key === 'Escape' && !document.querySelector('.dialog') && this.close();
     window.addEventListener('keydown', this.onKey);
     this.unsubs = [
-      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices', 'desktopUpdate'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
+      ...['settings', 'voice', 'fleet', 'machines', 'orchestrator', 'devices', 'desktopUpdate', 'phoneUpdate'].map((key) => on(key, () => USES[this.section].includes(key) && this.renderSoon())),
       on('machineInstall', (_v, msg) => this.onInstall(msg)),
       on('devices', (list) => this.onDevices(list)),
       on('voiceInstall', (p) => this.showProgress('model', p)),
@@ -116,6 +117,7 @@ class SettingsModal {
     document.body.append(this.backdrop);
     this.show(section);
     if (section === 'desktop') checkDesktopUpdate();
+    if (section === 'phone') checkPhoneUpdate();
     this.refreshMachines();
   }
 
@@ -133,6 +135,8 @@ class SettingsModal {
       h('h3', tr('Settings')),
       SECTIONS.map(([id, label]) => h('button.nav-item' + (id === section ? '.active' : ''), { onclick: () => this.show(id) }, tr(label))),
     );
+    // On a phone the sections are one row, wider than the screen.
+    this.nav.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
     this.title.textContent = tr(SECTIONS.find(([id]) => id === section)?.[1] ?? '');
     this.render();
   }
@@ -924,7 +928,7 @@ class SettingsModal {
   // ------------------------------------------------------------ phone app
   render_phone() {
     const list = state.devices ?? [];
-    if (this.appInfo === undefined) {
+    if (!inApp && this.appInfo === undefined) {
       this.appInfo = null;
       get('/api/app')
         .then((info) => {
@@ -933,28 +937,66 @@ class SettingsModal {
         })
         .catch(() => {});
     }
-    return [
-      h(
-        'div.section',
-        h('h2', tr('Vicar on your phone')),
+    const paired = h('div.section', h('h2', tr('Paired phones')), list.length ? h('div.device-list', list.map((d) => this.deviceRow(d))) : h('p', tr('No phone is paired yet.')));
+    if (inApp) {
+      return [
+        inAndroidApp ? this.phoneUpdatePanel() : null,
         h(
-          'p',
-          tr('The Vicar app shows Vicar on your phone and tells you when an agent needs you or a task is done, also while the app is closed. It keeps its own quiet connection to Vicar, so the phone has to reach this machine: at home, or over your VPN.'),
+          'div.section',
+          h('h2', tr('App settings')),
+          h('p', tr('What this phone is told about, the background connection, its name and unpairing.')),
+          h('a.btn', { href: 'vicar-app://settings' }, icon('phone'), tr('Open app settings')),
         ),
-      ),
-      inApp
-        ? h(
-            'div.pair-panel',
-            h('p', tr('You are in the Vicar app. What this phone is told about, the background connection and unpairing are in the app’s own settings.')),
-            h('a.btn.primary', { href: 'vicar-app://settings' }, icon('phone'), tr('App settings')),
-          )
-        : null,
-      inApp ? null : this.getAppPanel(),
-      inApp ? null : h('div.section', { style: { marginTop: '24px' } }, h('h2', tr('Pair a phone'))),
-      this.pairing ? this.pairingPanel(this.pairing) : inApp ? null : h('button.btn.primary', { type: 'button', onclick: () => this.startPairing() }, icon('plus'), tr('Pair a phone')),
-      h('div.section', { style: { marginTop: '24px' } }, h('h2', tr('Paired phones'))),
-      list.length ? h('div.device-list', list.map((d) => this.deviceRow(d))) : h('p.hint', tr('No phone is paired yet.')),
-    ];
+        paired,
+      ];
+    }
+    const pair = h(
+      'div.section',
+      h('h2', list.length ? tr('Pair another phone') : tr('Pair a phone')),
+      h('p', tr('With the app installed: show a code here and scan it with the app.')),
+      this.pairing ? this.pairingPanel(this.pairing) : h('button.btn' + (list.length ? '' : '.primary'), { type: 'button', onclick: () => this.startPairing() }, icon('plus'), tr('Pair a phone')),
+    );
+    const app = h(
+      'div.section',
+      h('h2', tr('Vicar on your phone')),
+      h('p', tr('Vicar in your pocket, with a notification when an agent needs you or a task is done, also while the app is closed. The phone has to reach this machine: at home, or over your VPN.')),
+      this.getAppPanel(),
+    );
+    // Once a phone is paired, it is what you come here for.
+    return list.length ? [paired, pair, app] : [app, pair];
+  }
+
+  /** Inside the Android app: which version it is, and the newer one if there is one. */
+  phoneUpdatePanel() {
+    const u = state.phoneUpdate ?? {};
+    const check = h('button.btn', { type: 'button', disabled: Boolean(u.checking), onclick: () => checkPhoneUpdate({ force: true }) }, u.checking ? h('span.spin') : icon('refresh'), u.checking ? tr('Checking…') : tr('Check for updates'));
+    const error = u.error ? h('div.callout.bad', { role: 'alert' }, u.error) : null;
+    const installed = u.installed ? h('p.muted', tr('Installed: version {version}', { version: u.installed })) : null;
+    if (!u.available) {
+      return h('div.section.phone-update', u.newest ? h('h2', tr('The app is up to date.')) : null, installed, error, check);
+    }
+    const mb = Math.round(u.size / 1e6);
+    const label = u.byItself ? tr('Update app ({mb} MB)', { mb }) : tr('Download the Android app ({mb} MB)', { mb });
+    const href = u.byItself ? 'vicar-app://update' : u.download;
+    return h(
+      'div.section.phone-update',
+      h('h2', tr('Version {version} is available', { version: u.newest })),
+      installed,
+      error,
+      u.byItself
+        ? [
+            h('p', tr('Vicar downloads and installs it; you see how far it is at the top. The first time, Android asks whether Vicar may install apps. Afterwards open Vicar again.')),
+          ]
+        : [
+            h('p', tr('Your app is older and has no update button here yet, so install this version by hand once. It stays paired, and from then on it updates here with one tap.')),
+            h(
+              'ol.pair-steps',
+              h('li', tr('Tap the button. Your browser opens; if it warns about Vicar’s certificate, continue anyway.')),
+              h('li', tr('Open the downloaded file and tap “Update”. Android asks once whether the browser may install apps.')),
+            ),
+          ],
+      h('div.row', href ? h('a.btn.primary', { href }, icon('download'), label) : null, check),
+    );
   }
 
   /** Step 1: the app itself, as a download here and as a QR code for the phone. */
@@ -985,12 +1027,11 @@ class SettingsModal {
         'div',
         h('h3', tr('Get the Android app')),
         h('p', phone ? tr('Download it, open the file and install it.') : tr('Scan the code with your Android phone, or download the app here.')),
+        info.version ? h('p.hint', tr('Version {version}. If the app is already on your phone, install this one over it; it stays paired.', { version: info.version.name })) : null,
         h('a.btn.primary', { href: '/api/app/android.apk', download: 'vicar.apk' }, icon('download'), tr('Download the Android app ({mb} MB)', { mb: Math.round((info.size ?? 0) / 1e6) })),
         h(
           'p.hint',
           tr('Android asks once to allow installs from your browser. With Vicar’s own certificate the phone’s browser warns before the download; the app checks that certificate itself when you pair it.'),
-          ' ',
-          all,
         ),
       ),
     );

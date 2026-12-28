@@ -2,7 +2,6 @@
 // UI shows the same switches), the background connection, and unpairing.
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -11,21 +10,26 @@ import 'link.dart';
 import 'net.dart';
 import 'pair_screen.dart' show confirmUnencrypted;
 import 'platform.dart';
+import 'settings_parts.dart';
 import 'strings.dart';
+import 'theme.dart';
 import 'update.dart';
 import 'update_banner.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.pairing});
+  const SettingsScreen({super.key, required this.pairing, this.api});
 
   final Pairing pairing;
+
+  /// Another way to Vicar, for tests.
+  final VicarApi? api;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late final VicarApi _api = VicarApi(widget.pairing.server, token: widget.pairing.token, pin: widget.pairing.pin);
+  late final VicarApi _api = widget.api ?? VicarApi(widget.pairing.server, token: widget.pairing.token, pin: widget.pairing.pin);
   Map<String, bool>? _notify;
   String? _name;
   String? _error;
@@ -55,19 +59,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _load() async {
     try {
       final me = await _api.me();
+      if (!mounted) return;
       setState(() {
         _name = me['name'] as String?;
         _notify = (me['notify'] as Map<String, dynamic>).map((k, v) => MapEntry(k, v == true));
         _error = null;
       });
     } on VicarError catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     }
   }
 
   Future<void> _refreshBackground() async {
     final bg = await NativeBridge.instance.background();
-    final allowed = Platform.isAndroid ? await Permission.notification.isGranted : true;
+    final allowed = NativeBridge.instance.hasBackground ? await Permission.notification.isGranted : true;
     if (mounted) {
       setState(() {
         _bg = bg;
@@ -104,39 +109,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _rename(String name) async {
-    if (name.trim().isEmpty || name == _name) return;
+  Future<void> _rename() async {
+    final entered = await _ask(title: t('Name of this phone'), value: _name ?? '', helper: t('Vicar shows it in its list of phones.'));
+    final name = entered?.trim() ?? '';
+    if (name.isEmpty || name == _name) return;
     try {
-      await _api.rename(name.trim());
-      setState(() => _name = name.trim());
+      await _api.rename(name);
+      if (mounted) setState(() => _name = name);
     } on VicarError catch (e) {
       _toast(t('Could not save: {error}', {'error': e.message}));
     }
   }
 
+  /// One line to type; null when the user cancelled.
+  Future<String?> _ask({required String title, required String value, String? hint, required String helper, bool address = false}) =>
+      showDialog<String>(context: context, builder: (_) => _AskDialog(title: title, value: value, hint: hint, helper: helper, address: address));
+
   /// The same Vicar under another address (another network, a VPN, a new IP):
   /// checked with this phone's token and pinned certificate before it is kept.
   Future<void> _changeServer() async {
-    final field = TextEditingController(text: addressText(widget.pairing.server));
-    final entered = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('Vicar\'s address')),
-        content: TextField(
-          controller: field,
-          autofocus: true,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          decoration: InputDecoration(hintText: t('e.g. 192.168.0.10:3077'), helperText: t('The same Vicar under another address, e.g. over your VPN.'), helperMaxLines: 3),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, field.text), child: Text(t('Save'))),
-        ],
-      ),
+    final entered = await _ask(
+      title: t('Vicar\'s address'),
+      value: addressText(widget.pairing.server),
+      hint: t('e.g. 192.168.0.10:3077'),
+      helper: t('The same Vicar under another address, e.g. over your VPN.'),
+      address: true,
     );
-    field.dispose();
     if (entered == null) return;
     final server = normalizeAddress(entered);
     if (server == null) return _toast(t('That is not an address like 192.168.0.10:3077.'));
@@ -167,7 +165,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: Text(t('It stops getting notifications. To use Vicar here again, pair it again.')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('Cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('Unpair'))),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error, foregroundColor: Theme.of(ctx).colorScheme.surface),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t('Unpair')),
+          ),
         ],
       ),
     );
@@ -194,130 +196,178 @@ class _SettingsScreenState extends State<SettingsScreen> {
     };
   }
 
+  Color _stateColor(BackgroundState bg, Look c) => !bg.enabled
+      ? c.faint
+      : bg.state == 'connected'
+      ? c.ok
+      : c.warn;
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final c = Look.current.value;
+    final android = NativeBridge.instance.hasBackground;
     final notify = _notify;
     final bg = _bg;
-    Widget toggle(String key, String label) => SwitchListTile(
-          title: Text(label),
-          value: notify?[key] ?? false,
-          onChanged: notify == null ? null : (v) => _setNotify(key, v),
-        );
-    Widget heading(String text) => Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 4),
-          child: Text(text, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
-        );
+    Widget toggle(String key, String label) =>
+        SettingsSwitch(title: label, value: notify?[key] ?? false, onChanged: notify == null ? null : (v) => _setNotify(key, v));
 
     return Scaffold(
-      appBar: AppBar(title: Text(t('Settings'))),
+      appBar: AppBar(title: Text(t('App settings'))),
       body: ListView(
+        padding: EdgeInsets.fromLTRB(16, 20, 16, 16 + MediaQuery.paddingOf(context).bottom),
         children: [
           if (_error != null)
-            Padding(padding: const EdgeInsets.all(16), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
-          heading(t('Notifications')),
-          if (!Platform.isAndroid)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(t('On iPhone, apps cannot keep a connection in the background, so Vicar cannot notify you while it is closed.')),
-            ),
-          if (bg != null) ...[
-            SwitchListTile(
-              title: Text(t('Background connection')),
-              subtitle: Text('${_stateText(bg)}\n${t('Keeps a quiet connection to Vicar so notifications arrive while the app is closed. Only notifications travel over it.')}'),
-              isThreeLine: true,
-              value: bg.enabled,
-              onChanged: _setBackground,
-            ),
-            if (bg.enabled && !_notificationsAllowed)
-              ListTile(
-                leading: Icon(Icons.notifications_off, color: theme.colorScheme.error),
-                title: Text(t('Notifications are off for Vicar in Android\'s settings.')),
-                trailing: TextButton(onPressed: () => openAppSettings(), child: Text(t('Allow'))),
+              padding: const EdgeInsets.only(bottom: 20),
+              child: SettingsCard(
+                children: [SettingsNotice(color: c.danger, icon: Icons.cloud_off, title: t('Cannot reach Vicar'), text: _error, action: t('Try again'), onAction: _load)],
               ),
-            if (bg.enabled && bg.batteryOptimized)
-              ListTile(
-                leading: const Icon(Icons.battery_alert),
-                title: Text(t('Battery optimization is on for Vicar')),
-                subtitle: Text(t('Android may then pause the connection for long stretches. Allow Vicar to run in the background for notifications that arrive on time.')),
-                trailing: TextButton(onPressed: NativeBridge.instance.requestBatteryExemption, child: Text(t('Allow'))),
+            ),
+          const UpdateBanner(card: true),
+          SettingsGroup(
+            title: t('Notifications'),
+            hint: android
+                ? t('A quiet connection to Vicar lets them arrive while the app is closed. Nothing else travels over it.')
+                : t('On iPhone, apps cannot keep a connection in the background, so Vicar cannot notify you while it is closed.'),
+            footer: android ? OutlinedButton.icon(onPressed: _test, icon: const Icon(Icons.notifications_none, size: 18), label: Text(t('Send a test'))) : null,
+            children: [
+              if (bg != null) ...[
+                SettingsSwitch(title: t('Background connection'), text: _stateText(bg), dot: _stateColor(bg, c), value: bg.enabled, onChanged: _setBackground),
+                if (bg.enabled && !_notificationsAllowed)
+                  SettingsNotice(
+                    color: c.danger,
+                    icon: Icons.notifications_off_outlined,
+                    title: t('Notifications are off for Vicar in Android\'s settings.'),
+                    action: t('Allow'),
+                    onAction: openAppSettings,
+                  ),
+                if (bg.enabled && bg.batteryOptimized)
+                  SettingsNotice(
+                    color: c.warn,
+                    icon: Icons.battery_alert_outlined,
+                    title: t('Notifications may arrive late'),
+                    text: t('Android saves battery and may pause the connection. Let Vicar run in the background to avoid that.'),
+                    action: t('Allow'),
+                    onAction: NativeBridge.instance.requestBatteryExemption,
+                  ),
+                if (bg.enabled)
+                  SettingsRow(
+                    wide: true,
+                    title: t('Check the connection every'),
+                    text: t('Longer saves battery; a dead connection is noticed later.'),
+                    trailing: DropdownButton<int>(
+                      value: _heartbeats.contains(bg.heartbeat) ? bg.heartbeat : 240,
+                      underline: const SizedBox.shrink(),
+                      borderRadius: BorderRadius.circular(8),
+                      dropdownColor: c.raised,
+                      style: TextStyle(fontSize: 14, color: c.text),
+                      items: [for (final s in _heartbeats) DropdownMenuItem(value: s, child: Text(t('{n} minutes', {'n': s ~/ 60})))],
+                      onChanged: (v) async {
+                        await NativeBridge.instance.setBackground(enabled: true, heartbeat: v);
+                        await _refreshBackground();
+                      },
+                    ),
+                  ),
+              ],
+            ],
+          ),
+          SettingsGroup(
+            title: t('Tell me when'),
+            children: [
+              toggle('attention', t('An agent or Vicar needs my answer')),
+              toggle('tasks', t('A task I gave is finished')),
+              toggle('agents', t('Any agent finished its turn')),
+              toggle('replies', t('Vicar answered')),
+              toggle('whileOpen', t('Also while the app is open')),
+            ],
+          ),
+          SettingsGroup(
+            title: t('This phone'),
+            children: [
+              SettingsRow(
+                title: t('Name'),
+                text: _name ?? '…',
+                trailing: TextButton(onPressed: _name == null ? null : _rename, child: Text(t('Change'))),
               ),
-            if (bg.enabled)
-              ListTile(
-                title: Text(t('Check the connection every')),
-                subtitle: Text(t('Longer saves battery; a dead connection is noticed later.')),
-                trailing: DropdownButton<int>(
-                  value: _heartbeats.contains(bg.heartbeat) ? bg.heartbeat : 240,
-                  items: [for (final s in _heartbeats) DropdownMenuItem(value: s, child: Text(t('{n} minutes', {'n': s ~/ 60})))],
-                  onChanged: (v) async {
-                    await NativeBridge.instance.setBackground(enabled: true, heartbeat: v);
-                    await _refreshBackground();
+              SettingsRow(
+                title: t('Vicar\'s address'),
+                text: addressText(widget.pairing.server),
+                trailing: _checking
+                    ? const Padding(padding: EdgeInsets.all(14), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)))
+                    : TextButton(onPressed: _changeServer, child: Text(t('Change'))),
+              ),
+              if (android)
+                ListenableBuilder(
+                  listenable: Updates.instance,
+                  builder: (context, _) {
+                    final updates = Updates.instance;
+                    final state = updates.available != null
+                        ? t('Version {name} is available.', {'name': updates.available!.name})
+                        : updates.error ?? (updates.installed == null ? null : t('This is the newest version.'));
+                    return SettingsRow(
+                      title: t('App version'),
+                      text: [?updates.installed, ?state].join(' · '),
+                      trailing: TextButton(onPressed: updates.progress != null ? null : () => updates.check(widget.pairing, force: true), child: Text(t('Check'))),
+                    );
                   },
                 ),
-              ),
-          ],
-          heading(t('Tell me when')),
-          toggle('attention', t('An agent or Vicar needs my answer')),
-          toggle('tasks', t('A task I gave is finished')),
-          toggle('agents', t('Any agent finished its turn')),
-          toggle('replies', t('Vicar answered')),
-          toggle('whileOpen', t('Also while the app is open')),
-          if (Platform.isAndroid)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: OutlinedButton.icon(onPressed: _test, icon: const Icon(Icons.notifications_active), label: Text(t('Send a test'))),
-            ),
-          heading(t('This phone')),
-          ListTile(
-            title: TextFormField(
-              key: ValueKey(_name),
-              initialValue: _name,
-              decoration: InputDecoration(labelText: t('Name')),
-              onFieldSubmitted: _rename,
-            ),
+            ],
           ),
-          ListTile(
-            leading: const Icon(Icons.dns_outlined),
-            title: Text(t('Vicar\'s address')),
-            subtitle: Text(addressText(widget.pairing.server)),
-            trailing: _checking
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : TextButton(onPressed: _changeServer, child: Text(t('Change'))),
-          ),
-          if (Platform.isAndroid)
-            ListenableBuilder(
-              listenable: Updates.instance,
-              builder: (context, _) {
-                final updates = Updates.instance;
-                return Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.system_update),
-                      title: Text(t('App version')),
-                      subtitle: Text([
-                        ?updates.installed,
-                        if (updates.available == null) updates.error ?? t('This is the newest version.'),
-                      ].join('\n')),
-                      trailing: TextButton(
-                        onPressed: () => updates.check(widget.pairing, force: true),
-                        child: Text(t('Check')),
-                      ),
-                    ),
-                    const UpdateBanner(),
-                  ],
-                );
-              },
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          Align(
+            alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: c.danger, side: BorderSide(color: c.danger)),
               onPressed: _unpair,
-              icon: Icon(Icons.link_off, color: theme.colorScheme.error),
-              label: Text(t('Unpair this phone'), style: TextStyle(color: theme.colorScheme.error)),
+              icon: const Icon(Icons.link_off, size: 18),
+              label: Text(t('Unpair this phone')),
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(t('It stops getting notifications. To use Vicar here again, pair it again.'), style: TextStyle(fontSize: 13, height: 1.35, color: c.faint)),
           ),
         ],
       ),
     );
   }
+}
+
+class _AskDialog extends StatefulWidget {
+  const _AskDialog({required this.title, required this.value, this.hint, required this.helper, required this.address});
+
+  final String title;
+  final String value;
+  final String? hint;
+  final String helper;
+  final bool address;
+
+  @override
+  State<_AskDialog> createState() => _AskDialogState();
+}
+
+class _AskDialogState extends State<_AskDialog> {
+  late final _field = TextEditingController(text: widget.value);
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _field,
+      autofocus: true,
+      keyboardType: widget.address ? TextInputType.url : TextInputType.text,
+      autocorrect: !widget.address,
+      decoration: InputDecoration(border: const OutlineInputBorder(), hintText: widget.hint, helperText: widget.helper, helperMaxLines: 3),
+      onSubmitted: (v) => Navigator.pop(context, v),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: Text(t('Cancel'))),
+      FilledButton(onPressed: () => Navigator.pop(context, _field.text), child: Text(t('Save'))),
+    ],
+  );
 }

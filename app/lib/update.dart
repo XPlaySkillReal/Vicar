@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'net.dart';
 import 'platform.dart';
@@ -64,6 +65,8 @@ class Updates extends ChangeNotifier {
       }
     } on VicarError catch (e) {
       if (force) error = e.message;
+    } on PlatformException catch (e) {
+      if (force) error = e.message ?? e.code;
     } finally {
       api.close();
     }
@@ -76,13 +79,28 @@ class Updates extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// "Update app" on Vicar's page: look and install at once. Null when it is on
+  /// its way (the banner shows the rest), else what to tell the user.
+  Future<String?> checkAndInstall(Pairing pairing) async {
+    if (progress != null) return null;
+    await check(pairing, force: true);
+    if (error != null) return error;
+    if (available == null) return t('This is the newest version.');
+    await install();
+    return null;
+  }
+
   Future<void> install() async {
     final update = available;
     if (update == null || progress != null) return;
     error = null;
-    if (!await NativeBridge.instance.installUpdate(update.sha256)) {
-      _waitsForPermission = true; // Android's switch is open; go on when it is set (resumed)
-      return;
+    try {
+      if (!await NativeBridge.instance.installUpdate(update.sha256)) {
+        _waitsForPermission = true; // Android's switch is open; go on when it is set (resumed)
+        return;
+      }
+    } on PlatformException catch (e) {
+      return onFailed(e.message ?? e.code);
     }
     _waitsForPermission = false;
     progress = 0;
@@ -93,7 +111,9 @@ class Updates extends ChangeNotifier {
   Future<void> resumed() async {
     if (!_waitsForPermission) return;
     _waitsForPermission = false;
-    if (await NativeBridge.instance.mayInstall()) await install();
+    if (await NativeBridge.instance.mayInstall()) return install();
+    error = t('Android does not let Vicar install apps yet. Tap “Update” and allow it.');
+    notifyListeners();
   }
 
   void onProgress(int percent) {

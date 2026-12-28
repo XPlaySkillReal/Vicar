@@ -64,10 +64,14 @@ installs over the app only if it is signed with the same key.
 **iOS** needs a Mac with Xcode: `flutter build ios`, then sign and install
 from Xcode.
 
-**Icons** come from `tool/icons.py` (it draws Vicar's V; no dependencies).
+**Icons** come from `tool/icons.py` (it draws the logo of
+`scripts/desktop-icon/vicar.svg`; no dependencies). The adaptive icon, the notification
+symbol and `VicarMark` in `lib/theme.dart` hold the same shapes.
 
 **Updates:** raise `version:` in `pubspec.yaml`, also the number after the `+`, and
-build with the script. Phones with an older app offer the new one when they open Vicar.
+build with the script. Phones with an older app offer the new one when they open Vicar, in its sidebar and
+under Settings → Phone app. Apps before 1.3 have no button there; the page links them to the
+download in the browser, to install once by hand.
 
 ## How it works
 

@@ -88,9 +88,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : const PlatformWebViewControllerCreationParams();
     final web = WebViewController.fromPlatformCreationParams(params, onPermissionRequest: _onPermission);
     await web.setJavaScriptMode(JavaScriptMode.unrestricted);
-    await web.setBackgroundColor(vicarBackground);
+    await web.setBackgroundColor(Look.current.value.bg);
     final ua = await web.getUserAgent();
-    await web.setUserAgent('${ua ?? ''} VicarApp/1.0 (${Platform.isIOS ? 'ios' : 'android'})');
+    await web.setUserAgent('${ua ?? ''} ${await _appName()}');
     if (web.platform is AndroidWebViewController) {
       final android = web.platform as AndroidWebViewController;
       // Vicar speaks its replies without a tap first.
@@ -104,6 +104,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onPageFinished: (_) {
           if (!mounted) return;
           setState(() => _loading = false);
+          _takeLook();
           _checkPaired(); // the page reloads itself when Vicar signs it out
         },
         // The proxy answers for a Vicar it cannot reach: its message is no page.
@@ -119,6 +120,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final open = await NativeBridge.instance.takeOpen();
     await web.loadRequest(proxy.entry(open ?? ''));
     setState(() => _web = web);
+  }
+
+  /// How the page knows the app (web/js/phone-app.js): with its version it
+  /// offers the update itself.
+  static Future<String> _appName() async {
+    if (Platform.isIOS) return 'VicarApp/1.0 (ios)';
+    final v = await NativeBridge.instance.version();
+    return 'VicarApp/${v.name}+${v.code} (android)';
+  }
+
+  Future<void> _update() async {
+    final message = await Updates.instance.checkAndInstall(widget.pairing);
+    if (message != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// The system picker for a page's file input; the web view reads the files it returns.
@@ -155,6 +169,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (uri == null) return NavigationDecision.prevent;
     if (uri.scheme == 'vicar-app') {
       if (uri.host == 'settings') _openSettings();
+      if (uri.host == 'update') _update();
       return NavigationDecision.prevent;
     }
     if (uri.host == '127.0.0.1' && uri.port == _proxy?.port) return NavigationDecision.navigate;
@@ -185,7 +200,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _web!.runJavaScript('location.hash = ${_jsString(open)}');
   }
 
+  /// The app's own screens take the colors of Vicar's page.
+  Future<void> _takeLook() async {
+    try {
+      final look = Look.parse(await _web?.runJavaScriptReturningResult(Look.script).timeout(const Duration(seconds: 1)));
+      if (look == null || look == Look.current.value) return;
+      Look.current.value = look;
+      await _web?.setBackgroundColor(look.bg);
+    } catch (_) {
+      // No page right now: the colors stay as they are.
+    }
+  }
+
   Future<void> _openSettings() async {
+    await _takeLook();
+    if (!mounted) return;
     final result = await Navigator.of(context).push<Object?>(MaterialPageRoute(builder: (_) => SettingsScreen(pairing: widget.pairing)));
     if (result == true) widget.onUnpaired();
     if (result is Pairing) widget.onChanged(result);
@@ -218,7 +247,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await SystemNavigator.pop();
         }
       },
-      child: Scaffold(
+      child: AnnotatedRegion(
+        value: overlayStyle(Look.current.value),
+        child: Scaffold(
         body: SafeArea(
           child: Column(
             children: [
@@ -229,7 +260,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (_loading && _error == null) const Center(child: CircularProgressIndicator()),
               if (_error != null)
                 Container(
-                  color: vicarBackground,
+                  color: Theme.of(context).colorScheme.surface,
                   child: _Message(
                     icon: Icons.cloud_off,
                     title: t('Cannot reach Vicar'),
@@ -248,6 +279,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ],
           ),
         ),
+      ),
       ),
     );
   }

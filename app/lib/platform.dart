@@ -10,6 +10,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -51,14 +52,18 @@ class NativeBridge {
   static const _channel = MethodChannel('vicar/native');
   static const _secure = FlutterSecureStorage();
 
-  bool get hasBackground => Platform.isAndroid;
+  /// Android's side answers (Kotlin). A test may say so itself.
+  @visibleForTesting
+  static bool? android;
+
+  bool get hasBackground => android ?? Platform.isAndroid;
 
   /// Called when a notification or a vicar:// link opened the running app.
   final _intents = StreamController<void>.broadcast();
   Stream<void> get intents => _intents.stream;
 
   void init() {
-    if (!Platform.isAndroid) return;
+    if (!hasBackground) return;
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'intent':
@@ -72,13 +77,13 @@ class NativeBridge {
   }
 
   Future<Pairing?> load() async {
-    if (Platform.isAndroid) return Pairing.fromMap(await _channel.invokeMapMethod<Object?, Object?>('load'));
+    if (hasBackground) return Pairing.fromMap(await _channel.invokeMapMethod<Object?, Object?>('load'));
     final values = await _secure.readAll();
     return Pairing.fromMap(values);
   }
 
   Future<void> save(Pairing p) async {
-    if (Platform.isAndroid) return _channel.invokeMethod('save', p.toMap());
+    if (hasBackground) return _channel.invokeMethod('save', p.toMap());
     for (final e in p.toMap().entries) {
       if (e.value == null) {
         await _secure.delete(key: e.key);
@@ -89,12 +94,12 @@ class NativeBridge {
   }
 
   Future<void> clear() async {
-    if (Platform.isAndroid) return _channel.invokeMethod('clear');
+    if (hasBackground) return _channel.invokeMethod('clear');
     await _secure.deleteAll();
   }
 
   Future<BackgroundState?> background() async {
-    if (!Platform.isAndroid) return null;
+    if (!hasBackground) return null;
     final m = await _channel.invokeMapMethod<String, Object?>('backgroundState');
     if (m == null) return null;
     return BackgroundState(
@@ -107,22 +112,22 @@ class NativeBridge {
   }
 
   Future<void> setBackground({required bool enabled, int? heartbeat}) async {
-    if (!Platform.isAndroid) return;
+    if (!hasBackground) return;
     await _channel.invokeMethod('setBackground', {'enabled': enabled, 'heartbeat': ?heartbeat});
   }
 
   /// The setting that stops notifications while the app is in front.
   Future<void> setWhileOpen(bool value) async {
-    if (Platform.isAndroid) await _channel.invokeMethod('setWhileOpen', value);
+    if (hasBackground) await _channel.invokeMethod('setWhileOpen', value);
   }
 
   Future<void> requestBatteryExemption() async {
-    if (Platform.isAndroid) await _channel.invokeMethod('requestBatteryExemption');
+    if (hasBackground) await _channel.invokeMethod('requestBatteryExemption');
   }
 
   /// A name for this phone in Vicar's list, like "Google Pixel 9".
   Future<String> deviceName() async {
-    if (Platform.isAndroid) return await _channel.invokeMethod<String>('deviceName') ?? 'Android';
+    if (hasBackground) return await _channel.invokeMethod<String>('deviceName') ?? 'Android';
     return 'iPhone';
   }
 
@@ -139,8 +144,8 @@ class NativeBridge {
   Future<bool> installUpdate(String sha256) async => await _channel.invokeMethod<bool>('installUpdate', sha256) ?? false;
 
   /// A Vicar view a tapped notification wants to show ("#/t/…"), once.
-  Future<String?> takeOpen() async => Platform.isAndroid ? _channel.invokeMethod<String>('takeOpen') : null;
+  Future<String?> takeOpen() async => hasBackground ? _channel.invokeMethod<String>('takeOpen') : null;
 
   /// A vicar://pair link the app was opened with, once.
-  Future<String?> takeLink() async => Platform.isAndroid ? _channel.invokeMethod<String>('takeLink') : null;
+  Future<String?> takeLink() async => hasBackground ? _channel.invokeMethod<String>('takeLink') : null;
 }

@@ -57,8 +57,6 @@ const _de = <String, String>{
   'Vicar answered': 'Vicar geantwortet hat',
   'Also while the app is open': 'Auch wenn die App offen ist',
   'Background connection': 'Verbindung im Hintergrund',
-  'Keeps a quiet connection to Vicar so notifications arrive while the app is closed. Only notifications travel over it.':
-      'Hält eine stille Verbindung zu Vicar, damit Benachrichtigungen auch bei geschlossener App ankommen. Darüber laufen nur Benachrichtigungen.',
   'Check the connection every': 'Verbindung prüfen alle',
   '{n} minutes': '{n} Minuten',
   'Longer saves battery; a dead connection is noticed later.':
@@ -67,9 +65,6 @@ const _de = <String, String>{
   'Connecting…': 'Verbinde…',
   'Waiting for the network…': 'Warte auf das Netz…',
   'Off': 'Aus',
-  'Battery optimization is on for Vicar': 'Akku-Optimierung ist für Vicar an',
-  'Android may then pause the connection for long stretches. Allow Vicar to run in the background for notifications that arrive on time.':
-      'Android kann die Verbindung dann lange pausieren. Erlaube Vicar, im Hintergrund zu laufen, damit Benachrichtigungen pünktlich kommen.',
   'Allow': 'Erlauben',
   'Send a test': 'Test senden',
   'Sent. It should appear in a moment.': 'Gesendet. Sie sollte gleich erscheinen.',
@@ -98,9 +93,20 @@ const _de = <String, String>{
   'Downloading the update… {n} %': 'Lade die Aktualisierung… {n} %',
   'Installing. Vicar closes for a moment; then open it again.': 'Wird installiert. Vicar schließt sich kurz, öffne es danach wieder.',
   'The update failed: {error}': 'Die Aktualisierung ist fehlgeschlagen: {error}',
+  'Android does not let Vicar install apps yet. Tap “Update” and allow it.':
+      'Android lässt Vicar noch keine Apps installieren. Tippe auf „Aktualisieren“ und erlaube es.',
   'Later': 'Später',
   'Update': 'Aktualisieren',
   'App version': 'App-Version',
+  'App settings': 'App-Einstellungen',
+  'Version {name} is available.': 'Version {name} ist verfügbar.',
+  'Name of this phone': 'Name dieses Handys',
+  'Vicar shows it in its list of phones.': 'So heißt es in Vicars Liste der Handys.',
+  'A quiet connection to Vicar lets them arrive while the app is closed. Nothing else travels over it.':
+      'Eine stille Verbindung zu Vicar sorgt dafür, dass sie auch bei geschlossener App ankommen. Sonst läuft nichts darüber.',
+  'Notifications may arrive late': 'Benachrichtigungen kommen vielleicht verspätet',
+  'Android saves battery and may pause the connection. Let Vicar run in the background to avoid that.':
+      'Android spart Akku und kann die Verbindung pausieren. Lass Vicar im Hintergrund laufen, damit das nicht passiert.',
   'This is the newest version.': 'Das ist die neueste Version.',
   'Check': 'Prüfen',
   'Could not save: {error}': 'Konnte nicht speichern: {error}',

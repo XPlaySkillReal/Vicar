@@ -1,4 +1,4 @@
-// The offer of a newer app, above Vicar's page.
+// The offer of a newer app, above Vicar's page and (as a card) in the settings.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -6,7 +6,9 @@ import 'strings.dart';
 import 'update.dart';
 
 class UpdateBanner extends StatelessWidget {
-  const UpdateBanner({super.key});
+  const UpdateBanner({super.key, this.card = false});
+
+  final bool card;
 
   @override
   Widget build(BuildContext context) {
@@ -17,10 +19,12 @@ class UpdateBanner extends StatelessWidget {
         if (!updates.offered) return const SizedBox.shrink();
         final theme = Theme.of(context);
         final progress = updates.progress;
-        return Material(
+        final line = BorderSide(color: theme.colorScheme.outline);
+        final banner = Material(
           color: theme.colorScheme.surfaceContainerHigh,
+          shape: card ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: line) : Border(bottom: line),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -31,6 +35,7 @@ class UpdateBanner extends StatelessWidget {
                       : progress < 100
                       ? t('Downloading the update… {n} %', {'n': progress})
                       : t('Installing. Vicar closes for a moment; then open it again.'),
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
                 if (updates.error != null) Text(updates.error!, style: TextStyle(color: theme.colorScheme.error)),
                 if (progress != null)
@@ -53,6 +58,7 @@ class UpdateBanner extends StatelessWidget {
             ),
           ),
         );
+        return card ? Padding(padding: const EdgeInsets.only(bottom: 24), child: banner) : banner;
       },
     );
   }
