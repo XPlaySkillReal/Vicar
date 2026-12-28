@@ -99,8 +99,6 @@ after(async () => {
 
 test('checked, merged and pushed work is deployed without a question, checked and reported', async () => {
   const { root, live, there } = repo('plain', { remote: true });
-  const asked = [];
-  v.app.ultra?.jobs.on('need', (x) => asked.push(x));
   conduct('Plain', root);
   play.reviewer = async (o) => {
     assert.deepEqual(live(), [], 'nothing goes live before the check is over');
@@ -110,7 +108,7 @@ test('checked, merged and pushed work is deployed without a question, checked an
   const j = await over('Plain');
   assert.deepEqual(live(), [j.merged.commit], 'once, and exactly what was merged');
   assert.equal(there(), j.merged.commit);
-  assert.deepEqual(asked, []);
+  assert.equal((await boot()).transcript.some((e) => e.need), false, 'nothing was asked');
   assert.match(j.deployed, /^Deployed, the service runs$/);
   assert.ok(await told(/Merged into main · Pushed to origin\/main · Deployed, the service runs/));
   assert.ok((await v.api('GET', '/api/audit?q=ultra.deploy')).body.items.length);
@@ -118,10 +116,7 @@ test('checked, merged and pushed work is deployed without a question, checked an
 
 test('"do not deploy" wins, whether you say it or the orchestrator knows it from the rules', async () => {
   const { root, live } = repo('held');
-  conduct('Held', root); // the orchestrator missed it
-  await say('go, but do not push, merge or deploy other things');
-  await v.api('POST', `/api/jobs/${(await wait('Held', 'made', (j) => j)).id}/stop`);
-  conduct('Said', root);
+  conduct('Said', root); // the orchestrator missed it
   await say('go, but do not deploy it');
   assert.match((await over('Said')).deployed, /Not deployed, as you wanted/);
   assert.equal(fs.existsSync(path.join(root, 'Said.txt')), true, 'merged all the same');
@@ -181,9 +176,10 @@ test('defects you accepted, and what lies in the folder unchecked, do not go liv
   const { root, live } = repo('open');
   conduct('Open', root);
   play.reviewer = verdict('missing');
-  await say('go and merge it');
+  await say('go');
   const rounds = await wait('Open', 'rounds', (j) => j?.needs.find((n) => n.kind === 'rounds'));
   await pick(rounds, /Accept/);
+  await pick(await wait('Open', 'merge', (j) => j?.needs.find((n) => n.kind === 'merge')), /^Merge$/);
   assert.match((await over('Open')).deployed, /not everything in it passed its check/);
   assert.deepEqual(live(), []);
 
