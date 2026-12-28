@@ -29,6 +29,7 @@ No code that enforces something was changed: `policy.js`, `approvals.js`, the ga
 | 15 | `supervisor.js`, defects go back | "check it yourself before you answer" names no check | generic self-check | Not removed, since that would weaken a safeguard (below); made specific: "with the project's tests where there are any" |
 | 16 | `supervisor.js`, `RULES` | Tells the agent that tests are run again and another agent reviews | talk about the grader | Removed (below) |
 | 17 | `rules.js`, `publish.js` | "at most twelve words", "one to three short sentences", which nothing enforces | word counts | "short" |
+| 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: a deployment always waits for a yes |
 
 ### The two that touch safeguards
 
@@ -40,9 +41,8 @@ No code that enforces something was changed: `policy.js`, `approvals.js`, the ga
 | Where | Finding | Why not |
 |---|---|---|
 | `toolset.js`, `implement_plan` and `answer_thread` | "once the user agreed", "as the user decided", while Ultra lets the orchestrator decide within a job | Adding the exception would loosen the wording of an approval rule |
-| `prompt.js`, "Thinking along" | "and deploy when it works" is an example of a step to send at once; the same point says deploying waits for a yes | Either way changes when a deployment needs a yes. Suggestion: drop the example |
 | `CLAUDE.md`, hosts before 0.3.1 | Does not apply to a checkout with a newer host | It protects running agents |
-| `brain.js`, `attach` | New instructions go into the conversation that is there; newer Claude models may reject one whose beginning changed | No safeguard: not confirmed, and a new conversation each time would lose the old one. Start a new conversation after an update of the prompts |
+| `brain.js`, `attach` | New instructions go into the conversation that is there; newer Claude models may reject one whose beginning changed | Not a safeguard, but nothing to apply either: the guide has this as a note for the rollout, and whether it happens here is not confirmed. A new conversation each time would lose the old one. Start a new conversation after an update of the prompts |
 
 ## Looked at and left
 

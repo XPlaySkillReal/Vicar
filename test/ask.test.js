@@ -146,6 +146,11 @@ test('its instructions say when to ask, and when not', () => {
   const text = instructions({});
   assert.match(text, /only when both are true/);
   assert.match(text, /Never ask about details the agent finds out/);
+  // What is hard to undo waits for a yes, and is no example of a step to send at once.
+  const next = text.split('\n').find((l) => l.startsWith('- It finished one step'));
+  const [atOnce, waits] = next.split('Anything new, or hard to undo');
+  assert.doesNotMatch(atOnce, /deploy|delet|push|publish/i);
+  assert.match(waits, /deploying.*wait for a yes/);
 });
 
 test('what its tools say about limits and permission is what the code does', async () => {
