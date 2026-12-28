@@ -147,3 +147,20 @@ test('its instructions say when to ask, and when not', () => {
   assert.match(text, /only when both are true/);
   assert.match(text, /Never ask about details the agent finds out/);
 });
+
+test('what its tools say about limits and permission is what the code does', async () => {
+  const { TOOLS } = await import('../src/orchestrator/toolset.js');
+  const { decide } = await import('../src/orchestrator/policy.js');
+  const { LIMITS: gate } = await import('../src/memory/gate.js');
+  const tool = (name) => TOOLS.find((t) => t.name === name);
+  const { text, title, when, steps } = tool('remember').inputSchema.properties;
+  for (const [p, max] of [[text, gate.core], [text, gate.note], [title, gate.playbookTitle], [when, gate.playbookWhen], [steps, gate.playbookSteps]]) assert.match(p.description, new RegExp(`\\b${max}\\b`));
+
+  // Ultra stops an agent without a question in these turns, and nowhere else.
+  assert.match(tool('interrupt_thread').description, /Asks the user first, but not while Ultra is on/);
+  const job = { id: 'j', mine: (t) => t === 'local/t_1', mayAnswer: () => false };
+  assert.equal(decide('interrupt_thread', { thread: 'local/t_1' }, { kind: 'user', ultra: true }), null);
+  assert.equal(decide('interrupt_thread', { thread: 'local/t_1' }, { kind: 'event', ultra: true, job }), null);
+  assert.equal(decide('interrupt_thread', { thread: 'local/t_2' }, { kind: 'event', ultra: true, job }), 'confirm');
+  assert.equal(decide('interrupt_thread', { thread: 'local/t_1' }, { kind: 'user' }), 'confirm');
+});
