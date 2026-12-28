@@ -16,9 +16,11 @@ export const ORCHESTRATOR = 'orchestrator'; // the role of the orchestrator's ow
 const REMOTES_MS = 3000; // `vicar remote add` is another process: look what it did
 
 export class Fleet extends EventEmitter {
-  constructor({ vault }) {
+  /** `heard` (heard.js): up to when the ends of turns are known, per machine. */
+  constructor({ vault, heard = new Map() }) {
     super();
     this.vault = vault;
+    this.heard = heard;
     this.machines = new Map();
     this.changeTimer = null;
     this.projectOf = (_machineId, cwd) => cwd ?? null; // the project a folder belongs to (projects.js)
@@ -37,7 +39,7 @@ export class Fleet extends EventEmitter {
   }
 
   ensureLocal() {
-    if (!this.machines.has(LOCAL_ID)) this.add(new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local' }));
+    if (!this.machines.has(LOCAL_ID)) this.add(new Machine({ id: LOCAL_ID, label: os.hostname(), kind: 'local' }, { heard: this.heard }));
   }
 
   /** Machines whose agents run here (remotes.js), as they are set up right now. */
@@ -91,7 +93,7 @@ export class Fleet extends EventEmitter {
       const existing = this.machines.get(def.id);
       if (existing && JSON.stringify(existing.def) === JSON.stringify(def)) continue;
       if (existing) this.drop(def.id);
-      this.add(new Machine(def, { resolveKey: (name) => this.vault.getKey(name) }));
+      this.add(new Machine(def, { resolveKey: (name) => this.vault.getKey(name), heard: this.heard }));
     }
     this.dropVaultMachines(wanted);
   }
@@ -157,6 +159,7 @@ export class Fleet extends EventEmitter {
       model: t.model || null,
       error: t.error ?? null,
       settled: Boolean(t.settled),
+      plan: t.proposed?.id ?? null, // its plan that waits for your approval
       parent: t.parent ? `${machine.id}/${t.parent}` : null,
       updated: t.updated ?? 0,
     };

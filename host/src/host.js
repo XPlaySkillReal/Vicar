@@ -65,17 +65,25 @@ export class Host extends EventEmitter {
 
   adopt(t) {
     this.threads.set(t.id, t);
+    const tell = () => {
+      clearTimeout(t.summaryTimer);
+      t.summaryTimer = null;
+      if (this.threads.get(t.id) === t) this.emit('event', 'thread', t.summary());
+    };
+    t.tellNow = () => t.summaryTimer && tell();
     const later = () => {
-      t.summaryTimer ??= setTimeout(() => {
-        t.summaryTimer = null;
-        if (this.threads.get(t.id) === t) this.emit('event', 'thread', t.summary());
-      }, 30);
+      t.summaryTimer ??= setTimeout(tell, 30);
+    };
+    // Whoever hears of a question, a plan or an end looks at the thread: it is up to date by then.
+    const now = (event, data) => {
+      t.tellNow();
+      this.emit('event', event, data);
     };
     t.on('summary', later);
     t.on('items', (items) => this.emit('items', t.id, { thread: t.id, items }));
     t.on('delta', (d) => this.emit('items', t.id, { thread: t.id, delta: d }));
-    t.on('ask', (item) => this.emit('event', 'ask', { thread: t.id, item }));
-    t.on('ended', (e) => this.emit('event', 'ended', { thread: t.id, ...e, reply: lastReply(t) }));
+    t.on('ask', (item) => now('ask', { thread: t.id, item }));
+    t.on('ended', (e) => now('ended', { thread: t.id, ...e, reply: lastReply(t) }));
     t.on('untitled', (text) => this.agents.title?.(text).then((title) => title && t.titled(title), (err) => log.debug(`title: ${err.message}`)));
     t.on('commands', (list) => !t.meta.via && this.agents.offered?.(t.meta.agent, t.meta.cwd, list));
     t.on('limits', (l) => {
@@ -237,9 +245,12 @@ export class Host extends EventEmitter {
       try {
         const made = await this.methods['thread.create']({ agent, cwd, model, effort, mode, autoContinue, copy, via, origin: 'plan', parent: t.id, title, text: PLAN_PREFIX + text, taskId });
         t.item({ id: item, in: made.id });
+        t.changed();
         return made;
       } catch (err) {
         t.item({ id: item, state: 'open' });
+        t.meta.proposed = { id: item, at: Date.now() };
+        t.changed();
         throw err;
       }
     },
@@ -258,7 +269,10 @@ export class Host extends EventEmitter {
   async call(method, params = {}, client = null) {
     if (!Object.hasOwn(this.methods, method)) throw Object.assign(new Error(`Unknown method ${method}`), { code: 'unknown_method' });
     log.debug(method, params.thread ?? '');
-    return (await this.methods[method](params, client)) ?? null;
+    const res = (await this.methods[method](params, client)) ?? null;
+    // Whoever asked may look at the thread right away, e.g. wait for the turn this began.
+    this.threads.get(params.thread)?.tellNow();
+    return res;
   }
 }
 

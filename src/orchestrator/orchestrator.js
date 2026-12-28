@@ -25,11 +25,20 @@ const SAVE_MS = 1000;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const FULL_CONTEXT_TURNS = 30; // a long conversation gets compacted: the whole snapshot again
 const MAX_TITLE = 80; // characters spoken of a confirmation's title, so that "yes or no" always follows
+const MAX_SEEN = 500;
+const MAX_UNHEARD = 20;
 const RETRY_START_MS = 30 * 1000;
 const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
 
 // What waits for your answer once it has asked you something.
 const GIVES_WORK = new Set(['send_message', 'start_thread', 'implement_plan', 'run_command', 'answer_thread', 'automate']);
+
+/** Events it could not be told when they came, before what it gets now. */
+function withLate(late, content) {
+  if (!late.length) return content;
+  const lines = late.map((p) => `(${new Date(p.at).toISOString().slice(0, 16).replace('T', ' ')} UTC) ${p.text.length > 2500 ? `${p.text.slice(0, 2500)} …` : p.text}`);
+  return `[Vicar event] These events came while you could not be reached; the user has only seen a short notice of each. Mention what still matters:\n${lines.join('\n')}\n\n${content}`;
+}
 
 const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
@@ -81,12 +90,13 @@ export class Orchestrator extends EventEmitter {
     this.confirmLine = []; // asked after it
     this.lastContext = null;
     this.toldUltra = null; // whether its agent believes Ultra is on
-    this.looked = new Map(); // session id -> when the agent last read or waited on it
+    this.seenEnds = new Set(); // turns whose end the agent has read itself
+    this.unheard = []; // events it could not be told: they come with its next turn
   }
 
-  /** When the orchestrator itself last read (or waited on) a session. */
-  lookedAt(sessionId) {
-    return this.looked.get(sessionId) ?? 0;
+  /** Whether the orchestrator itself has read the end of this turn (or waited for it). */
+  sawEnd(turn) {
+    return this.seenEnds.has(turn);
   }
 
   start() {
@@ -320,6 +330,17 @@ export class Orchestrator extends EventEmitter {
     this.pump();
   }
 
+  /** Its agent cannot be told now; it hears of it with its next turn. */
+  tellLater(parts) {
+    this.unheard.push(...parts.map((p) => ({ at: Date.now(), ...p })));
+    this.unheard = this.unheard.slice(-MAX_UNHEARD);
+  }
+
+  /** What it was not told, as far as it still matters. */
+  takeUnheard() {
+    return this.unheard.splice(0).filter((p) => !p.valid || p.valid());
+  }
+
   cancel() {
     this.dropQuestion();
     if (this.held) this.settleHeld(this.held.id, 'discard');
@@ -377,6 +398,7 @@ export class Orchestrator extends EventEmitter {
       item.urgent = parts.some((p) => p.urgent);
       item.said = parts.length && parts.every((p) => p.said) ? () => parts.map((p) => p.said()).join(' ') : null;
       item.sessions = parts.map((p) => p.session).filter(Boolean);
+      item.parts = parts;
       if (item.text) break;
       item = this.queue.shift();
     }
@@ -385,7 +407,10 @@ export class Orchestrator extends EventEmitter {
     if (this.limited && item.kind !== 'user') {
       // What belongs to a job comes again later.
       if (item.job) for (const p of item.parts) p.settled?.(false);
-      else this.addEntry({ role: 'event', text: item.label });
+      else {
+        this.addEntry({ role: 'event', text: item.label });
+        this.tellLater(item.parts ?? []);
+      }
       if (this.queue.length) setImmediate(() => this.pump());
       return;
     }
@@ -463,13 +488,17 @@ export class Orchestrator extends EventEmitter {
     this.currentEmit = emit;
 
     let error = null;
+    // Not in a turn for a job: that one may act for it, and is not spoken.
+    const late = item.job ? [] : this.takeUnheard();
+    // Words of these agents are in the turn too: it is not about one thread alone.
+    if (item.kind === 'event') item.sessions = [...(item.sessions ?? []), ...late.map((p) => p.session).filter(Boolean)];
     try {
       this.brainStarting = !this.brain.state;
       if (this.brainStarting) this.emitState();
       // First of all: a fresh agent needs the whole snapshot.
       await stoppable(this.brain.ensure(), abort.signal);
       const files = await stoppable(this.placeFiles(item), abort.signal);
-      const content = this.buildContent(item, files);
+      const content = withLate(late, this.buildContent(item, files));
       await this.brain.turn({ content, emit, signal: abort.signal });
       this.brainError = null;
       this.limitedUntil = 0;
@@ -478,6 +507,8 @@ export class Orchestrator extends EventEmitter {
       error = err;
       this.lastContext = null; // it may not have got this one
       if (this.toldUltra !== null) this.toldUltra = true; // nor what was said about Ultra
+      // What belongs to a job comes again by itself.
+      this.tellLater([...late, ...(item.kind === 'event' && !item.job ? (item.parts ?? []) : [])]);
       entry.state = abort.signal.aborted ? 'cancelled' : 'error';
       if (!abort.signal.aborted) {
         log.warn(err.message);
@@ -572,16 +603,14 @@ export class Orchestrator extends EventEmitter {
     const emit = (turn && this.currentEmit) ?? (() => {});
     const id = 't_' + randomToken(6);
     emit({ type: 'tool_start', id, name, input: args });
-    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, turnText: turn?.item.kind === 'user' ? turn.item.text : '', sessions: turn?.item.sessions, job: turn?.item.job, signal: turn?.abort.signal });
+    let seen = null;
+    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, turnText: turn?.item.kind === 'user' ? turn.item.text : '', sessions: turn?.item.sessions, job: turn?.item.job, signal: turn?.abort.signal, onSeen: (end) => (seen = end) });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     if (turn && res.sent === false) turn.unsent = true;
-    // It has seen how that agent ended: a "finished" event about it can go.
-    if (res.ok && (name === 'read_thread' || name === 'wait_for_thread') && args?.thread) {
-      try {
-        this.looked.set(this.fleet.resolve(String(args.thread)).session.id, Date.now());
-      } catch {
-        /* gone meanwhile */
-      }
+    // It has seen how that turn ended: a "finished" event about it can go.
+    if (res.ok && seen) {
+      this.seenEnds.add(seen);
+      if (this.seenEnds.size > MAX_SEEN) this.seenEnds.delete(this.seenEnds.values().next().value);
     }
     return res;
   }

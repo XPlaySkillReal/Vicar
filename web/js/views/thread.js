@@ -95,6 +95,9 @@ export class ThreadView {
     const onResize = debounce(() => this.renderSide(), 150);
     window.addEventListener('resize', onResize);
     this.unsubs.push(() => window.removeEventListener('resize', onResize));
+    const onVisible = () => this.tellHidden();
+    document.addEventListener('visibilitychange', onVisible);
+    this.unsubs.push(() => document.removeEventListener('visibilitychange', onVisible));
     const machine = id.split('/')[0];
     agentsOf(machine).then(() => !this.dead && this.render(), () => {});
     this.watch();
@@ -130,7 +133,13 @@ export class ThreadView {
 
   // --- data -----------------------------------------------------------------------------
 
+  /** In a tab in the background you do not read along: then you are told what happens here. */
+  tellHidden() {
+    this.ctx.socket.send({ type: 'hidden', hidden: document.hidden });
+  }
+
   watch() {
+    this.tellHidden();
     this.ctx.socket.send({ type: 'watch', thread: this.id });
   }
 

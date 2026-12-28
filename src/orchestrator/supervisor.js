@@ -295,7 +295,7 @@ export class Supervisor extends EventEmitter {
       return this.send(job, item, 'Go on where you left off. Your last turn stopped with an error. Check what is already done before you repeat a step.', { retries: retries + 1, retryAt: null });
     }
     // A plan waits for a yes: within a job that is the orchestrator's to give.
-    if (thread.plan) {
+    if (thread.plan || thread.proposed) {
       const { items } = await machine.call('thread.read', { thread: thread.id, limit: 60 });
       const plan = items.findLast((i) => i.type === 'plan' && i.state === 'open');
       if (plan && item.plan !== plan.id) {
@@ -646,7 +646,7 @@ export class Supervisor extends EventEmitter {
     for (const s of this.fleet.sessions({ settled: false })) {
       const { machine, thread } = this.fleet.locate(s.id);
       if (!thread || !this.minds(s.id) || this.watched(s.id) || this.recently(s.id) || this.jobs.ofThread(s.id)) continue;
-      if (thread.status !== 'idle' || thread.lastState !== 'done' || !(thread.doneAt > since) || thread.queue?.length || thread.limitedUntil > Date.now() || thread.agents?.length || thread.plan || Date.now() - thread.doneAt < this.times.settle) continue;
+      if (thread.status !== 'idle' || thread.lastState !== 'done' || !(thread.doneAt > since) || thread.queue?.length || thread.limitedUntil > Date.now() || thread.agents?.length || thread.plan || thread.proposed || Date.now() - thread.doneAt < this.times.settle) continue;
       if (this.jobs.looked[s.id] === thread.doneAt) continue;
       // Once per ended turn, whatever comes of it.
       this.jobs.looked[s.id] = thread.doneAt;

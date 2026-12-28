@@ -8,7 +8,7 @@ import { draftText, keepText } from '../drafts.js';
 import { saveSettings } from '../main.js';
 import { markdown } from '../markdown.js';
 import { menuItem, menuLine, popover } from '../menu.js';
-import { allThreads, brainLabel, findThread, on, state, threadTitle, projectName } from '../store.js';
+import { STATE_LABEL, allThreads, brainLabel, findThread, on, state, threadTitle, projectName } from '../store.js';
 import { stepsLine } from '../steps.js';
 import { toastError } from '../toast.js';
 import { askCard } from './ask-card.js';
@@ -305,7 +305,7 @@ export class OrchestratorView {
     const { jobs, kept } = state.ultra;
     // The agents of a job are on its card.
     const busy = new Set(openJobs(state.ultra).flatMap((j) => j.items.map((i) => i.thread)));
-    const open = agentsAtWork(state.tasks).filter((t) => !busy.has(t.sessionId));
+    const open = agentsAtWork(state.tasks, allThreads()).filter((a) => !busy.has(a.id));
     const cards = new Map();
     for (const t of allThreads({ own: true })) {
       if (t.role && t.id !== brainSession) continue;
@@ -316,7 +316,7 @@ export class OrchestratorView {
       }
     }
     this.asks = cards;
-    const sig = JSON.stringify([jobs, jobs.flatMap((j) => j.items.map((i) => Boolean(findThread(i.thread)))), held, question, confirms, open.map((t) => [t.id, t.state, findThread(t.sessionId)?.todos, findThread(t.sessionId)?.title]), [...cards.keys()]]);
+    const sig = JSON.stringify([jobs, jobs.flatMap((j) => j.items.map((i) => Boolean(findThread(i.thread)))), held, question, confirms, open.map(({ id, state: st, task, thread }) => [id, st, task?.id, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
     if (sig === this.belowSig) return;
     this.belowSig = sig;
     clear(
@@ -331,14 +331,13 @@ export class OrchestratorView {
     if (near) this.toEnd();
   }
 
-  running(tasks) {
+  running(agents) {
     return h(
       'div.agents-box',
-      h('div.agents-head', icon('conductor'), h('strong', tr(tasks.length === 1 ? '1 agent at work for you' : '{n} agents at work for you', { n: tasks.length }))),
-      tasks.map((t) => {
-        const thread = findThread(t.sessionId);
-        const now = thread?.todos?.now ?? thread?.agents[0]?.title ?? t.text;
-        return h('button.agent-row', { type: 'button', onclick: () => this.open(t.sessionId) }, t.state === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (t.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
+      h('div.agents-head', icon('conductor'), h('strong', tr(agents.length === 1 ? '1 agent at work for you' : '{n} agents at work for you', { n: agents.length }))),
+      agents.map(({ id, state: st, task, thread }) => {
+        const now = thread?.todos?.now ?? thread?.agents[0]?.title ?? task?.text ?? tr(st === 'blocked' ? STATE_LABEL.waiting : STATE_LABEL.working);
+        return h('button.agent-row', { type: 'button', onclick: () => this.open(id) }, st === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (task.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
       }),
     );
   }

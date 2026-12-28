@@ -113,8 +113,51 @@ test('an agent with several tasks is one agent at work, with the task that matte
   const t = (id, sessionId, state) => ({ id, sessionId, state });
   // As the page has them: the newest first.
   const list = [t(6, 'a', 'sent'), t(5, 'b', 'working'), t(4, 'a', 'working'), t(3, 'b', 'blocked'), t(2, 'a', 'working'), t(1, 'c', 'done')];
-  assert.deepEqual(agentsAtWork(list).map((x) => x.id), [4, 3]);
-  assert.deepEqual(agentsAtWork([]), []);
+  assert.deepEqual(agentsAtWork(list, []).map((x) => [x.task.id, x.state]), [[4, 'working'], [3, 'blocked']]);
+  assert.deepEqual(agentsAtWork([], []), []);
+});
+
+test('every agent at work counts, whether or not the orchestrator gave it a task', async () => {
+  const { agentsAtWork } = await import('../web/js/views/task-list.js');
+  const ids = async () => {
+    const { tasks, fleet } = await boot();
+    return agentsAtWork(tasks, fleet.tree.flatMap((m) => m.threads)).map((x) => `${x.id} ${x.state}`);
+  };
+  const shows = (id, state) => until(async () => (await ids()).includes(`${id} ${state}`));
+  const driver = (id) => until(() => world.drivers.findLast((d) => `local/${d.thread.id}` === id && d.finish));
+
+  // The plan was the end of its task; you had it carried out from the page.
+  const id = await thread({ cwd: shop, text: 'plan' });
+  await until(async () => (await listed(id)).status === 'idle');
+  assert.ok(!(await ids()).some((x) => x.startsWith(id)));
+  const plan = (await items(id)).find((i) => i.type === 'plan');
+  const { send } = world.agents.get('claude').Driver.prototype;
+  world.agents.get('claude').Driver.prototype.send = function (m) {
+    return send.call(this, m.text.startsWith('PLEASE') ? { ...m, text: 'hold' } : m);
+  };
+  try {
+    await v.api('POST', at(id, '/implement'), { item: plan.id });
+    await shows(id, 'working');
+    (await driver(id)).finish();
+    await until(async () => !(await ids()).some((x) => x.startsWith(id)));
+  } finally {
+    world.agents.get('claude').Driver.prototype.send = send;
+  }
+
+  const asks = await thread({ cwd: shop, text: 'approve' });
+  await shows(asks, 'blocked');
+  await v.api('POST', at(asks, '/interrupt'));
+
+  // Its turn is over, its subagent in the background is not.
+  const back = await thread({ cwd: shop, text: 'background' });
+  await until(async () => (await listed(back)).status === 'idle');
+  await shows(back, 'working');
+  (await driver(back)).finish();
+  await until(async () => !(await ids()).some((x) => x.startsWith(back)));
+
+  const base = { status: 'working', agents: [] };
+  assert.deepEqual(agentsAtWork([], [{ ...base, id: 'own', role: 'orchestrator' }]), [], 'not the orchestrator itself');
+  assert.deepEqual(agentsAtWork([], [{ ...base, id: 'x', status: 'idle', running: false, agents: [{}] }]), [], 'its process is gone');
 });
 
 test('a task that ended while Vicar was away is closed and told about', async () => {

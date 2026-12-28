@@ -27,6 +27,9 @@ export const PLAN_PREFIX = 'PLEASE IMPLEMENT THIS PLAN:\n';
 /** What may be changed on a thread from outside. */
 const EDITABLE = ['title', 'model', 'effort', 'mode', 'plan', 'settled', 'autoContinue', 'fast', 'system', 'systemKey'];
 
+/** How long after its last background subagent an agent may take to go on by itself. */
+const SETTLE_MS = 60_000;
+
 export class Thread extends EventEmitter {
   /**
    * @param {object} o
@@ -51,6 +54,7 @@ export class Thread extends EventEmitter {
     this.deltas = new Map(); // item id -> { field, text }
     this.commands = []; // what its running agent offers (commands.js)
     this.runs = new Map(); // item id -> { stop }: commands of the project (run.js)
+    this.settleMs = SETTLE_MS;
     this.wasOpen = Boolean(this.meta.turnOpen || this.meta.tasks?.length);
     if (this.wasOpen || this.meta.runs?.length) this.closeStale();
   }
@@ -76,7 +80,7 @@ export class Thread extends EventEmitter {
   }
 
   summary() {
-    const { turnOpen, resumes, system, tasks, setup, ...meta } = this.meta;
+    const { turnOpen, resumes, system, tasks, owed, setup, ...meta } = this.meta;
     const open = [...this.asks.keys()].map((id) => this.items.get(id)).filter(Boolean);
     return {
       ...meta,
@@ -122,7 +126,11 @@ export class Thread extends EventEmitter {
     this.items.set(item.id, item);
     if (!item.streaming) this.store.append(this.id, [item]);
     this.emit('items', [item]);
-    if (item.type === 'subagent' && old?.status !== item.status) this.changed();
+    if (item.type === 'plan' && item.state !== 'open' && this.meta.proposed?.id === item.id) this.meta.proposed = null;
+    if (item.type === 'subagent' && old?.status !== item.status) {
+      this.changed();
+      this.settleLater();
+    }
     return item;
   }
 
@@ -176,6 +184,7 @@ export class Thread extends EventEmitter {
       try {
         await this.driver.steer(m);
         if (m.taskId) turn.tasks.push(m.taskId);
+        this.planAnswered(m);
         this.item({ type: 'user', steered: true, ...m, turn: turn.id });
         this.changed();
         return { steered: true };
@@ -218,7 +227,9 @@ export class Thread extends EventEmitter {
     return this.turn;
   }
 
-  begin(m) {
+  /** `written`: when, if it waited in the queue. */
+  begin(m, { written = m.at } = {}) {
+    this.planAnswered({ ...m, at: written });
     const turn = this.openTurn(m);
     this.item({ type: 'user', ...m });
     if (this.meta.titleBy === 'prompt' && !this.meta.title) {
@@ -350,6 +361,7 @@ export class Thread extends EventEmitter {
     const { turn } = this;
     if (!turn) return;
     this.turn = null;
+    const plan = this.items.get(turn.plan);
     if (turn.run) this.stopRun(turn.run);
     this.closeItems(state === 'done' ? 'done' : 'stopped');
     for (const id of [...this.asks.keys()]) this.withdraw(id);
@@ -358,6 +370,7 @@ export class Thread extends EventEmitter {
     // interim one: the agent goes on by itself when they are done.
     const more = state === 'done' && Boolean(this.driver) && this.runningAgents().length > 0;
     if (!more) this.meta.tasks = [];
+    this.meta.owed = more; // its real end is still to be told
     Object.assign(this.meta, { turnOpen: false, doneAt: now, lastState: state, error: state === 'error' ? (error ?? 'The agent stopped with an error') : null });
     if (state === 'done') this.meta.resumes = 0;
     if (state === 'error') this.notice(this.meta.error, { level: 'error', code, turn: turn.id });
@@ -368,7 +381,7 @@ export class Thread extends EventEmitter {
     }
     this.item({ id: `${turn.id}-end`, type: 'turn', turn: turn.id, state, ms: now - turn.at });
     this.changed();
-    this.emit('ended', { state, turn: turn.id, source: turn.source, tasks: more ? [] : turn.tasks, error: this.meta.error, code, more });
+    this.emit('ended', { state, turn: turn.id, source: turn.source, tasks: more ? [] : turn.tasks, error: this.meta.error, code, more, ...(plan?.state === 'open' ? { plan: { id: plan.id, text: plan.text } } : {}) });
     this.noteChanges(turn).catch((err) => log.debug(`${this.id}: ${err.message}`));
     // Stopped by you or by an error: what waits stays until you send it or a turn ends well.
     if (state === 'done') this.drain();
@@ -393,7 +406,7 @@ export class Thread extends EventEmitter {
     const [m] = at < 0 ? [] : this.meta.queue.splice(at, 1);
     if (!m) return false;
     if (id) this.meta.limitedUntil = null;
-    this.begin({ ...m, at: Date.now() });
+    this.begin({ ...m, at: Date.now() }, { written: m.at });
     return true;
   }
 
@@ -439,7 +452,16 @@ export class Thread extends EventEmitter {
   /** The agent's proposed plan. It stops there; you decide in the thread. */
   proposePlan(text, more = {}) {
     for (const i of this.items.values()) if (i.type === 'plan' && i.state === 'open') this.item({ id: i.id, state: 'replaced' });
-    return this.item({ id: newId('p_'), type: 'plan', text, state: 'open', ...more });
+    const plan = this.item({ id: newId('p_'), type: 'plan', text, state: 'open', ...more });
+    this.meta.proposed = { id: plan.id, at: Date.now() };
+    if (this.turn) this.turn.plan = plan.id;
+    this.changed();
+    return plan;
+  }
+
+  /** Something you wrote after its plan is your answer to it: it no longer waits. */
+  planAnswered({ at, source }) {
+    if (this.meta.proposed && at > this.meta.proposed.at && !['restart', 'limit'].includes(source)) this.meta.proposed = null;
   }
 
   planText(id) {
@@ -457,6 +479,8 @@ export class Thread extends EventEmitter {
       return await this.send({ text: PLAN_PREFIX + plan.text, implements: id, taskId });
     } catch (err) {
       this.item({ id, state: 'open' });
+      this.meta.proposed = { id, at: Date.now() };
+      this.changed();
       throw err;
     }
   }
@@ -547,11 +571,20 @@ export class Thread extends EventEmitter {
     this.emit('summary');
   }
 
-  /** The agent will not go on by itself any more: tasks that waited for that are over. */
+  /** Its subagents are done, and it says nothing about it: then that was the end. */
+  settleLater() {
+    clearTimeout(this.settleTimer);
+    if (this.turn || !this.meta.owed || this.runningAgents().length) return;
+    this.settleTimer = setTimeout(() => this.runningAgents().length || this.release(), this.settleMs);
+    this.settleTimer.unref?.();
+  }
+
+  /** The agent will not go on by itself any more: what waited for that is over. */
   release() {
-    const { tasks } = this.meta;
-    if (this.turn || !tasks?.length) return;
-    this.meta.tasks = [];
+    const { tasks = [], owed } = this.meta;
+    if (this.turn || !(owed || tasks.length)) return;
+    clearTimeout(this.settleTimer);
+    Object.assign(this.meta, { tasks: [], owed: false, ...(owed ? { doneAt: Date.now() } : {}) });
     this.changed();
     this.emit('ended', { state: 'done', turn: null, source: null, tasks, error: null, code: null, more: false });
   }
@@ -588,6 +621,8 @@ export class Thread extends EventEmitter {
   stop() {
     clearTimeout(this.limitTimer);
     clearTimeout(this.flushTimer);
+    clearTimeout(this.settleTimer);
+    this.meta.owed = false; // ended with it, not by itself
     const runs = [...this.runs];
     this.runs.clear();
     for (const [, run] of runs) run.stop();
