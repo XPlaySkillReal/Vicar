@@ -1768,8 +1768,41 @@ div.step,
 .slash-menu {
   position: absolute;
   inset: auto 0 calc(100% + 6px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
   z-index: 5;
+}
+
+.slash-menu.under {
+  inset: calc(100% + 6px) 0 auto;
+}
+
+.command-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.command-hint,
+.one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-hint {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.command-tag {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 12px;
 }
 
 .pop {

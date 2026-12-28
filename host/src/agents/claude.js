@@ -43,6 +43,16 @@ const onlyTools = (mcp, system) => ({
   env: agentEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'vicar-host', MCP_TOOL_TIMEOUT: String(16 * 60_000), ENABLE_TOOL_SEARCH: 'false' }),
 });
 
+// Vicar has these itself (commands.js); the others are nothing without a terminal or not meant for you.
+const VICARS = new Set(['model', 'effort', 'rename']);
+const NOT_HERE = new Set(['color', 'focus', 'workflow-launch-exec']);
+
+/** Its "/" commands and skills in the words of Vicar. */
+export const commandsFrom = (list) =>
+  (list ?? [])
+    .filter((c) => !(c.builtin && VICARS.has(c.name)) && !NOT_HERE.has(c.name) && !/^__/.test(c.name) && !/^(\(removed\)|Renamed to )/.test(c.description ?? ''))
+    .map((c) => ({ name: c.name, note: c.menuDescription || c.description, hint: c.argumentHint, aliases: c.aliases }));
+
 /** Runs in surroundings Vicar prepares, whose commands and files are another machine's. */
 function startVia({ command: [cmd, ...before], args: after = [] }, { command, args, env, signal }) {
   return spawn('bash', [cmd, ...before, which(command) ?? command, ...args, ...after], { cwd: os.homedir(), env, signal, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -121,6 +131,7 @@ export class ClaudeDriver {
     };
     this.query = start({ prompt: this.input, options: options(meta.cwd, extra) });
     this.loop(this.query);
+    if (!mcp) this.query.supportedCommands?.().then((list) => this.thread.setCommands(commandsFrom(list)), (err) => log.info(`claude commands: ${err.message}`));
   }
 
   async loop(q) {
@@ -249,6 +260,10 @@ export class ClaudeDriver {
         return this.onUser(m);
       case 'result':
         return this.onResult(m);
+      case 'conversation_reset':
+        this.todo.clear();
+        this.totals.clear(); // it counts from the start again
+        return t.cleared();
       case 'rate_limit_event':
         return this.onLimits(m.rate_limit_info);
       default:
@@ -258,9 +273,10 @@ export class ClaudeDriver {
   onSystem(m) {
     const t = this.thread;
     if (m.subtype === 'init') {
-      t.commands = m.slash_commands ?? [];
+      if (!t.commands.length && !this.ctx.mcp) t.setCommands((m.slash_commands ?? []).map((name) => ({ name })));
       t.meta.running = m.model;
-    } else if (m.subtype === 'compact_boundary') {
+    } else if (m.subtype === 'commands_changed') t.setCommands(commandsFrom(m.commands));
+    else if (m.subtype === 'compact_boundary') {
       t.item({ id: newId('n_'), type: 'compaction', from: m.compact_metadata?.pre_tokens, to: m.compact_metadata?.post_tokens, auto: m.compact_metadata?.trigger === 'auto' });
       if (m.compact_metadata?.post_tokens) t.context(m.compact_metadata.post_tokens, null);
     } else if (m.subtype === 'task_started') this.onTask(m, { status: 'running', title: m.description, kind: m.subagent_type ?? m.task_type, prompt: clip(m.prompt, 20000), background: m.is_backgrounded || undefined });
@@ -512,9 +528,9 @@ const patchText = (hunks) => clip(hunks.map((h) => [`@@ -${h.oldStart},${h.oldLi
 // --- the agent on this machine -----------------------------------------------------------
 
 /** Ask a Claude process something without a turn: costs nothing. */
-async function control(fn, cwd = '/') {
+async function control(fn, cwd = '/', more = {}) {
   const input = new Input();
-  const q = query({ prompt: input, options: options(cwd, { permissionMode: 'default' }) });
+  const q = query({ prompt: input, options: options(cwd, { permissionMode: 'default', ...more }) });
   const drain = (async () => {
     try {
       for await (const _ of q);
@@ -600,6 +616,9 @@ export const claude = {
     const list = await control((q) => q.supportedModels());
     return list.map((m) => ({ id: m.value === 'default' ? '' : m.value, label: m.displayName, note: m.description, efforts: m.supportedEffortLevels ?? [], auto: m.supportsAutoMode === true }));
   },
+
+  /** A look only: no hooks and no MCP servers of the folder start for it. */
+  commands: async (cwd) => commandsFrom(await control((q) => q.supportedCommands(), cwd, { strictMcpConfig: true, settings: { disableAllHooks: true }, settingsDelivery: 'argv' })),
 
   /** One answer as JSON: no tools, no settings, no saved session. What goes in is never on the command line. */
   think({ system, input, schema, model, effort, timeoutMs = 60_000 }) {

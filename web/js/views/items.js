@@ -140,7 +140,7 @@ export class ItemList {
       case 'changes':
         return this.changes(i);
       case 'compaction':
-        return h('div.divider', h('span', i.to ? tr('Context compacted: {from} to {to} tokens', { from: tokensText(i.from), to: tokensText(i.to) }) : tr('Context compacted')));
+        return h('div.divider', h('span', i.cleared ? tr('Context cleared: the agent starts over here') : i.to ? tr('Context compacted: {from} to {to} tokens', { from: tokensText(i.from), to: tokensText(i.to) }) : tr('Context compacted')));
       case 'notice':
         return h(`div.notice.${i.level}`, icon(i.level === 'info' ? 'clock' : 'alert'), h('div.grow', inline(i.text ?? ''), i.code === 'login' ? h('div.faint', tr('Sign the agent in under Settings → Machines, then send your message again.')) : null));
       default:

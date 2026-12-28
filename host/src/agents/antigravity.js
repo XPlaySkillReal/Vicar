@@ -212,8 +212,7 @@ export class AntigravityDriver {
       case 'session_info_update':
         return u.title && t.titled(u.title);
       case 'available_commands_update':
-        t.commands = (u.availableCommands ?? []).map((c) => c.name);
-        return;
+        return this.mcp ? undefined : t.setCommands((u.availableCommands ?? []).map((c) => ({ name: c.name, note: c.description, hint: c.input?.hint })));
       default:
     }
   }
@@ -397,6 +396,18 @@ export const antigravity = {
   Driver: AntigravityDriver,
   modes: () => ['ask', 'edits', 'auto', 'full'],
   login: 'agy login',
+  // It tells its commands only in a conversation, and asking for them would leave
+  // an empty one behind each time. Until a thread has told them, these are known.
+  basicCommands: [
+    { name: 'compact', note: 'Compact the conversation now' },
+    { name: 'goal', note: 'Run until the specified goal is completely finished' },
+    { name: 'plan', note: 'Plan carefully before executing a task' },
+    { name: 'schedule', note: 'Run an instruction on a schedule or once later' },
+    { name: 'browser', note: 'Use a browser agent for web tasks' },
+    { name: 'grill-me', note: 'Interview me to align on a plan' },
+    { name: 'learn', note: 'Turn recent successes or corrections into skills or rules' },
+    { name: 'usage', note: 'Show token usage and account quota' },
+  ],
 
   async signedIn() {
     const u = await usage();

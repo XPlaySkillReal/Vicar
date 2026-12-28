@@ -9,10 +9,12 @@ import { bindTalk } from '../talk.js';
 import { on, state, threadTitle } from '../store.js';
 import { toast, toastError } from '../toast.js';
 import { AttachTray } from './attach.js';
+import { bareCommand, commandAt, commandsFor, rankCommands } from '../commands.js';
 import { findMentions, mentionAt, threadFile } from '../mention.js';
 import { tr } from '../i18n.js';
 
 const MAX_HEIGHT = 260;
+const MAX_MENU = 340;
 const LONG_PASTE = 20_000; // characters; more goes along as a file
 
 export class Composer {
@@ -24,14 +26,15 @@ export class Composer {
    * @param {Node[]} [o.tools]
    * @param {(msg: { text: string, attachments: string[], steer: boolean }) => Promise<unknown>} o.onSend  rejects: the text comes back
    * @param {() => void} [o.onStop]
-   * @param {() => string[]} [o.commands]   what "/" offers
+   * @param {() => object} [o.commands]    where "/" looks: { thread } or { machine, agent, cwd }
+   * @param {Record<string, () => void>} [o.menus]  commands without anything behind them that open something here
    * @param {() => object} [o.mentions]    where "@" looks: { machine, cwd, thread? }
    * @param {() => string[]} [o.earlier]    what you sent before, oldest first, for the arrow up
    * @param {object} [o.talk]       how the microphone listens (voice.begin)
    * @param {boolean} [o.souffleur]
    */
   constructor(o) {
-    Object.assign(this, { souffleur: true, commands: () => [], mentions: null, earlier: () => [], ...o });
+    Object.assign(this, { souffleur: true, commands: null, menus: {}, mentions: null, earlier: () => [], ...o });
     this.working = false;
     this.input = h('textarea.composer-input', {
       rows: 1,
@@ -136,6 +139,9 @@ export class Composer {
 
   async send({ steer = false } = {}) {
     if (this.sending || !this.hasMessage()) return;
+    const name = this.tray.hasFiles() ? null : bareCommand(this.input.value);
+    const own = this.known?.some((c) => c.own && c.name === name) && this.menus[name];
+    if (own) return this.openMenu(own);
     this.sending = true;
     this.update();
     const text = this.input.value;
@@ -234,14 +240,44 @@ export class Composer {
 
   offer() {
     clearTimeout(this.asking);
-    const typed = /^\/([\w:.-]*)$/.exec(this.input.value)?.[1];
-    if (typed === undefined && this.mentions) {
-      const at = mentionAt(this.input.value, this.input.selectionStart);
-      if (at) return this.offerMentions(at);
+    const { value, selectionStart: caret } = this.input;
+    const command = this.commands && commandAt(value, caret);
+    if (command) return void this.offerCommands(command);
+    const at = this.mentions && mentionAt(value, caret);
+    if (at) return this.offerMentions(at);
+    this.show([]);
+  }
+
+  async offerCommands({ sign, from, query }) {
+    const { value } = this.input;
+    const now = () => !this.dead && this.input.value === value;
+    // Asking an agent that does not run yet takes a moment.
+    const wait = setTimeout(() => now() && sign === '/' && !query && this.show([], tr('Looking for commands…')), 150);
+    let list = [];
+    let failed = null;
+    try {
+      list = this.known = await commandsFor(this.commands());
+    } catch (err) {
+      failed = err.message;
     }
-    const all = typed === undefined ? [] : this.commands();
-    const hits = all.filter((c) => c.toLowerCase().includes(typed.toLowerCase())).sort((a, b) => b.startsWith(typed) - a.startsWith(typed)).slice(0, 8);
-    this.show(hits.map((c) => ({ label: `/${c}`, whole: `/${c}`, take: () => this.take(c) })));
+    clearTimeout(wait);
+    if (!now()) return;
+    const hits = rankCommands(sign === '$' ? list.filter((c) => c.dollar) : list, query);
+    this.show(
+      hits.map((c) => {
+        const whole = `${sign}${c.name}`;
+        // One that needs something behind it opens its menu; otherwise you may want to write on.
+        const menu = c.own && c.hint?.startsWith('<') && this.menus[c.name];
+        return { label: whole, hint: c.hint, note: c.own ? tr(c.note) : c.note, tag: c.skill ? tr('Skill') : null, whole, command: true, take: () => (menu ? this.openMenu(menu) : this.insert(`${whole} `, from)) };
+      }),
+      failed && sign === '/' ? failed : null,
+    );
+  }
+
+  /** The box is empty again, and what the command is about opens. */
+  openMenu(open) {
+    this.set('');
+    setTimeout(open); // the click that chose it would close it again
   }
 
   offerMentions({ from, query }) {
@@ -266,30 +302,51 @@ export class Composer {
     }
   }
 
-  show(hits) {
-    this.menu.hidden = !hits.length;
+  /** `text` stands there when there is nothing to choose. */
+  show(hits, text = null) {
+    this.menu.hidden = !hits.length && !text;
+    this.menuText = text;
     this.hits = hits;
     this.at = 0;
+    if (!this.menu.hidden) this.placeMenu();
     this.renderMenu();
   }
 
-  renderMenu() {
-    clear(
-      this.menu,
-      this.hits.map((c, n) =>
-        h('button.menu-item', { type: 'button', role: 'option', 'aria-selected': String(n === this.at), class: n === this.at ? 'at' : '', onclick: () => c.take() }, c.icon ? [icon(c.icon), h('span.menu-text', h('span', c.label), h('span.menu-note', c.note))] : h('span.mono', c.label)),
-      ),
-    );
+  /** Above the box, or below it where that has more room (a new thread on a phone). */
+  placeMenu() {
+    const box = this.el.getBoundingClientRect();
+    const top = this.el.closest('.view')?.querySelector('.bar')?.getBoundingClientRect().bottom ?? 0;
+    const above = box.top - top - 12;
+    const below = (window.visualViewport?.height ?? innerHeight) - box.bottom - 12;
+    const under = above < 200 && below > above;
+    this.menu.classList.toggle('under', under);
+    this.menu.style.maxHeight = `${Math.max(110, Math.min(MAX_MENU, under ? below : above))}px`;
   }
 
-  take(command) {
-    this.set(`/${command} `, { end: true });
-    this.input.focus();
+  renderMenu() {
+    // The box keeps the focus, and with it the keyboard of a phone.
+    const hold = (ev) => ev.preventDefault();
+    clear(
+      this.menu,
+      this.hits.length
+        ? this.hits.map((c, n) =>
+            h(
+              'button.menu-item',
+              { type: 'button', role: 'option', tabindex: '-1', 'aria-selected': String(n === this.at), class: n === this.at ? 'at' : '', onmousedown: hold, onclick: () => c.take() },
+              c.command
+                ? h('span.menu-text', h('span.command-line', h('span.mono', c.label), c.hint ? h('span.command-hint', c.hint) : null, c.tag ? h('span.command-tag', c.tag) : null), c.note ? h('span.menu-note.one-line', c.note) : null)
+                : [icon(c.icon), h('span.menu-text', h('span', c.label), h('span.menu-note', c.note))],
+            ),
+          )
+        : h('p.menu-empty', this.menuText),
+    );
+    this.menu.children[this.at]?.scrollIntoView({ block: 'nearest' });
   }
 
   menuKey(ev) {
     const step = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     const hit = this.hits[this.at];
+    if (!hit && ev.key !== 'Escape') return false;
     if (step) this.at = (this.at + step + this.hits.length) % this.hits.length;
     else if (ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && this.input.value !== hit.whole)) hit.take();
     else if (ev.key === 'Escape') this.menu.hidden = true;

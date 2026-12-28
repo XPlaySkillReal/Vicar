@@ -51,7 +51,8 @@ function running(items) {
   return out;
 }
 
-const folds = (i, answer) => WORK.has(i.type) || i.type === 'todos' || i.type === 'compaction' || (i.type === 'text' && i !== answer) || (i.type === 'ask' && i.state !== 'open') || (i.type === 'plan' && i.state === 'replaced');
+// A compaction you asked for is what came of the turn; one that just happened is not.
+const folds = (i, answer) => WORK.has(i.type) || i.type === 'todos' || (i.type === 'compaction' && !i.cleared && i.auto !== false) || (i.type === 'text' && i !== answer) || (i.type === 'ask' && i.state !== 'open') || (i.type === 'plan' && i.state === 'replaced');
 
 function closed(items, end) {
   const out = [];

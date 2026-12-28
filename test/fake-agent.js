@@ -75,6 +75,8 @@ export function fakeAgents(ids = ['fake']) {
     list: async () => infos,
     model: () => null,
     heard: () => true,
+    offers: [], // what "/" gives, the same for every agent
+    commands: async () => agents.offers,
     known: [],
     pasts: [], // what `past` lists
     past: async () => agents.pasts,

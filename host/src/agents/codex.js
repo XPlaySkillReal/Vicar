@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { commandIn } from '../commands.js';
 import { clip, log, run, which } from '../util.js';
 import { Recording } from '../past.js';
 import { Rpc, count, bare, firstLine, formQuestions, json, patchOf, startAgent } from './common.js';
@@ -22,6 +23,18 @@ const TODO = { pending: 'open', inProgress: 'running', completed: 'done' };
 const LIMIT = ['usageLimitExceeded', 'rateLimitExceeded', 'sessionBudgetExceeded'];
 const text = (t) => [{ type: 'text', text: t, text_elements: [] }];
 
+// What its terminal offers and its interface can do. The model, plan mode and a new start are Vicar's (commands.js).
+const COMMANDS = [
+  { name: 'compact', note: 'Free up context by summarizing the conversation so far' },
+  { name: 'review', hint: '[what to look at]', note: 'Review the changes that are not committed, or what you name' },
+  { name: 'goal', hint: '<objective> | pause | resume | clear', note: 'Set a goal it keeps working toward until it is done' },
+  { name: 'init', note: 'Write an AGENTS.md with instructions for this project' },
+];
+const INIT = `Write a file AGENTS.md in this folder: a short guide for coding agents that work in this repository. If there is one already, change nothing and say so.
+Look at the project first. Then cover, as far as it applies here: how it is laid out, the commands to build, run and test it, its code style and naming, how tests are written, and what its history shows about commits and pull requests. Keep it under 400 words, concrete and specific to this repository, in Markdown with clear headings.`;
+const skillsFrom = (r) => (r?.data ?? []).flatMap((d) => d.skills ?? []).filter((s) => s.enabled !== false);
+const commandsFrom = (skills) => [...COMMANDS, ...skills.map((s) => ({ name: s.name, note: s.interface?.shortDescription || s.shortDescription || s.description, skill: true, dollar: true }))];
+
 export class CodexDriver {
   constructor(thread, { mcp = null, via = null } = {}) {
     this.thread = thread;
@@ -30,6 +43,7 @@ export class CodexDriver {
     this.subs = new Map(); // Codex thread id of a subagent -> item id
     this.files = new Map(); // item id -> its file changes, for the question about them
     this.live = new Set(); // subagents at work
+    this.skills = [];
   }
 
   mode() {
@@ -68,6 +82,49 @@ export class CodexDriver {
     this.model = r.model ?? meta.model;
     this.thread.meta.running = this.model;
     this.thread.session(this.id);
+    this.looked = mcp ? null : this.lookForSkills(rpc);
+  }
+
+  async lookForSkills(rpc) {
+    try {
+      this.skills = skillsFrom(await rpc.call('skills/list', { cwds: [this.thread.meta.cwd] }, 10_000));
+    } catch (err) {
+      log.info(`codex skills: ${err.message}`);
+    }
+    if (this.rpc === rpc) this.thread.setCommands(commandsFrom(this.skills));
+  }
+
+  /** A skill is named with "$" and goes along by its path; "/" at the start does as well here. */
+  async input(message) {
+    if (this.ctx.mcp || !/(^\s*\/|\$)\S/.test(message)) return text(message);
+    await this.looked;
+    const c = commandIn(message);
+    const words = c && this.skills.some((s) => s.name === c.name) ? `$${c.name} ${c.args}`.trim() : message;
+    const named = new Set([...words.matchAll(/(?:^|[\s(])\$([\w:.-]*[\w-])/g)].map((m) => m[1]));
+    return [...text(words), ...this.skills.filter((s) => named.has(s.name)).map((s) => ({ type: 'skill', name: s.name, path: s.path }))];
+  }
+
+  /** One of COMMANDS. Gives what to send instead, or null when Codex has it. */
+  async command({ name, args }) {
+    const threadId = this.id;
+    const given = args.trim();
+    if (name === 'init') return INIT;
+    if (name === 'compact') await this.startCompacting();
+    else if (name === 'review') {
+      const { turn } = await this.rpc.call('review/start', { threadId, target: given ? { type: 'custom', instructions: given } : { type: 'uncommittedChanges' } });
+      this.turns.set(this.id, turn.id);
+    } else {
+      const status = { pause: 'paused', resume: 'active' }[given];
+      let goal = null;
+      if (given === 'clear') await this.rpc.call('thread/goal/clear', { threadId });
+      else if (given) ({ goal } = await this.rpc.call('thread/goal/set', { threadId, ...(status ? { status } : { objective: given, status: 'active' }) }));
+      else ({ goal } = await this.rpc.call('thread/goal/get', { threadId }));
+      // An active goal starts a turn by itself.
+      if (given && goal?.status === 'active') return null;
+      this.thread.notice(goal ? `Goal (${goal.status}): ${goal.objective}` : given ? 'The goal is cleared.' : 'There is no goal. Set one with /goal <objective>.');
+      await this.thread.turnEnded({ state: 'done' });
+    }
+    return null;
   }
 
   async enter(rpc, meta, params) {
@@ -98,13 +155,18 @@ export class CodexDriver {
     }));
     const { meta } = this.thread;
     this.stopping = false;
+    const c = this.ctx.mcp ? null : commandIn(message);
+    if (c && COMMANDS.some((x) => x.name === c.name)) {
+      message = await this.command(c);
+      if (message === null) return void (this.stopping && (await this.interrupt()));
+    }
     const m = this.mode();
     const changed = m.sandbox !== this.applied.sandbox;
     this.applied = m;
     const model = meta.model || this.model;
     const { turn } = await this.rpc.call('turn/start', {
       threadId: this.id,
-      input: text(message),
+      input: await this.input(message),
       approvalPolicy: m.approvalPolicy,
       approvalsReviewer: m.approvalsReviewer,
       ...(changed ? { sandboxPolicy: m.sandboxPolicy } : {}),
@@ -119,11 +181,13 @@ export class CodexDriver {
   async steer({ text: message }) {
     const expectedTurnId = this.turns.get(this.id);
     if (!expectedTurnId) throw new Error('Codex is not ready for that yet');
-    await this.rpc.call('turn/steer', { threadId: this.id, expectedTurnId, input: text(message) });
+    await this.rpc.call('turn/steer', { threadId: this.id, expectedTurnId, input: await this.input(message) });
   }
 
   async interrupt() {
     const turnId = this.turns.get(this.id);
+    // Otherwise it would go on toward its goal with a new turn.
+    if (this.goal === 'active') await this.rpc?.call('thread/goal/set', { threadId: this.id, status: 'paused' }, 3000).catch((err) => log.info(`goal: ${err.message}`));
     if (turnId) await this.rpc?.call('turn/interrupt', { threadId: this.id, turnId }, 5000);
     else this.stopping = true; // as soon as it has begun
   }
@@ -136,8 +200,13 @@ export class CodexDriver {
   }
 
   async compact() {
-    if (!this.rpc) throw new Error('Send a message first');
+    if (!this.rpc) return this.thread.send({ text: '/compact' });
     this.thread.turnStarted();
+    await this.startCompacting();
+  }
+
+  async startCompacting() {
+    this.compacting = true;
     await this.rpc.call('thread/compact/start', { threadId: this.id });
   }
 
@@ -222,7 +291,8 @@ export class CodexDriver {
       case 'thread/started':
         return p.thread.parentThreadId && this.onChild(p.thread.id, { title: p.thread.agentNickname || p.thread.agentRole || undefined, kind: p.thread.agentRole || undefined, model: p.thread.model ?? undefined, parent: p.thread.parentThreadId === this.id ? undefined : this.subs.get(p.thread.parentThreadId) });
       case 'turn/started':
-        this.turns.set(p.threadId, p.turn.id);
+        // A review reports a turn inside of its own; only the outer one can be stopped.
+        this.turns.set(p.threadId, (main && p.turn.rootTurnId) || p.turn.id);
         if (main || !this.id) t.turnStarted();
         else this.sub(p.threadId, { status: 'running' });
         return;
@@ -243,6 +313,12 @@ export class CodexDriver {
         return t.delta(this.itemId(p), 'output', p.delta);
       case 'turn/plan/updated':
         return main && t.todos(p.plan.map((s) => ({ text: s.step, status: TODO[s.status] ?? 'open' })));
+      case 'thread/goal/updated':
+        return void (main && (this.goal = p.goal?.status));
+      case 'thread/goal/cleared':
+        return void (main && (this.goal = null));
+      case 'skills/changed':
+        return void (this.rpc && !this.ctx.mcp && (this.looked = this.lookForSkills(this.rpc)));
       case 'thread/tokenUsage/updated':
         return this.onUsage(p, main);
       case 'account/rateLimits/updated': {
@@ -301,7 +377,7 @@ export class CodexDriver {
       case 'imageView':
         return step({ kind: 'read', title: item.path, path: item.path });
       case 'contextCompaction':
-        return done && !parent && t.item({ id, type: 'compaction', auto: t.turn?.source !== 'compact' });
+        return done && !parent && t.item({ id, type: 'compaction', auto: !this.compacting }) && (this.compacting = false);
       case 'collabAgentToolCall':
         return this.onCollab(item, parent);
       case 'subAgentActivity':
@@ -464,6 +540,10 @@ export const codex = {
       const { thread } = await control((rpc) => rpc.call('thread/read', { threadId, includeTurns: true }, 60_000));
       return { ...pastOf(thread), items: replay(thread) };
     },
+  },
+
+  async commands(cwd) {
+    return commandsFrom(skillsFrom(await control((rpc) => rpc.call('skills/list', { cwds: [cwd] }, 20_000))));
   },
 
   async signedIn() {

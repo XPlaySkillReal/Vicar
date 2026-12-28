@@ -577,3 +577,93 @@ test('after a restart you sign in again, and what did not get through is in the 
   await until(() => b.ev(`document.querySelector('.composer-dock .composer-input')?.value === 'deploy the shop'`));
   assert.deepEqual(b.errors, []);
 });
+
+test('"/" offers the agent’s commands with what they do, in a thread and before there is one', opts, async () => {
+  world.agents.offers = [
+    { name: 'compact', note: 'Free up context by summarizing the conversation so far', hint: '<optional custom summarization instructions>' },
+    { name: 'code-review', note: 'Review the current diff for correctness bugs and cleanups, with a very long description that has to be cut off somewhere on a narrow page', hint: '[low|medium|high] [--fix] [--comment] [<pr#|branch|path>]' },
+    { name: 'simplify', note: 'Clean up the changed code', skill: true, dollar: true },
+    ...Array.from({ length: 20 }, (_, i) => ({ name: `custom:task-${i}`, note: 'One of your own' })),
+  ];
+  const id = await world.thread({ title: 'Commands' });
+  await until(() => b.ev(`document.body.innerText.includes('Commands')`));
+  await open(id);
+  await until(() => b.ev(`document.querySelector('.bar-title')?.textContent === 'Commands'`));
+  const menu = '.slash-menu';
+  const labels = () => b.ev(`document.querySelector('${menu}').hidden ? [] : [...document.querySelectorAll('${menu} .mono')].map((x) => x.textContent)`);
+  const value = () => b.ev(`document.querySelector('${box}').value`);
+  const empty = () => b.ev(`(() => { const i = document.querySelector('${box}'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
+  const inside = () => b.ev(`(() => { const m = document.querySelector('${menu}'), r = m.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && m.scrollWidth <= m.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()`);
+  const shot = async (name) => process.env.SHOTS && (await new Promise((r) => setTimeout(r, 500)), await b.shot(path.join(process.env.SHOTS, `${name}.png`)));
+
+  await b.focus(box);
+  await b.type('/');
+  await until(async () => (await labels()).length === 28);
+  assert.equal(await inside(), true);
+  await shot('slash-wide');
+  // The one the keys are on is always in sight.
+  await b.key('ArrowUp', 38);
+  assert.equal(await b.ev(`(() => { const m = document.querySelector('${menu}').getBoundingClientRect(), a = document.querySelector('${menu} .at').getBoundingClientRect(); return a.top >= m.top && a.bottom <= m.bottom; })()`), true);
+  await b.type('comp');
+  await until(async () => (await labels())[0] === '/compact');
+  await b.enter();
+  assert.equal(await value(), '/compact ');
+  await b.type('keep the names');
+  await b.enter();
+  await until(() => world.got(id).includes('/compact keep the names'));
+  await until(async () => (await value()) === '');
+
+  // A skill in the middle of a message, for agents that know "$".
+  await b.type('please $sim');
+  await until(async () => (await labels())[0] === '$simplify');
+  await b.key('Tab', 9);
+  assert.equal(await value(), 'please $simplify ');
+  await empty();
+
+  // "/plan" may have something behind it; alone it is the switch below the box.
+  await b.type('/pla');
+  await until(async () => (await labels())[0] === '/plan');
+  await b.key('Tab', 9);
+  assert.equal(await value(), '/plan ');
+  await b.enter();
+  await until(() => world.get(id).meta.plan === true);
+  assert.equal(world.got(id).length, 1);
+
+  // What the page has a menu for opens it; a new start says so in the chat.
+  await b.type('/model');
+  await until(async () => (await labels())[0] === '/model');
+  await b.enter();
+  await until(() => b.ev(`Boolean(document.querySelector('.model-menu'))`));
+  assert.equal(await value(), '');
+  await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await b.focus(box);
+  await b.type('/clear');
+  await until(async () => (await labels())[0] === '/clear');
+  await b.enter();
+  await until(async () => (await chat()).includes('Context cleared'));
+  await until(async () => (await value()) === '');
+
+  await b.size(390, 844);
+  await b.focus(box);
+  await b.type('/');
+  await until(async () => (await labels()).length === 28);
+  assert.equal(await inside(), true);
+  await shot('slash-narrow');
+  await b.ev(`[...document.querySelectorAll('${menu} .menu-item')].find((x) => x.textContent.includes('/code-review')).click()`);
+  assert.equal(await value(), '/code-review ');
+  assert.equal(await b.ev(`document.activeElement === document.querySelector('${box}')`), true, 'the keyboard stays');
+  await empty();
+
+  const cwd = world.get(id).meta.cwd;
+  await b.ev(`location.hash = '#/new?' + new URLSearchParams({ machine: 'local', cwd: ${JSON.stringify(cwd)}, agent: 'claude' })`);
+  await b.focus('.new-thread .composer-input');
+  await b.type('/');
+  await until(async () => (await labels()).length === 26);
+  assert.equal(await inside(), true);
+  await shot('slash-new-narrow');
+  await b.ev(`(() => { const i = document.querySelector('.new-thread .composer-input'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
+  await b.size(1400, 900);
+  world.agents.offers = [];
+  await world.host.call('thread.delete', { thread: id.replace('local/', '') });
+  assert.deepEqual(b.errors, []);
+});

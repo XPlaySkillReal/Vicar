@@ -6,6 +6,7 @@
 // and Vicar.
 
 import { EventEmitter } from 'node:events';
+import { answersTo, clean, commandIn, isOwn, runOwn, withOwn } from './commands.js';
 import { branchOf, changedFiles, snapshot } from './git.js';
 import { runCommand } from './run.js';
 import { clip, log, newId } from './util.js';
@@ -33,18 +34,22 @@ export class Thread extends EventEmitter {
    * @param {import('./store.js').Store} o.store
    * @param {(thread: Thread) => object} o.driver  makes the agent's driver
    * @param {(record: object) => void} [o.usage]   notes what a turn used
+   * @param {(thread: Thread) => Promise<object[]>} [o.offers]  the agent's "/" commands while it does not run
+   * @param {(thread: Thread) => Promise<object[]>} [o.models]  the models of its agent
    */
-  constructor({ meta, store, driver, usage = () => {} }) {
+  constructor({ meta, store, driver, usage = () => {}, offers = async () => [], models = async () => [] }) {
     super();
     this.meta = { mode: 'auto', plan: false, queue: [], model: '', effort: '', titleBy: 'prompt', ...meta };
     this.store = store;
     this.makeDriver = driver;
     this.noteUsage = usage;
+    this.offers = offers;
+    this.models = models;
     this.driver = null;
     this.turn = null;
     this.asks = new Map(); // item id -> resolve
     this.deltas = new Map(); // item id -> { field, text }
-    this.commands = [];
+    this.commands = []; // what its running agent offers (commands.js)
     this.runs = new Map(); // item id -> { stop }: commands of the project (run.js)
     this.wasOpen = Boolean(this.meta.turnOpen || this.meta.tasks?.length);
     if (this.wasOpen || this.meta.runs?.length) this.closeStale();
@@ -164,6 +169,8 @@ export class Thread extends EventEmitter {
     if (!text.trim()) throw new Error('Empty message');
     const m = { id: newId('u_'), text, at: Date.now(), ...pick(msg, ['source', 'files', 'show', 'implements', 'taskId']) };
     if (this.meta.settled) this.meta.settled = false;
+    // Agents run a command only as the start of a turn; inside of one it would be mere text.
+    if (steer && this.turn && (await this.isCommand(text))) steer = false;
     if (this.turn && steer && this.driver?.steer && !this.asks.size) {
       const { turn } = this;
       try {
@@ -224,6 +231,9 @@ export class Thread extends EventEmitter {
   }
 
   async launch(turn, m) {
+    m = await this.ownCommand(m);
+    if (this.turn !== turn) return;
+    if (!m) return void this.turnEnded({ state: 'done' });
     const failed = this.meta.setup?.length ? await this.setUp(turn) : '';
     if (this.turn !== turn) return;
     turn.before = this.meta.via ? null : await snapshot(this.meta.cwd);
@@ -231,6 +241,39 @@ export class Thread extends EventEmitter {
     this.driver ??= this.makeDriver(this);
     turn.sent = true;
     await this.driver.send(failed ? { ...m, text: m.text + failed } : m);
+  }
+
+  // --- "/" commands ---------------------------------------------------------------
+
+  setCommands(list) {
+    this.commands = clean(list);
+    this.emit('commands', this.commands);
+  }
+
+  /** Everything "/" offers here. An agent with a job of Vicar's own gets its messages as they are. */
+  async listCommands() {
+    if (this.meta.toolkit) return [];
+    return withOwn(this.driver && this.commands.length ? this.commands : await this.offers(this));
+  }
+
+  async isCommand(text) {
+    const c = commandIn(text);
+    return Boolean(c) && (await this.listCommands()).some((x) => answersTo(x, c.name));
+  }
+
+  /** Carries it out if it is one of Vicar's own; gives what is left for the agent. */
+  async ownCommand(m) {
+    const c = commandIn(m.text);
+    if (!c || !isOwn(c.name)) return m;
+    const known = (await this.listCommands()).find((x) => answersTo(x, c.name));
+    return known?.own ? runOwn(this, c, m, () => this.models(this)) : m;
+  }
+
+  /** The agent starts over with nothing in its context. What was said stays to be read. */
+  cleared() {
+    Object.assign(this.meta, { context: null, cache: null, todos: null });
+    this.item({ id: newId('n_'), type: 'compaction', cleared: true });
+    this.changed();
   }
 
   // --- commands of the project --------------------------------------------------
@@ -360,6 +403,8 @@ export class Thread extends EventEmitter {
     const m = this.meta.queue.find((q) => q.id === id);
     if (!m) return false;
     if (!this.driver?.steer) throw new Error('This agent takes a message only between its turns');
+    if (await this.isCommand(m.text)) throw new Error('A command runs between two turns. It is sent when the agent is done.');
+    if (!this.turn || !this.meta.queue.includes(m)) return this.drain({ id });
     this.meta.queue = this.meta.queue.filter((q) => q !== m);
     await this.send(m, { steer: true });
     this.changed();

@@ -234,6 +234,7 @@ export class RemoteMachine extends EventEmitter {
 
   async call(method, params = {}, opts) {
     if (method === 'folders.list') return listFolders(this, params.dir);
+    if (method === 'commands.list' && !params.thread) return this.local.call(method, { ...params, via: true }, opts);
     if (method !== 'thread.create') return this.local.call(method, params, opts);
     if (!AGENT_ARGS[params.agent]) throw new Error(tr('{agent} cannot work on {machine} from here. Possible: {agents}.', { agent: params.agent, machine: this.label, agents: REMOTE_KINDS.join(', ') }));
     const cwd = await this.resolveFolder(params.cwd);

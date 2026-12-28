@@ -71,6 +71,14 @@ function codex(args) {
       return { turnId: p.expectedTurnId };
     },
     'turn/interrupt': (p) => void setTimeout(() => (p.threadId === threadId ? end(p.turnId, { status: 'interrupted' }) : notify('turn/completed', { threadId: p.threadId, turn: { id: p.turnId, status: 'interrupted' } })), 5),
+    'skills/list': (p) => ({ data: [{ cwd: p.cwds[0], errors: [], skills: [{ name: 'tidy', description: 'Tidy up', path: '/s/tidy/SKILL.md', enabled: true }, { name: 'off', description: 'x', path: '/s/off', enabled: false }] }] }),
+    'review/start': () => (setTimeout(() => (notify('turn/started', { threadId, turn: { id: 'inner', rootTurnId: 'rev' } }), say('rev', 'm1', 'Looks good'), end('rev')), 5), { turn: { id: 'rev' } }),
+    'thread/goal/set': (p) => {
+      const goal = { objective: p.objective ?? 'old', status: p.status };
+      if (p.status === 'active') setTimeout(() => (notify('thread/goal/updated', { threadId, goal }), notify('turn/started', { threadId, turn: { id: 'g1' } }), p.objective !== 'hold' && (say('g1', 'm1', 'Reached'), end('g1'))), 5);
+      return { goal };
+    },
+    'thread/goal/get': () => ({ goal: null }),
     'thread/compact/start': () => void setTimeout(() => (notify('turn/started', { threadId, turn: { id: 'c1' } }), item('c1', { type: 'contextCompaction', id: 'x' }), end('c1')), 5),
   });
   const item = (turnId, it, tid = threadId) => (notify('item/started', { threadId: tid, turnId, item: { ...it, status: it.status && 'inProgress' } }), notify('item/completed', { threadId: tid, turnId, item: it }));
@@ -129,7 +137,7 @@ function agy(args) {
   const update = (u) => notify('session/update', { sessionId, update: u });
   const { notify, ask } = rpc({
     initialize: () => ({ protocolVersion: 1 }),
-    'session/new': () => ({ sessionId, configOptions }),
+    'session/new': () => (setTimeout(() => update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'Until done' }, { name: 'plan', description: 'Its own way to plan', input: { hint: 'task' } }] }), 1), { sessionId, configOptions }),
     'session/resume': (p) => {
       if (p.sessionId !== sessionId) throw new Error('unknown session');
       return { configOptions };
@@ -215,7 +223,9 @@ function opencode(args) {
       return streams.add(res);
     }
     if (req.method !== 'GET') note({ method: `${req.method} ${req.url}`, params: body });
-    if (req.url === '/command') return send([{ name: 'review' }]);
+    if (req.url === '/command') return send([{ name: 'review', description: 'review changes', source: 'command', hints: ['$ARGUMENTS'] }, { name: 'git/hello', source: 'skill', hints: [] }]);
+    if (req.url === `/session/${S}/command`) return send(true), void setTimeout(() => play(`${body.command}(${body.arguments})`, body.agent), 5);
+    if (req.url === `/session/${S}/summarize`) return send(true), void setTimeout(() => (emit('session.status', { sessionID: S, status: { type: 'busy' } }), emit('session.compacted', { sessionID: S }), idle()), 5);
     if (req.url === '/config/providers') return send({ providers: [{ id: 'free', name: 'Free', models: { m1: { id: 'm1', name: 'Model 1', limit: { context: 1000 }, variants: { low: {}, high: {} } }, old: { id: 'old', name: 'Old', status: 'deprecated' } } }], default: { free: 'm1' } });
     if (req.url === '/session') return send({ id: S });
     if (req.method === 'PATCH') return req.url === `/session/${S}` || req.url === '/session/ses_2' ? send({ id: S }) : send({ name: 'NotFoundError', data: { message: 'Session not found' } }, 404);

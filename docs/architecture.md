@@ -48,7 +48,20 @@ They are signed in with your own accounts, as in the terminal; no API key passes
 
 `user`, `text`, `thinking`, `tool` (command, edit, read, search, …), `ask` (approval or question), `plan`, `todos`, `subagent` (its own steps carry it as `parent`), `changes`, `compaction`, `notice`, `turn` (its end).
 
-**A new agent** is one file with its facts (`id`, `label`, `modes`, `signedIn`, `models`, optionally `limits`, `past`) and a `Driver` with `send`, `steer`, `interrupt`, `configure`, `close`, entered in `agents/index.js`.
+**A new agent** is one file with its facts (`id`, `label`, `modes`, `signedIn`, `models`, optionally `limits`, `past`, `commands`) and a `Driver` with `send`, `steer`, `interrupt`, `configure`, `close`, entered in `agents/index.js`.
+
+### Commands
+
+`commands.list` says what `/` offers, in one shape for all agents (`host/src/commands.js`): `name`, `note`, `hint`, `aliases`. While an agent runs, its driver reports the list; before that `def.commands(cwd)` asks for it without a model call and without the folder's hooks, MCP servers or plugins, kept for a minute.
+
+| Agent | List | How a command runs |
+|---|---|---|
+| Claude Code | `supportedCommands()`, `commands_changed` | as the text of a message |
+| Codex | `skills/list`, and a fixed list | `/compact`, `/review` and `/goal` are calls of their own, `/init` is a prompt, a skill goes along as an input item |
+| Antigravity | `available_commands_update`, only in a conversation: kept per folder in `commands.json`, before that a fixed list | as the text of a message |
+| OpenCode | `GET /command`, and `/compact` | `POST /session/:id/command`, `…/summarize` |
+
+`/model`, `/effort`, `/plan`, `/rename` and `/clear` are about the thread, so the host carries them out itself (`runOwn`) and the settings on the page stay true. If an agent has a command of that name, that one counts; only Claude Code's built-in `/model`, `/effort` and `/rename` are replaced. A command never goes into a running turn, where it would be mere text. The orchestrator's messages are left as they are.
 
 ### How much an agent may do
 
@@ -82,7 +95,7 @@ Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), sin
 
 ## The web UI
 
-Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message. `mention.js` finds what `@` offers in a message box: files from `GET /api/files` (`fleet/files.js`, what git knows and does not ignore) and threads, whose conversation is attached as Markdown.
+Plain ES modules without a build step. `store.js` holds the state, `find.js` sorts the sidebar: what asks you, the active threads by server and folder, and those put aside (`settled` in `thread.json`), `blocks.js` puts a thread's items into the order and groups the chat shows (steps of a finished turn fold into "Worked for …"), `views/items.js` draws them and changes only what changed. An open thread is watched over the WebSocket (`thread.watch`), text arrives as it is written. `git-diff.js` and `views/changes.js` show a folder's changes; comments on lines (`review.js`) live in the browser tab until they are sent as one message. `commands.js` asks for and ranks what `/` offers (`GET /api/threads/:id/commands`, `GET /api/commands` before there is a thread). `mention.js` finds what `@` offers in a message box: files from `GET /api/files` (`fleet/files.js`, what git knows and does not ignore) and threads, whose conversation is attached as Markdown.
 
 ## Orchestrator
 

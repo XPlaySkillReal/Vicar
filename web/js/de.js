@@ -1381,5 +1381,13 @@ export default {
   "The long text is attached as a file.": "Der lange Text hängt als Datei an.",
   "Put it in the message": "In die Nachricht einfügen",
   "“{name}” (attached)": "„{name}“ (angehängt)",
+  "Looking for commands…": "Kommandos werden gesucht…",
+  "Skill": "Skill",
+  "Context cleared: the agent starts over here": "Kontext geleert: Ab hier fängt der Agent neu an",
+  "Start over with an empty context; the messages stay here": "Mit leerem Kontext neu anfangen; die Nachrichten bleiben hier",
+  "Change the model": "Modell wechseln",
+  "Change how much it thinks": "Ändern, wie viel er nachdenkt",
+  "Work out a plan first and change nothing": "Erst einen Plan ausarbeiten und nichts ändern",
+  "Rename this thread": "Diesen Thread umbenennen",
   "That conversation has nothing to read yet.": "In diesem Gespräch steht noch nichts.",
 };

@@ -47,7 +47,7 @@ export class NewThreadView {
     this.mode = modePicker({ get: () => ({ mode: this.v.mode, modes: this.agent?.modes ?? ['ask', 'edits', 'auto'] }), set: (mode) => this.set({ mode }) });
     this.plan = planToggle({ get: () => this.v.plan, set: (plan) => this.set({ plan }) });
     this.note = h('p.new-note', { 'aria-live': 'polite' });
-    this.composer = new Composer({ id: 'new', voice: ctx.voice, placeholder: tr('Describe a task, or ask something about the project'), label: tr('Message'), mentions: () => ({ machine: this.v.machine, cwd: this.v.cwd }), tools: [this.model, this.mode, this.plan], onSend: (msg) => this.start(msg) });
+    this.composer = new Composer({ id: 'new', voice: ctx.voice, placeholder: tr('Describe a task, or ask something about the project'), label: tr('Message'), mentions: () => ({ machine: this.v.machine, cwd: this.v.cwd }), commands: () => ({ machine: this.v.machine, agent: this.v.agent, cwd: this.v.cwd }), menus: { model: () => this.model.click(), effort: () => this.model.click(), plan: () => this.agent?.plan !== false && this.set({ plan: true }) }, tools: [this.model, this.mode, this.plan], onSend: (msg) => this.start(msg) });
     this.composer.onPlan = () => this.set({ plan: !this.v.plan });
     this.recent = h('div.recent');
     const past = h('button.link.past-link', { type: 'button', onclick: () => import('./past.js').then((m) => m.askPast({ machine: this.v.machine, navigate: ctx.navigate })) }, icon('history'), tr('Continue an earlier conversation'));

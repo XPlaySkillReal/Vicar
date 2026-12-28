@@ -1,7 +1,9 @@
 // The coding agents this host can run, and what is known about each on this
 // machine: installed, signed in, its models, its usage limits.
 
-import { log, run, which } from '../util.js';
+import path from 'node:path';
+import { clean } from '../commands.js';
+import { log, readJson, run, stateDir, which, writeFileAtomic } from '../util.js';
 import { antigravity } from './antigravity.js';
 import { claude } from './claude.js';
 import { codex } from './codex.js';
@@ -10,12 +12,15 @@ import { opencode } from './opencode.js';
 export const AGENTS = Object.fromEntries([claude, codex, antigravity, opencode].map((a) => [a.id, a]));
 
 const LOOK_MS = 10 * 60_000; // installed, version, signed in, models
+const COMMANDS_MS = 60_000; // someone may be writing a new one
+const MAX_FOLDERS = 100;
 const LIMITS_MS = 60_000; // asked for again at most this often
 
 export class Agents {
   constructor(defs = AGENTS) {
     this.defs = defs;
     this.known = new Map(); // id -> { at, info }
+    this.commandLists = new Map(); // "<agent> <folder>" -> { at, promise }
     this.asking = new Map(); // id -> the question for its limits that is on its way
     this.limitInfo = new Map(); // id -> { at, asked, plan, account, credits, limits, error }
   }
@@ -48,6 +53,40 @@ export class Agents {
     base.signedIn = signedIn;
     if (signedIn !== false) base.models = await quiet(def.models(), []);
     return base;
+  }
+
+  /** The "/" commands of an agent in this folder, without a thread. After a failure the last list stays. */
+  commands(id, cwd) {
+    const def = this.get(id);
+    if (!which(def.bin)) return Promise.resolve([]);
+    if (!def.commands) return Promise.resolve(this.toldCommands()[id]?.[cwd] ?? clean(def.basicCommands));
+    const key = `${id} ${cwd}`;
+    const old = this.commandLists.get(key);
+    if (old && Date.now() - old.at < COMMANDS_MS) return old.promise;
+    const promise = def.commands(cwd).then(clean).catch((err) => (log.info(`${id} commands: ${err.message}`), old?.promise ?? clean(def.basicCommands)));
+    this.commandLists.delete(key);
+    this.commandLists.set(key, { at: Date.now(), promise });
+    if (this.commandLists.size > MAX_FOLDERS) this.commandLists.delete(this.commandLists.keys().next().value);
+    return promise;
+  }
+
+  toldCommands() {
+    return (this.told ??= readJson(this.toldFile(), {}));
+  }
+
+  toldFile = () => path.join(stateDir(), 'commands.json');
+
+  /** What an agent told in a thread, kept for those that tell it only there. */
+  offered(id, cwd, list) {
+    if (this.get(id).commands || !list.length) return;
+    const { [cwd]: old, ...others } = this.toldCommands()[id] ?? {};
+    if (JSON.stringify(old) === JSON.stringify(list)) return;
+    this.told[id] = Object.fromEntries([...Object.entries(others).slice(1 - MAX_FOLDERS), [cwd, list]]);
+    try {
+      writeFileAtomic(this.toldFile(), JSON.stringify(this.told));
+    } catch (err) {
+      log.warn(`commands: ${err.message}`);
+    }
   }
 
   /** `agent`: the one to ask, else the first that can and is signed in. Resolves { code, stdout, stderr }. */

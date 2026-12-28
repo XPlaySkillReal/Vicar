@@ -25,6 +25,17 @@ export function projectRoutes(r, { threadCall, onMachine, actions, worktrees, en
     const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
     return there(machine, async (m) => ({ files: await files.find(m, cwd, ctx.query.get('q') ?? '') }));
   });
+  // What "/" offers in a message box. An older host knows only names, or nothing.
+  r.on('GET', '/api/commands', (ctx) => {
+    const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
+    const agent = ctx.query.get('agent') ?? '';
+    return there(machine, async (m) => ({ commands: m.can('commands') ? await m.call('commands.list', { agent, cwd }) : [] }));
+  });
+  r.on('GET', '/api/threads/:id/commands', threadCall(async ({ machine, thread }) => {
+    if (machine.can('commands')) return { commands: await machine.call('commands.list', { thread: thread.id }) };
+    const { commands = [] } = await machine.call('thread.read', { thread: thread.id, limit: 1 });
+    return { commands: commands.map((name) => ({ name })) };
+  }));
   r.on('GET', '/api/actions', (ctx) => {
     const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
     return there(machine, (m) => actions.list(m, cwd));

@@ -84,6 +84,8 @@ sequenceDiagram
 
 **Keep writing while it works.** A message waits until the turn is done, or goes in at once. Esc or the square stops the agent. `@` names a file of the project or another thread, whose conversation then goes along as a file; ↑ in the empty box brings back what you sent before; a very long text you paste becomes an attachment.
 
+**Commands.** `/` offers what the agent knows in this folder: its own commands (`/compact`, `/code-review`, …), your custom ones and its skills, with what they do. They run in the agent, as in its terminal; sent while it works, a command waits for the end of the turn. `/model`, `/effort`, `/plan`, `/rename` and `/clear` work with every agent. Codex names skills with `$`, also in the middle of a message. What needs a terminal, such as `/login`, is not there.
+
 **Subagents** show as rows with what they are doing. Open one to follow its steps next to the chat, or stop it.
 
 **What changed** stands under each answer, with the diff of that turn. *Changes* shows what git says about the folder: comment on lines and send all comments as one message, commit, or discard a file's changes (they stay in the git stash). *Whole branch* compares everything since the branch began.

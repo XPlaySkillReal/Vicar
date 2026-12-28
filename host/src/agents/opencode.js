@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
+import { commandIn } from '../commands.js';
 import { agentEnv, clip, log, newId, which } from '../util.js';
 import { bare, count, endProcess, firstLine, json, patchOf, startAgent } from './common.js';
 
@@ -34,9 +35,9 @@ export function rules({ mode, own = false }) {
 }
 
 /** A server of its own; `api(method, path, body)`. */
-export async function serve(cwd, { config = null, onExit = () => {} } = {}) {
+export async function serve(cwd, { config = null, pure = false, onExit = () => {} } = {}) {
   const password = randomBytes(24).toString('hex');
-  const child = startAgent('opencode', ['serve', '--port', '0', '--hostname', '127.0.0.1'], { cwd, env: agentEnv({ OPENCODE_SERVER_PASSWORD: password, ...(config ? { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } : {}) }) });
+  const child = startAgent('opencode', ['serve', '--port', '0', '--hostname', '127.0.0.1', ...(pure ? ['--pure'] : [])], { cwd, env: agentEnv({ OPENCODE_SERVER_PASSWORD: password, ...(config ? { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } : {}) }) });
   child.stdin.end();
   let out = '';
   const base = await new Promise((resolve, reject) => {
@@ -111,9 +112,18 @@ export class OpenCodeDriver {
     this.id = session.id;
     this.appliedMode = meta.mode;
     this.thread.session(this.id);
-    server.api('GET', '/command').then((c) => (this.thread.commands = c.map((x) => x.name)), () => {});
+    if (!this.mcp) this.looked = server.api('GET', '/command').then((c) => this.thread.setCommands(commandsFrom(c)), (err) => log.info(`opencode commands: ${err.message}`));
     this.windows = {};
     server.api('GET', '/config/providers').then((c) => c.providers.forEach((p) => Object.values(p.models).forEach((m) => (this.windows[`${p.id}/${m.id}`] = m.limit?.context))), () => {});
+  }
+
+  /** Another conversation in the same server. */
+  async fresh() {
+    if (!this.server) return;
+    const { id } = await this.server.api('POST', '/session', { permission: this.applied });
+    this.id = id;
+    this.subs.clear();
+    this.thread.session(id);
   }
 
   gone(server) {
@@ -135,10 +145,13 @@ export class OpenCodeDriver {
     this.error = null;
     this.stopping = false;
     this.planning = this.thread.meta.plan;
-    const [, name, args = ''] = /^\/([\w:.-]+)(?:\s+([\s\S]*))?$/.exec(text.trim()) ?? [];
-    if (name && this.thread.commands.includes(name)) {
+    const { name, args } = this.mcp ? {} : (commandIn(text) ?? {});
+    if (name) await this.looked; // the first message may be one of them
+    if (!this.thread.turn || !this.server) return; // stopped meanwhile
+    if (COMPACT.some((c) => c.name === name || c.aliases.includes(name))) return this.summarize();
+    if (name && this.thread.commands.some((c) => c.name === name)) {
       const model = this.thread.meta.model;
-      this.server.api('POST', `/session/${this.id}/command`, { command: name, arguments: args, agent: this.agent(), ...(model ? { model } : {}) }).catch((err) => this.thread.turn && this.fail(err));
+      this.server.api('POST', `/session/${this.id}/command`, { command: name, arguments: args, agent: this.agent(), ...(model ? { model } : {}), ...(this.thread.meta.effort ? { variant: this.thread.meta.effort } : {}) }).catch((err) => this.thread.turn && this.fail(err));
       return;
     }
     await this.prompt(text);
@@ -175,10 +188,16 @@ export class OpenCodeDriver {
   }
 
   async compact() {
-    if (!this.server || !this.model) throw new Error('Send a message first');
+    if (!this.server) return this.thread.send({ text: '/compact' });
     this.thread.turnStarted();
-    const slash = this.model.indexOf('/');
-    this.server.api('POST', `/session/${this.id}/summarize`, { providerID: this.model.slice(0, slash), modelID: this.model.slice(slash + 1) }).catch((err) => this.fail(err));
+    this.summarize();
+  }
+
+  summarize() {
+    const model = this.thread.meta.model || this.model || this.thread.meta.running || '';
+    const slash = model.indexOf('/');
+    if (slash < 0) throw new Error('There is nothing to compact yet');
+    this.server.api('POST', `/session/${this.id}/summarize`, { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) }).catch((err) => this.thread.turn && this.fail(err));
   }
 
   async configure() {
@@ -332,6 +351,11 @@ export class OpenCodeDriver {
   }
 }
 
+const COMPACT = [{ name: 'compact', aliases: ['summarize'], note: 'Free up context by summarizing the conversation so far' }];
+
+/** Its "/" commands and skills in the words of Vicar. */
+const commandsFrom = (list) => [...COMPACT, ...(list ?? []).map((c) => ({ name: c.name, note: c.description, hint: c.hints?.length ? '[arguments]' : undefined, skill: c.source === 'skill' }))];
+
 const HANDLERS = {
   'session.status': 'onStatus',
   'session.idle': 'onIdle',
@@ -387,6 +411,16 @@ export const opencode = {
 
   // It has free models that need no account.
   signedIn: async () => true,
+
+  /** A look only: no plugins of the folder run for it. */
+  async commands(cwd) {
+    const server = await serve(cwd, { pure: true });
+    try {
+      return commandsFrom(await server.api('GET', '/command'));
+    } finally {
+      server.close();
+    }
+  },
 
   async models() {
     const server = await serve(os.tmpdir());

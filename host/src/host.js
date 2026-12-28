@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Agents } from './agents/index.js';
+import { withOwn } from './commands.js';
 import { diff } from './git.js';
 import { Store } from './store.js';
 import { PLAN_PREFIX, Thread } from './thread.js';
@@ -51,7 +52,15 @@ export class Host extends EventEmitter {
           def,
         });
       },
+      offers: (thread) => this.offers(thread.meta),
+      models: async ({ meta: { agent } }) => (await this.agents.list()).find((a) => a.id === agent)?.models ?? [],
     };
+  }
+
+  /** The "/" commands of an agent in a folder. One that works on another machine sees none of that folder's own. */
+  async offers({ agent, cwd, via }) {
+    const dir = via ? os.homedir() : path.resolve(expandHome(String(cwd ?? '')) || os.homedir());
+    return (await this.agents.commands?.(agent, dir)) ?? [];
   }
 
   adopt(t) {
@@ -68,6 +77,7 @@ export class Host extends EventEmitter {
     t.on('ask', (item) => this.emit('event', 'ask', { thread: t.id, item }));
     t.on('ended', (e) => this.emit('event', 'ended', { thread: t.id, ...e, reply: lastReply(t) }));
     t.on('untitled', (text) => this.agents.title?.(text).then((title) => title && t.titled(title), (err) => log.debug(`title: ${err.message}`)));
+    t.on('commands', (list) => !t.meta.via && this.agents.offered?.(t.meta.agent, t.meta.cwd, list));
     t.on('limits', (l) => {
       l.agent = t.meta.agent;
       if (this.agents.heard(l)) this.emit('event', 'limits', this.agents.knownLimits());
@@ -134,12 +144,17 @@ export class Host extends EventEmitter {
 
   /** Every method Vicar can call. `client` is its connection (server.js). */
   methods = {
-    hello: async () => ({ version: VERSION, features: ['run'], hostname: os.hostname(), home: os.homedir(), user: os.userInfo().username, platform: process.platform, pid: process.pid, threads: [...this.threads.values()].map((t) => t.summary()), limits: this.agents.knownLimits() }),
+    hello: async () => ({ version: VERSION, features: ['run', 'commands'], hostname: os.hostname(), home: os.homedir(), user: os.userInfo().username, platform: process.platform, pid: process.pid, threads: [...this.threads.values()].map((t) => t.summary()), limits: this.agents.knownLimits() }),
     'agents.list': ({ refresh }) => this.agents.list({ refresh }),
     'agents.limits': ({ refresh }) => this.agents.limits({ refresh }),
     'usage.stats': (p) => this.usage.stats(p),
     /** One answer from a model, as JSON, without a thread: titles, the Souffleur, the memory review. */
     think: (p) => this.agents.think(p),
+    /** What "/" offers: in a thread, or before there is one for an agent and a folder. */
+    'commands.list': async ({ thread, agent, cwd, via }) => {
+      if (thread) return this.get(thread).listCommands();
+      return withOwn(await this.offers({ agent: this.agents.get(agent).id, cwd, via }), { live: false });
+    },
     'folders.list': ({ dir = '~' }) => listFolders(path.resolve('/', expandHome(dir))),
 
     'thread.create': async (p) => {
@@ -177,7 +192,7 @@ export class Host extends EventEmitter {
       return t.summary();
     },
     'thread.get': ({ thread }) => this.get(thread).summary(),
-    'thread.read': ({ thread, ...p }) => ({ ...this.get(thread).read(p), commands: this.get(thread).commands }),
+    'thread.read': ({ thread, ...p }) => this.get(thread).read(p),
     'thread.item': ({ thread, item }) => this.get(thread).items.get(item) ?? null,
     'thread.send': ({ thread, steer, ...msg }) => this.get(thread).send(msg, { steer }),
     'thread.interrupt': ({ thread }) => this.get(thread).interrupt(),

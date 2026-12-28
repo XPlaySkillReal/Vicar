@@ -48,7 +48,6 @@ export class ThreadView {
   constructor(id, ctx) {
     this.id = id;
     this.ctx = ctx;
-    this.commands = [];
     this.panel = null;
     const t = this.thread;
     this.list = new ItemList({ cwd: t?.cwd, act: actions(id, this) });
@@ -71,7 +70,8 @@ export class ThreadView {
       placeholder: '',
       label: tr('Message'),
       tools: [this.model, this.mode, this.plan],
-      commands: () => this.commands,
+      commands: () => ({ thread: id }),
+      menus: { model: () => this.model.click(), effort: () => this.model.click(), rename: () => askRenameThread(id), plan: () => flipPlan(true) },
       mentions: () => ({ machine: this.thread?.machine.id, cwd: this.thread?.cwd, thread: id }),
       earlier: () => saidBefore([...this.list.items.values()]),
       onSend: (msg) => this.send(msg),
@@ -136,7 +136,6 @@ export class ThreadView {
   receive(msg) {
     if (msg.type === 'thread') {
       if (msg.error) return this.list.items.size || clear(this.list.el, h('div.empty', msg.error));
-      this.commands = msg.commands ?? [];
       this.older.hidden = !msg.more;
       this.first = msg.items[0]?.id;
       const wasEmpty = !this.list.items.size;
