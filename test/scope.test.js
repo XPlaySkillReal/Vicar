@@ -194,6 +194,7 @@ test('a session goes without a question only where git vouches for its folder', 
 
   // A machine only reached over SSH, with a clean repository even.
   const box = new RemoteMachine({ id: 'box', label: 'box', host: 'h', username: 'dev', port: 22 }, { local: o.fleet.get('local'), run: async (_id, script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' }) });
+  clearInterval(o.fleet.remotesTimer); // it takes away machines that `vicar remote` does not list
   o.fleet.machines.set('box', box);
   box.start();
   try {
