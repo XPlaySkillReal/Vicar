@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$1" = api ] && cat "${dir}
 const ultraTimes = { tick: 100, soon: 20, settle: 300, poll: 30, retry: 100, silence: 300, tidy: 60_000, deployPoll: 50, health: 700, healthGap: 60, appear: 60_000 };
 
 const { waysOf, isHeld, Deployer } = await import('../src/orchestrator/deploy.js');
-const { ToolRunner, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/tools.js');
+const { ToolRunner, forbidden, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/tools.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { parseActions } = await import('../src/fleet/actions.js');
 
@@ -117,7 +117,7 @@ test('checked, merged and pushed work is deployed without a question, checked an
 test('"do not deploy" wins, whether you say it or the orchestrator knows it from the rules', async () => {
   const { root, live } = repo('held');
   conduct('Said', root); // the orchestrator missed it
-  await say('go, but do not deploy it');
+  await say('go, es soll aber nicht gedeployt werden');
   assert.match((await over('Said')).deployed, /Not deployed, as you wanted/);
   assert.equal(fs.existsSync(path.join(root, 'Said.txt')), true, 'merged all the same');
   conduct('Ruled', root, { deploy: false });
@@ -679,6 +679,13 @@ test('a deployment that cannot be understood is unclear: never the next best way
 test('what is said about deploying', () => {
   for (const t of ['do not deploy', 'fix it, but don’t deploy it', 'Bitte noch nicht deployen', 'Do not push, merge or deploy', 'do not push, merge, or deploy', 'Nichts pushen, deployen oder löschen', 'kein Deployment', 'nicht live bringen', 'without deploying', 'deploy das bitte nicht', 'noch nicht live', 'hold off on deploying', 'I deploy it myself', 'das Deployen mache ich selbst', 'deploy it later']) assert.equal(forbidsDeploy(t), true, t);
   for (const t of ['fix it', 'deploy it without asking', 'do not ask before you deploy', 'do not push the tests, then deploy', 'Der Live-Chart geht nicht, reparier das', 'the publish button does not work', 'npm run deploy --no-verify', '', undefined]) assert.equal(forbidsDeploy(t), false, String(t));
+  // Every form of the verb, and a "no" that comes after it.
+  const no = ['Bau das ein, es soll aber nicht gedeployt werden', 'nicht gedeployed', 'gedeployt wird das noch nicht', 'darf nicht redeployt werden', 'ohne es zu deployen', 'it must not be deployed', 'nicht ausgeliefert', 'soll noch nicht ausgerollt werden', 'ohne es auszurollen', 'nicht auszuliefern', 'Rolle das noch nicht aus', 'liefere es bitte nicht aus', 'Veröffentliche das nicht', 'ausgerollt wird das erst später', 'soll nicht veröffentlicht werden', 'nicht gereleast', 'must not be released', 'should not be rolled out', "shouldn't be rolled out yet", 'no rollout', "don't roll it out", 'must not be taken live', 'it should not be live yet', 'darf nicht live gestellt werden', 'soll nicht livegehen', 'nicht in Produktion', 'not into production', 'weder gepusht noch gedeployt', 'es soll nicht gepusht, gemergt oder ausgeliefert werden', 'neither pushed nor released', 'on production do not roll it out'];
+  assert.deepEqual(no.filter((t) => !forbidsDeploy(t) || wantsDeploy(t)), []);
+  const fine = ['es soll gedeployt werden', 'es wird gedeployt, ohne zu fragen', 'it can be released', 'rolle das aus', 'The rollout page does not load', 'Das Backend liefert nicht alle Zeilen aus der Tabelle', 'the released version does not start', 'Die Release Notes stimmen nicht', 'Die Rolle wird nicht gespeichert'];
+  assert.deepEqual(fine.filter(forbidsDeploy), []);
+  assert.deepEqual(['das kann jetzt gedeployt werden', 'it can be released now', 'es wurde gedeployt', 'wurde es ausgeliefert?', 'das darf nicht gedeployt werden'].map(wantsDeploy), [true, true, false, false, false]);
+  assert.deepEqual(['nicht gemerged', 'nicht gemergt'].map((t) => forbidden(t).merge), [true, true]);
   assert.deepEqual(['deploy it', 'bitte deployen', 'did you deploy it?', 'do not deploy'].map(wantsDeploy), [true, true, false, false]);
   assert.equal(isHeld({ hold: { merge: false }, request: 'nicht deployen' }), true, 'a job from before this version');
   assert.equal(isHeld({ hold: { deploy: false }, request: 'nicht deployen' }), false, 'you said otherwise later');

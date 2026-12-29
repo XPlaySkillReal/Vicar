@@ -616,7 +616,7 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
 }
 
-const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/;
+const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[etd]+\b|\bzusammenf(?:ü|ue)hr/;
 const PUSH = /\b(?:ge)?push(?:e|en|es|ed|ing|st|t)?\b/;
 const NOT = /\b(?:not|don'?t|never|without|no|nicht|kein\w*|ohne|nie|niemals)\b/;
 /** "without asking" forbids nothing. */
@@ -636,9 +636,27 @@ const asksFor = (re, text) => {
 export const wantsPush = (text) => asksFor(PUSH, text);
 export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids(PUSH, text) });
 
+// Two sets of words: what lifts a "no" of yours is narrow, what counts for one
+// is wide, with every form of the verb ("soll nicht gedeployt werden").
 const DEPLOY = /\b(?:re)?deploy\w*/;
 const GO_LIVE = /\bausliefer\w*|\bausrollen\b|\broll(?:ing)? (?:\w+ )?out\b|\bveröffentlich\w*|\bpublish\w*|\breleas(?:e|ing)\b(?! notes)|\b(?:go|going|put|take|bring)\b.*\blive\b|\blive (?:gehen|bringen|stellen|schalten|nehmen|setzen)\b|\bto production\b|\bin produktion (?:bringen|nehmen|geben|stellen)\b/;
-const NOT_DEPLOY = new RegExp(`${NOT.source}|\\b(?:avoid|skip|leave|wait|later|hold off|refrain|warte|später|verzichte\\w*)\\b|\\bich\\b.*\\bselb(?:st|er)\\b|\\bmyself\\b|\\bnichts\\b|\\bcannot\\b|\\b(?:must|should|shall)n'?t\\b`);
+const ANY_DEPLOY = /deploy/;
+const ANY_LIVE = new RegExp(
+  [
+    GO_LIVE.source,
+    /\baus(?:ge|zu)?(?:liefer|roll)\w*/, // ausgeliefert, auszurollen
+    /\broll(?:ed|s|ing)?[ -]?(?:\w+ )?out\b|\brollouts?\b/,
+    /\b(?:ge)?releas(?:e|es|ed|en|ing|t|ter?)\b(?! notes)|\bgepublish\w*/,
+    /\b(?:goes|went|gone|taken|brought|made|be)\b.*\blive\b/,
+    /\blive ?(?:zu ?)?(?:ge(?:gangen|bracht|stellt|schaltet|nommen|setzt|ht)|gehen|bringen|stellen|schalten|nehmen|setzen)\b/,
+    /\b(?:in(?:to)?|to|on|auf) (?:die |der )?(?:production|produktion|prod)\b|\bproduktiv (?:ge|zu |setz|schalt|nehm)\w*/,
+  ]
+    .map((p) => p.source ?? p)
+    .join('|'),
+);
+// The "no" after the verb: "rolle das noch nicht aus", "ausgeliefert wird es nicht".
+const LIVE_NOT = /\b(?:veröffentliche?|release|publishe?|(?:liefere?|rolle?)(?=.*\baus\b))(?: (?:das|dies\w*|es|sie|ihn|die|den|bitte|noch|mal|jetzt|erstmal|auf keinen fall))* (?:nicht|nie|niemals|nichts)\b|\b(?:ausgeliefert|ausgerollt|veröffentlicht|gereleas\w+) (?:wird|werden|soll\w*|darf|dürfen)\b.*\b(?:nicht|nichts|nie|niemals|später)\b/;
+const NOT_DEPLOY = new RegExp(`${NOT.source}|\\b(?:avoid|skip|leave|wait|later|hold off|refrain|warte|später|verzichte\\w*)\\b|\\bich\\b.*\\bselb(?:st|er)\\b|\\bmyself\\b|\\bnichts\\b|\\b(?:cannot|dont|neither|nor|nothing|nobody|weder|niemand|keinesfalls)\\b|\\b(?:must|should|shall|need)n'?t\\b|\\b(?:can|won|is|are)'t\\b`);
 /**
  * Whether you do not want it deployed. In doubt, yes: also at the end of a list
  * ("do not push, merge or deploy"), and in any part of what you said. "Do not
@@ -651,11 +669,14 @@ export function forbidsDeploy(text) {
     .split(/[.;!?\n]|\b(?:aber|but|then|dann|danach|afterwards)\b/)
     .some((part) => {
       const pieces = part.split(',');
-      const negated = (p) => /\bnicht live\b/.test(p) || (DEPLOY.test(p) && NOT_DEPLOY.test(p)) || (GO_LIVE.test(p) && NOT_DEPLOY.test(p.slice(0, p.search(GO_LIVE))));
-      return pieces.some((p, i) => negated(p) || ((DEPLOY.test(p) || GO_LIVE.test(p)) && pieces.slice(0, i).some((q) => NOT_DEPLOY.test(q) && /\b(?:ge)?push|merg|commit|delet|lösch|restart|\bneu ?start/.test(q))));
+      const about = (p) => ANY_DEPLOY.test(p) || ANY_LIVE.test(p);
+      const negated = (p) => /\bnicht live\b/.test(p) || LIVE_NOT.test(p) || (ANY_DEPLOY.test(p) && NOT_DEPLOY.test(p)) || [...p.matchAll(new RegExp(ANY_LIVE, 'g'))].some((m) => NOT_DEPLOY.test(p.slice(0, m.index)));
+      return pieces.some((p, i) => negated(p) || (about(p) && pieces.slice(0, i).some((q) => NOT_DEPLOY.test(q) && /\b(?:ge)?push|merg|commit|delet|lösch|restart|\bneu ?start/.test(q))));
     });
 }
-export const wantsDeploy = (text) => (asksFor(DEPLOY, text) || asksFor(GO_LIVE, text)) && !forbidsDeploy(text);
+/** "Das kann jetzt gedeployt werden" asks for it, "es wurde gedeployt" only tells. */
+const LET_GO = /\b(?:soll|kann|darf|muss|can|may|should|must)\b.*(?:\b(?:ge(?:re)?deploy\w*|ausgeliefert|ausgerollt|veröffentlicht) werden\b|\bbe (?:released|rolled out)\b)/;
+export const wantsDeploy = (text) => (asksFor(DEPLOY, text) || asksFor(GO_LIVE, text) || asksFor(LET_GO, text)) && !forbidsDeploy(text);
 
 /** Whether these words of the user ask for a merge, whatever Vicar thinks of the result. */
 export function wantsMerge(text) {
