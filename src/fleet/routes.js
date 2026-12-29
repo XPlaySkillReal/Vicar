@@ -40,6 +40,15 @@ export function projectRoutes(r, { threadCall, onMachine, actions, worktrees, en
     const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
     return there(machine, (m) => actions.list(m, cwd));
   });
+  // What you answered about deploying this project, and to take it back.
+  r.on('GET', '/api/actions/deploy', (ctx) => {
+    const { machine, cwd } = place({ machine: ctx.query.get('machine'), cwd: ctx.query.get('cwd') });
+    return there(machine, async (m) => ({ said: await actions.saidOfDeploy(m, cwd) }));
+  });
+  r.on('POST', '/api/actions/deploy/forget', (ctx) => {
+    const { machine, cwd } = place(ctx.body ?? {});
+    return there(machine, async (m) => (await actions.forgetDeploy(m, cwd), { ok: true }));
+  });
   // Your own click on the commands as they were shown.
   r.on('POST', '/api/actions/allow', (ctx) => {
     const { machine, cwd } = place(ctx.body ?? {});

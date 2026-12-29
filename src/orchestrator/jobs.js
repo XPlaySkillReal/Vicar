@@ -13,7 +13,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { aboutDeploy, forbidsDeploy } from './words.js';
+import { aboutDeploy, forbidsDeploy, wantsDeploy } from './words.js';
 
 const KEEP = 60; // jobs that are over
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -139,6 +139,7 @@ export class Jobs extends EventEmitter {
       request: String(request).slice(0, 6000),
       grant: { merge }, // what you said yes to
       hold: { merge: Boolean(hold.merge), push: Boolean(hold.push), deploy: Boolean(hold.deploy) || about?.how === 'no' }, // what you do not want done by itself
+      wanted: source === 'user' && wantsDeploy(request), // you asked for the deployment yourself
       items: [],
       needs: [],
       wakes: [],

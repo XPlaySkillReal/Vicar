@@ -119,6 +119,11 @@ before(async () => {
   const prompt = { id: 'p_1', title: 'One', target: 'auto', tags: [], status: 'draft', createdAt: 1, updatedAt: 1, revisions: [{ rev: 1, ts: 1, text: 'one', kind: 'enhance', input: 'one' }, { rev: 2, ts: 2, text: 'one two', kind: 'edit', from: 1 }] };
   fs.mkdirSync(path.join(process.env.VICAR_DATA_DIR, 'souffleur'), { recursive: true });
   fs.writeFileSync(path.join(process.env.VICAR_DATA_DIR, 'souffleur', 'prompts.json'), JSON.stringify({ items: [prompt] }));
+  // For the test with the project "pr/shop": what was answered there about deploying it.
+  const { paths } = await import('../src/config.js');
+  const shop = path.join(fs.realpathSync(dir), 'pr', 'shop');
+  fs.mkdirSync(path.dirname(paths.actions), { recursive: true });
+  fs.writeFileSync(paths.actions, JSON.stringify([{ machineId: 'local', project: shop, commands: [], deploy: 'make wrong', healthOf: { x: 'https://shop.example.com/health' } }]));
   v = await startVicar(world);
   b = await browser();
   await b.go(v.url);
@@ -455,6 +460,10 @@ test('from a new copy with its setup to a pull request', opts, async () => {
   await click('Project commands');
   await until(() => b.ev(`document.querySelectorAll('.act-row').length === 2`));
   if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'commands.png'));
+  // What was answered about deploying, and taking it back.
+  await until(() => b.ev(`/make wrong[\\s\\S]*shop\\.example\\.com/.test(document.querySelector('.dialog').innerText)`));
+  await click('Forget these answers', "document.querySelector('.dialog')");
+  await until(() => b.ev(`!document.querySelector('.dialog').innerText.includes('make wrong')`));
   await b.ev(`document.querySelectorAll('.act-row button')[1].click()`);
   await click('Allow and run', "document.querySelector('.dialog')");
   await until(async () => (await chat()).includes('Greet'));

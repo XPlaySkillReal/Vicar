@@ -49,7 +49,9 @@ export function askActions(id) {
   const t = findThread(id);
   if (!t) return;
   const list = h('div.act-list', h('p.faint', tr('Loading…')));
-  const close = dialog(tr('Project commands'), list, { submit: null, cancel: tr('Close'), onSubmit: () => {} });
+  const said = h('div');
+  showDeploy(said, placeOf(t));
+  const close = dialog(tr('Project commands'), [list, said], { submit: null, cancel: tr('Close'), onSubmit: () => {} });
   loadActions(placeOf(t)).then(
     (actions) =>
       clear(
@@ -65,6 +67,22 @@ export function askActions(id) {
           : h('div', h('p', tr('This project has none yet. Put a file .vicar.json at its top, for example:')), h('pre.out', EXAMPLE)),
       ),
     (err) => clear(list, h('p.close-warn', err.message)),
+  );
+}
+
+/** What you answered when Ultra asked how the project is deployed, and a way to take it back. */
+async function showDeploy(el, place) {
+  const { said } = await get(`/api/actions/deploy?${new URLSearchParams(place)}`).catch(() => ({}));
+  if (!said) return clear(el);
+  const forget = h('button.btn.small', { type: 'button', onclick: () => ((forget.disabled = true), post('/api/actions/deploy/forget', place).catch(toastError).then(() => showDeploy(el, place))) }, tr('Forget these answers'));
+  clear(
+    el,
+    h('p', h('strong', tr('What you said about deploying'))),
+    said.never ? h('p', tr('This project is not deployed')) : null,
+    said.command ? h('p', tr('Deploy with: {command}', { command: said.command })) : null,
+    said.health.map((check) => h('p', check ? tr('Check with: {check}', { check }) : tr('The deployment checks that itself'))),
+    h('p.faint', tr('Without them, Vicar asks again at the next deployment, unless the project says it itself.')),
+    forget,
   );
 }
 

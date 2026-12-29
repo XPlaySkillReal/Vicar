@@ -548,7 +548,7 @@ const IMPL = {
       if (user) ultra.heard(ctx.turnText, { job });
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
       for (const k of go) job.hold[k] = false;
-      if (go.includes('deploy')) job.said = null;
+      if (go.includes('deploy')) Object.assign(job, { said: null, wanted: true });
       if (go.includes('merge')) job.grant.merge = true;
       if (items) {
         ultra.jobs.add(job, items);

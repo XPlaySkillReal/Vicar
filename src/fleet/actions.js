@@ -144,7 +144,7 @@ export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
     const there = fs.existsSync(file);
-    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, healthOf?, noDeploy?: what you said about deploying it (orchestrator/deploy.js)
+    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, tried?, healthOf?, noDeploy?, noDeployAt?: what you said about deploying it (orchestrator/deploy.js)
     // It was damaged: what you said about deploying is lost, and that must not read as "nothing said".
     if (there && !fs.existsSync(file)) {
       this.allowed = [{ lost: true }];
@@ -155,7 +155,7 @@ export class Actions {
   /** Whether something you said about deploying this project may be lost. */
   unsure(machineId, project) {
     const said = this.of(machineId, project);
-    return this.allowed.some((a) => a.lost) && !said?.deploy && !said?.noDeploy;
+    return this.allowed.some((a) => a.lost) && !said?.deploy && !said?.tried && !said?.noDeploy;
   }
 
   of(machineId, project) {
@@ -163,12 +163,13 @@ export class Actions {
   }
 
   /** { root, project, actions: [{ name, command, onCopy, url, allowed }] } for the project a folder is in. */
-  async list(machine, dir) {
+  async list(machine, dir, { only = null } = {}) {
     if (!dir) throw new Error(tr('Vicar does not know the folder of this session.'));
     const out = await machine.exec(readScript(dir)).catch((err) => {
       throw (err.exitCode ?? err.code) === 3 ? new Error(tr('The folder {dir} is not there.', { dir })) : err;
     });
     const [root, project, ...rest] = out.split(MARK);
+    if (only === 'place') return { root, project };
     const known = new Set(this.of(machine.id, project)?.commands);
     return { root, project, actions: parseActions(rest.join(MARK)).map((a) => ({ ...a, allowed: known.has(hash(a.command)) })) };
   }
@@ -220,12 +221,26 @@ export class Actions {
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 
-  /** What you said about deploying a project: { deploy, healthOf: { [way]: health }, noDeploy }. */
+  /** What you said about deploying a project: { deploy, healthOf: { [way]: health }, noDeploy, noDeployAt }; `noDeployAt` is what .vicar.json declared then, `tried` is a command that failed: only offered. */
   rememberDeploy(machineId, project, said) {
     let entry = this.of(machineId, project);
     if (!entry) this.allowed.push((entry = { machineId, project, commands: [] }));
     Object.assign(entry, said);
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
+  }
+
+  /** The same for you to look at, or null: { command, health: [], never }. Also when the .vicar.json is broken. */
+  async saidOfDeploy(machine, dir) {
+    const { project } = await this.list(machine, dir, { only: 'place' });
+    const { deploy, tried, healthOf = {}, noDeploy } = this.of(machine.id, project) ?? {};
+    const command = deploy ?? tried ?? null;
+    return command || noDeploy || Object.keys(healthOf).length ? { command, health: [...new Set(Object.values(healthOf))], never: Boolean(noDeploy) } : null;
+  }
+
+  /** You take that back: the next deployment asks again. */
+  async forgetDeploy(machine, dir) {
+    const { project } = await this.list(machine, dir, { only: 'place' });
+    if (this.of(machine.id, project)) this.rememberDeploy(machine.id, project, { deploy: undefined, tried: undefined, healthOf: undefined, noDeploy: undefined, noDeployAt: undefined });
   }
 
   /** What to run in a new copy before its agent starts: { setup, note }, `note` for the orchestrator. */

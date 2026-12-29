@@ -54,6 +54,22 @@ const wayKey = ({ command, def = null }) => crypto.createHash('sha256').update(J
 
 export { isHeld };
 
+/**
+ * One look at an address: does it answer? A certificate that nobody vouches
+ * for, as a service at home has it (and Vicar itself), does not mean that it is
+ * down: then "untrusted" is printed, which the report says. Only an address
+ * with a password in it is not tried any further, since that would be sent along.
+ */
+const askAddress = (url) =>
+  [
+    `u=${shQuote(url)}`,
+    'e=$(curl -fsS -o /dev/null -m 10 -- "$u" 2>&1) && exit 0',
+    'c=$?',
+    ...(/^https:\/\/[^/?#]*@/i.test(url) ? [] : ['case $c in 51|60) e=$(curl -kfsS -o /dev/null -m 10 -- "$u" 2>&1) && { printf untrusted; exit 0; }; c=$?;; esac']),
+    'printf "%s\\n" "$e" >&2',
+    'exit $c',
+  ].join('\n');
+
 // --- how a project is deployed -------------------------------------------------------
 
 /**
@@ -99,6 +115,9 @@ export function waysOf(files, locks = []) {
 
 /** Whether nothing about the way changed, and all of it could be read. */
 const sameWay = (a, b) => !a.unclear && !b.unclear && JSON.stringify([a.ways, a.declared, a.none]) === JSON.stringify([b.ways, b.declared, b.none]);
+
+/** You said that the project is not deployed, and it has not declared a way since then. */
+const isNever = (known, after) => Boolean(known.noDeploy) && !(after.declared && after.ways.length && JSON.stringify(after.ways) !== known.noDeployAt);
 
 /** Whole commands in a text that deploy something by their name. One with a gap to fill in is none. */
 function mentioned(text) {
@@ -257,9 +276,9 @@ export class Deployer {
     const same = deploys.every((f) => place.before.files[f] !== null && place.before.files[f] === place.after.files[f]) && sameWay(before, after);
     const unsure = this.ultra.actions.unsure(job.machineId, merged.root) ? tr('What you said about deploying this project was lost.') : null;
     const doubt = [after.unclear ?? before.unclear, unsure, ...this.against(job, kept)].filter(Boolean).join('\n\n');
-    const follow = Boolean(before.declared || after.declared || known.deploy);
+    const follow = Boolean(before.declared || after.declared || known.deploy || known.tried);
     return {
-      ok: merged.trusted && !isHeld(job) && same && !after.none && !known.noDeploy && !doubt,
+      ok: merged.trusted && !isHeld(job) && same && !after.none && !isNever(known, after) && !doubt,
       health: follow ? '' : known.healthOf?.[BY_PUSH], // the health of a command says nothing before that command ran
       carried: kept.map((k) => k.id),
       doubt,
@@ -276,7 +295,7 @@ export class Deployer {
     const { ultra } = this;
     const { merged } = job;
     const end = (why = null) => {
-      job.notDeployed = [why, job.piped].filter(Boolean).join(', ') || null;
+      job.notDeployed = [job.tried ?? why, job.piped].filter(Boolean).join(', ') || null;
       ultra.done(job);
       return `${text} Vicar tells the user with your summary; say nothing more.`;
     };
@@ -303,8 +322,12 @@ export class Deployer {
     const place = await readPlace(machine, merged.root, { commit: merged.commit });
     const [before, after] = [place.before, place.after].map((s) => waysOf(s.files, s.locks));
     const known = this.known(job, merged.root);
-    if (after.none || known.noDeploy) return end();
-    const some = after.ways.length > 0 || Boolean(after.unclear) || Boolean(known.deploy);
+    if (after.none) return end();
+    // What the project declared since is newer than your answer, and so is your word to deploy this.
+    const never = isNever(known, after);
+    job.declares = after.declared && after.ways.length ? JSON.stringify(after.ways) : undefined;
+    if ((never || job.never) && !job.wanted) return end(job.never ? null : tr('Not deployed: you said once that this project is not deployed. Say “deploy it” with a request to change that'));
+    const some = never || after.ways.length > 0 || Boolean(after.unclear) || Boolean(known.deploy ?? known.tried);
     if (merged.trusted !== true) return end(some ? tr('Not deployed: not everything in it passed its check') : null);
     // What must not leave this machine does not go live either.
     if (job.hold?.push && job.target !== null) return end(some ? tr('Not deployed, since it is not pushed') : null);
@@ -317,7 +340,7 @@ export class Deployer {
     if (isDeploying(job) || job.over) return text;
     if (this.inWay(job, merged.root)) return `${text} Another deployment of this project runs; Vicar goes on by itself after it. Say nothing more.`;
 
-    const way = this.clearWay(job, { before, after, known });
+    const way = never || job.anew ? null : this.clearWay(job, { before, after, known });
     const asked = `${text} Before it is deployed the user is asked. Say nothing more.`;
     if (!way) return this.askHow(job, { after, known, why: this.ultra.actions.unsure(job.machineId, merged.root) ? tr('What you said about deploying this project was lost.') : (after.unclear ?? before.unclear) }), asked;
     if (way.health === undefined) return this.askHealth(job, way), asked;
@@ -346,13 +369,15 @@ export class Deployer {
   clearWay(job, { before, after, known }) {
     const find = (list, command) => list.find((w) => w.command === command);
     const only = after.ways.length === 1 ? after.ways[0].command : null;
-    const command = job.deployBy ?? (after.declared && only ? only : (known.deploy ?? only));
+    // What you named once counts next to what the project declares only as one of its ways.
+    const said = after.declared && !find(after.ways, known.deploy) ? null : known.deploy;
+    const command = job.deployBy ?? (after.declared && only ? only : (said ?? (known.tried && !after.declared ? null : only)));
     if (!command) return null;
     const now = find(after.ways, command);
     // Without your word for this very job, all of it has to be clear and as it was before the job.
     if (!job.deployBy && (!sameWay(before, after) || this.ultra.actions.unsure(job.machineId, job.merged.root))) return null;
     const key = wayKey({ command, def: now?.def });
-    return { command, key, health: now?.health ?? known.healthOf?.[key] };
+    return { command, key, health: now?.health ?? known.healthOf?.[key], declared: Boolean(after.declared && now), ownHealth: now?.health !== undefined };
   }
 
   // --- what only you know ---
@@ -362,7 +387,7 @@ export class Deployer {
   }
 
   askHow(job, { after, known, why = null }, said = null) {
-    const commands = [...new Set([said, known.deploy, ...after.ways.map((w) => w.command), job.hint?.command, ...after.offers].filter(isPlain))].slice(0, said ? 1 : 3);
+    const commands = [...new Set([said, known.deploy, known.tried, ...after.ways.map((w) => w.command), job.hint?.command, ...after.offers].filter(isPlain))].slice(0, said ? 1 : 3);
     this.ask(
       job,
       commands.length ? tr('“{title}” is merged. How is the project deployed?', { title: job.title }) : tr('“{title}” is merged. How is the project deployed? Vicar found no way of its own in it.', { title: job.title }),
@@ -373,15 +398,15 @@ export class Deployer {
   }
 
   /** `key` and `command`: the way the answer will be about; without them it is the pipeline of a push. */
-  askHealth(job, { key = BY_PUSH, command = null } = {}, said = null) {
+  askHealth(job, { key = BY_PUSH, command = null, after = null } = {}, said = null) {
     const push = key === BY_PUSH;
     const offers = [said ?? job.hint?.health].filter(isPlain);
     this.ask(
       job,
       tr('“{title}” is merged. How can Vicar see after a deployment that the service runs?', { title: job.title }),
-      [command && tr('Deploy with: {command}', { command }), offers[0], tr('Say an address that has to answer, or a command that has to succeed. Vicar remembers the answer for this project and deploys after it.')].filter(Boolean).join('\n\n'),
-      [...offers.map((health) => [tr('Check with: {check}', { check: health }), { do: 'health', health }]), [push ? tr('The pipeline’s result is enough') : tr('The deployment checks that itself'), { do: 'health', health: '' }], [tr('Not this time'), { do: push ? 'unpushed' : 'skip' }]],
-      { words: 'health', way: { key, command } },
+      [command && tr('Deploy with: {command}', { command }), offers[0], after ? tr('Say an address that has to answer, or a command that has to succeed. Vicar remembers the answer for this project and looks again.') : tr('Say an address that has to answer, or a command that has to succeed. Vicar remembers the answer for this project and deploys after it.')].filter(Boolean).join('\n\n'),
+      [...offers.map((health) => [tr('Check with: {check}', { check: health }), { do: 'health', health }]), [push ? tr('The pipeline’s result is enough') : tr('The deployment checks that itself'), { do: 'health', health: '' }], [tr('Not this time'), after ? { do: 'leave', text: after } : { do: push ? 'unpushed' : 'skip' }]],
+      { words: 'health', way: { key, command, after } }, // `after`: what the report says of the deployment that was before the question
     );
     return `Merged into ${job.merged.into}, but not pushed: the push deploys it, and the user is asked how to check that. Say nothing more.`;
   }
@@ -393,7 +418,7 @@ export class Deployer {
     const where = [job.machineId, job.merged.root];
     const go = () => ultra.finish(job, '');
     if (pick < 0) {
-      if (isHeld(job)) return void (await go()); // your words were "do not"
+      if (isHeld(job) && !need.data.way?.after) return void (await go()); // your words were "do not"
       // Your own words become the choice to confirm: the command is run exactly as it is shown.
       if (need.data.words === true) return this.askHow(job, { after: { ways: [], offers: [] }, known: {} }, words.trim().slice(0, 1000));
       return void this.askHealth(job, need.data.way, words.trim().slice(0, 1000));
@@ -401,14 +426,21 @@ export class Deployer {
     const c = need.data.choices[pick];
     switch (c.do) {
       case 'run':
-        actions.rememberDeploy(...where, { deploy: c.command });
-        job.deployBy = c.command;
+        actions.rememberDeploy(...where, { deploy: c.command, tried: undefined, noDeploy: undefined });
+        Object.assign(job, { deployBy: c.command, anew: false, deploy: null });
         return void (await go());
       case 'health':
         actions.rememberDeploy(...where, { healthOf: { ...this.known(job, job.merged.root).healthOf, [need.data.way.key]: c.health } });
+        if (need.data.way.after) {
+          // It is deployed already: only the look at it is done anew.
+          Object.assign(job.deploy, { state: 'health', health: c.health, startedAt: Date.now(), at: Date.now(), since: null, good: 0 });
+          ultra.jobs.save();
+          return this.later();
+        }
         return void (await go());
       case 'never':
-        actions.rememberDeploy(...where, { noDeploy: true });
+        actions.rememberDeploy(...where, { noDeploy: true, noDeployAt: job.declares, deploy: undefined, tried: undefined });
+        Object.assign(job, { never: true, wanted: false });
         return void (await go());
       case 'grant':
         job.grant.deploy = c.doubts;
@@ -416,7 +448,13 @@ export class Deployer {
       case 'unpushed':
         job.hold = { ...job.hold, push: true };
         return void (await go());
+      case 'how': // another way than the one that failed
+        job.anew = true;
+        return void (await go());
+      case 'check':
+        return void this.askHealth(job, c.way);
       case 'again':
+        if (job.deploy?.command) job.deployBy = job.deploy.command;
         job.deploy = null;
         ultra.jobs.save();
         return void (await go());
@@ -443,11 +481,11 @@ export class Deployer {
     return items.filter((i) => i.action).map((i) => i.id);
   }
 
-  async start(job, machine, { command, health }, { carried, ran }) {
+  async start(job, machine, { command, health, key, declared, ownHealth }, { carried, ran }) {
     const { ultra } = this;
     const { thread } = ultra.fleet.locate(threadOf(job));
     if (!thread) return this.failed(job, tr('Its thread is gone, so there is nothing to run it in.'));
-    const d = { state: 'starting', kind: 'command', command, health, carried, ran, thread: thread.id, boot: this.boot, startedAt: Date.now() };
+    const d = { state: 'starting', kind: 'command', command, health, key, declared, ownHealth, carried, ran, thread: thread.id, boot: this.boot, startedAt: Date.now() };
     job.deploy = d;
     ultra.jobs.save();
     ultra.note('deploy', { job: job.id, folder: job.merged.root, commit: job.merged.commit.slice(0, 12), command });
@@ -618,11 +656,13 @@ export class Deployer {
     if (!d.health) return d.cut ? this.failed(job, tr('It was cut off, so whether it went through is not certain.'), 'health', { unknown: true }) : this.succeeded(job);
     d.since ??= Date.now();
     if (d.good && Date.now() - d.goodAt < this.times.healthGap) return;
-    const script = URL_ONLY.test(d.health) ? `curl -fsS -o /dev/null -m 10 -- ${shQuote(d.health)} 2>&1` : `cd ${shFolder(job.merged.root)} || exit 1\n{ ${d.health}\n} 2>&1`;
-    const error = await machine.exec(script, { timeoutMs: 30_000 }).then(() => null, (err) => err.message || '?');
+    const address = URL_ONLY.test(d.health);
+    const script = address ? askAddress(d.health) : `cd ${shFolder(job.merged.root)} || exit 1\n{ ${d.health}\n} 1>&2`; // what it says is the error, when it fails
+    let untrusted = false;
+    const error = await machine.exec(script, { timeoutMs: 30_000 }).then((out) => ((untrusted = address && out === 'untrusted'), null), (err) => err.message || '?');
     if (job.over || job.deploy !== d) return;
     if (error === null) {
-      this.to(job, { good: d.good + 1, goodAt: Date.now() });
+      this.to(job, { good: d.good + 1, goodAt: Date.now(), untrusted });
       if (d.good < 2) return;
       // It answers, but nothing says that this is the new one.
       return d.cut ? this.failed(job, tr('It was cut off. The service answers, but whether the new version runs is not certain.'), 'health', { unknown: true }) : this.succeeded(job);
@@ -637,9 +677,12 @@ export class Deployer {
     const d = job.deploy;
     if (job.over || !ultra.active) return;
     d.state = d.blind ? 'unknown' : 'done';
+    // One that failed before and works now is remembered again.
+    if (d.kind === 'command' && this.known(job, job.merged.root).tried === d.command) ultra.actions.rememberDeploy(job.machineId, job.merged.root, { deploy: d.command, tried: undefined });
     job.deployed = [
       d.blind ? tr('Pushed for deployment, but Vicar cannot see from here whether the pipeline went through') : d.health ? tr('Deployed, the service runs') : d.kind === 'pipeline' ? tr('Deployed, the pipeline went through') : tr('Deployed, the command checked it'),
       d.blind && d.health ? tr('the service answers') : null,
+      d.untrusted ? tr('its certificate is not trusted, so whether it is valid was not checked') : null,
       d.unrun?.length ? tr('not run besides: {commands}', { commands: d.unrun.join('; ') }) : null,
       job.piped,
       d.restarted ? tr('Vicar restarted meanwhile and is back') : null,
@@ -656,11 +699,20 @@ export class Deployer {
     job.deploy = { ...job.deploy, state: unknown ? 'unknown' : 'failed' };
     const detail = [unknown ? tr('Whether the service runs, and in which version, is not known.') : null, hidden(why).trim().slice(-3000)].filter(Boolean).join('\n\n');
     ultra.note('deployed', { job: job.id, ok: unknown ? null : false, why: detail.slice(0, 500) });
+    const d = job.deploy;
+    // The command you named may be the wrong one: it does not run again for another job without a question.
+    if (d.kind === 'command' && !unknown && at === null && this.known(job, job.merged.root).deploy === d.command) ultra.actions.rememberDeploy(job.machineId, job.merged.root, { deploy: undefined, tried: d.command });
+    const after = unknown ? tr('The deployment failed, the state of the service is not known') : tr('The deployment failed');
+    job.tried = after; // whatever you decide next, unless it goes live after all
+    const key = d.kind === 'pipeline' ? BY_PUSH : d.key;
+    const recheck = at === 'health' && !d.cut && d.health && key && !d.ownHealth;
     const title = tr('“{title}” is merged, but the deployment failed. What now?', { title: job.title });
     this.ask(job, title, detail, [
       ...(at ? [[tr('Look again'), { do: 'look', state: at }]] : []),
-      ...(job.deploy.kind === 'pipeline' ? [] : [[tr('Deploy again'), { do: 'again' }]]),
-      [tr('Leave it as it is'), { do: 'leave', text: unknown ? tr('The deployment failed, the state of the service is not known') : tr('The deployment failed') }],
+      ...(recheck ? [[tr('Check in another way'), { do: 'check', way: { key, command: d.command ?? null, after } }]] : []),
+      ...(d.kind === 'pipeline' ? [] : [[tr('Deploy again'), { do: 'again' }]]),
+      ...(d.kind === 'pipeline' || d.declared ? [] : [[tr('Deploy in another way'), { do: 'how' }]]),
+      [tr('Leave it as it is'), { do: 'leave', text: after }],
     ]);
     if (!ultra.enabled) ultra.progress(`${title}\n\n${detail}`, { spoken: true }); // its question waits until Ultra is on
   }

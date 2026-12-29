@@ -1036,7 +1036,11 @@ export class Supervisor extends EventEmitter {
     if (thread && !about) return;
     const found = aboutDeploy(text);
     if (!found || (way && found.how !== 'no') || (found.how === 'unclear' && (!about || isDeploying(about)))) {
-      if (!about && this.jobs.no && wantsDeploy(text)) (this.jobs.no = null), this.jobs.save();
+      if (!found && wantsDeploy(text) && (about || this.jobs.no)) {
+        if (about) about.wanted = true;
+        else this.jobs.no = null;
+        this.jobs.save();
+      }
       return;
     }
     const said = { text: line(String(text).length > 300 ? found.text : text), at: Date.now() };

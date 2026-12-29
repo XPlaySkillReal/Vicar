@@ -4,9 +4,12 @@
 
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import selfsigned from 'selfsigned';
 import { cleanUp, dir, fakeWorld, startVicar, until } from './app-helpers.js';
 
 const bin = path.join(dir, 'bin');
@@ -407,6 +410,123 @@ test('deploying Vicar restarts it in the middle: the command goes on, and Vicar 
   assert.ok(await told(/Deployed, the service runs, Vicar restarted meanwhile/));
 });
 
+/** A service with a certificate of its own, as Vicar has it: { url, stop }. */
+async function selfSigned() {
+  const { private: key, cert } = await selfsigned.generate([{ name: 'commonName', value: 'test' }], { keySize: 2048 });
+  const server = https.createServer({ key, cert }, (_req, res) => res.end('ok'));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `https://127.0.0.1:${server.address().port}/`, stop: () => (server.closeAllConnections(), new Promise((r) => server.close(r))) };
+}
+
+test('Vicar deploys itself and is looked at by its https address with a self-signed certificate', async () => {
+  const service = await selfSigned();
+  try {
+    const { root, live } = repo('itself-tls', { way: { ...slow, health: service.url } });
+    conduct('Itself TLS', root);
+    await say('go');
+    await until(() => live().length === 1, 12_000);
+    await wait('Itself TLS', 'deploying', (j) => j.state === 'deploying');
+    await v.stop();
+    fs.writeFileSync(`${root}.go`, '');
+    await start();
+    assert.match((await over('Itself TLS')).deployed, /^Deployed, the service runs, its certificate is not trusted.*, Vicar restarted meanwhile/);
+    // The same look on its own: an address with a password is not tried without a valid certificate.
+    const exec = async (script) => (await promisify(execFile)('sh', ['-c', script])).stdout;
+    const at = (health) => look({ state: 'health', health, good: 0 }, { exec });
+    assert.equal((await at(service.url)).state, 'done');
+    const secret = await at(service.url.replace('//', '//me:pw@'));
+    assert.deepEqual([secret.state, /certificate/i.test(secret.needs[0].detail)], ['failed', true]);
+    await service.stop();
+    assert.equal((await at(service.url)).state, 'failed', 'down is down');
+  } finally {
+    await service.stop().catch(() => {});
+  }
+});
+
+test('"this project is not deployed" gives way to your word and to what the project declares later', async () => {
+  const { root, live } = repo('never', { way: null });
+  const run = (title, words = 'go') => (conduct(title, root), say(words));
+  await run('Never 1');
+  await pick(await need('Never 1', /found no way/), /is not deployed/);
+  assert.equal((await over('Never 1')).deployed, null);
+  await run('Never 2');
+  assert.match((await over('Never 2')).deployed, /you said once that this project is not deployed/);
+  await run('Never 3', 'go and deploy it');
+  await pick(await need('Never 3', /How is the project deployed/), /is not deployed/);
+  await over('Never 3');
+  assert.deepEqual(live(), []);
+  put(root, '.vicar.json', JSON.stringify({ actions: [WAY] }));
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'declared');
+  await run('Never 4');
+  assert.match((await over('Never 4')).deployed, /service runs/);
+  assert.equal(live().length, 1);
+});
+
+test('several declared ways, and none is wanted: that answer stays until the declaration changes', async () => {
+  const { root, live } = repo('two-ways', { way: null, files: { '.vicar.json': JSON.stringify({ actions: [WAY, { ...WAY, name: 'B', command: 'sh live.sh b' }] }) } });
+  conduct('Two 1', root);
+  await say('go');
+  await pick(await need('Two 1', /How is the project deployed/), /is not deployed/);
+  await over('Two 1');
+  conduct('Two 2', root);
+  await say('go');
+  assert.match((await over('Two 2')).deployed, /you said once/);
+  assert.deepEqual(live(), []);
+});
+
+test('a wrong command and a wrong check can be corrected, and a failed command does not run again unasked', async () => {
+  const { root, live } = repo('typo', { way: null, files: { 'README.md': 'Run `sh deploy.sh` or `sh ./deploy.sh`.\n' } });
+  const answers = async (title, n, words, first) => {
+    play.orchestrator = async ({ text, tool }) => /User: use/.test(text) && void (await tool('job', { need: n.id, answer: words }));
+    await say(`use ${words}`);
+    await pick(await wait(title, words, (j) => j.needs.find((x) => x.options[0] === `${first}: ${words}`)), new RegExp(`^${first}`));
+  };
+  conduct('Typo', root);
+  await say('go');
+  await pick(await need('Typo', /How is/), /sh deploy\.sh$/);
+  await pick(await need('Typo', /see after/), /checks that itself/);
+  let n = await need('Typo', /deployment failed/);
+  await pick(n, /Leave it/);
+  assert.match((await over('Typo')).deployed, /The deployment failed/);
+  conduct('Typo 2', root);
+  await say('go');
+  n = await need('Typo 2', /How is/);
+  assert.equal(n.options[0], 'Deploy with: sh deploy.sh', 'only offered');
+  await pick(n, /sh deploy\.sh$/);
+  await pick(await need('Typo 2', /deployment failed/), /Deploy in another way/);
+  await answers('Typo 2', await need('Typo 2', /How is/), 'sh live.sh', 'Deploy with');
+  await answers('Typo 2', await need('Typo 2', /see after/), 'test -e ../nowhere', 'Check with');
+  n = await need('Typo 2', /deployment failed/);
+  assert.equal(live().length, 1);
+  await pick(n, /Check in another way/);
+  await answers('Typo 2', await need('Typo 2', /see after/), HEALTH, 'Check with');
+  assert.match((await over('Typo 2')).deployed, /service runs/);
+  assert.equal(live().length, 1, 'only looked at anew');
+  conduct('Typo 3', root);
+  await say('go');
+  assert.match((await over('Typo 3')).deployed, /service runs/);
+  assert.equal(live().length, 2, 'both answers are remembered');
+  // What never fails can be taken back as well.
+  const place = { machine: 'local', cwd: root };
+  const said = async () => (await v.api('GET', `/api/actions/deploy?${new URLSearchParams(place)}`)).body.said;
+  assert.equal((await said()).command, 'sh live.sh');
+  assert.ok((await said()).health.includes(HEALTH));
+  assert.equal((await v.api('POST', '/api/actions/deploy/forget', place)).status, 200);
+  assert.equal(await said(), null);
+  conduct('Typo 4', root);
+  await say('go');
+  await pick(await need('Typo 4', /How is/), /Not this time/);
+  await over('Typo 4');
+  assert.equal(live().length, 2);
+});
+
+test('the check of a pipeline can be corrected after it failed', async () => {
+  const r = await look({ kind: 'pipeline', state: 'health', health: 'h', good: 0 }, { exec: async () => assert.fail('down') });
+  assert.ok(labels(r).includes('Check in another way'));
+  assert.deepEqual(r.needs[0].data.choices.find((c) => c.do === 'check').way.key, 'push');
+});
+
 test('nothing is merged into the folder while a deployment runs there, and none begins during a merge', async () => {
   const { root, live, there } = repo('shared', { way: { ...WAY, command: 'sh live.sh; ls > ../shared.saw; while [ ! -e ../shared.go ]; do sleep 0.05; done; ls >> ../shared.saw; test -e ../shared.fine' }, remote: true });
   const merged = (title) => fs.existsSync(path.join(root, `${title}.txt`));
@@ -740,7 +860,7 @@ async function look(d, { items = {}, exec = async () => '', times = {}, status =
   };
   const machine = status && { status, label: 'box', call, exec };
   const j = { title: 'X', items: [], merged: { root: '/srv/x', commit: 'a'.repeat(40), into: 'main' }, over: null, deploy: { kind: 'command', command: 'c', startedAt: 1000, boot: 'before', ...d } };
-  const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, jobs: { items: [j], open: () => (j.over ? [] : [j]), save() {}, went() {}, need: (_j, n) => out.needs.push(n) } };
+  const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, actions: { of: () => null, rememberDeploy() {} }, jobs: { items: [j], open: () => (j.over ? [] : [j]), save() {}, went() {}, need: (_j, n) => out.needs.push(n) } };
   const deployer = new Deployer({ ultra, times: { healthGap: 0, health: 0, deployPoll: 60_000, ...times } });
   for (let i = 0; i < rounds && !j.over && j.deploy && !out.needs.length; i++) await deployer.go(j);
   deployer.stop();

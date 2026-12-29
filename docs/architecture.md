@@ -249,7 +249,7 @@ Files you attach to a prompt (a screenshot, a log, a spec) reach an agent as a f
 | `history/` | all tasks with their answers and the conversation, one file per month |
 | `worktrees.json` | the copies of projects Vicar made for threads |
 | `projects.json` | which project each folder belongs to, per machine |
-| `actions.json` | which project commands you allowed, as SHA-256 per machine and project |
+| `actions.json` | which project commands you allowed, as SHA-256 per machine and project, and what you answered about checking and deploying it |
 | `jobs.json` | the jobs of Ultra with their evidence and open decisions, and which threads it leaves alone |
 | `remote/` | machines whose agents run here: keys and host keys |
 | `transcript.json` | the conversation with the orchestrator, the last 200 entries |
