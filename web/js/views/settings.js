@@ -8,7 +8,7 @@ import { saveSettings, applyTheme } from '../main.js';
 import { toast, toastError } from '../toast.js';
 import { dialog } from '../dialog.js';
 import { copy } from '../clipboard.js';
-import { checkDesktopUpdate, inDesktopApp, installDesktopUpdate } from '../desktop.js';
+import { checkDesktopUpdate, inDesktopApp, installDesktopUpdate, staySignedIn, staysSignedIn } from '../desktop.js';
 import { checkPhoneUpdate, inAndroidApp } from '../phone-app.js';
 import { ownZone } from '../clock.js';
 import { addRemote, removeRemote, testRemote } from './remote-machine.js';
@@ -21,7 +21,7 @@ const SECTIONS = [
   ['voice', 'Voice'],
   ['notifications', 'Notifications'],
   ['phone', 'Phone app'],
-  ...(inDesktopApp ? [['desktop', 'Desktop app']] : []),
+  ['desktop', 'Desktop app'],
   ['appearance', 'Appearance'],
   ['security', 'Security'],
 ];
@@ -47,10 +47,13 @@ const USES = {
   voice: ['settings', 'voice'],
   notifications: ['settings'],
   phone: ['devices', 'phoneUpdate'],
-  desktop: ['desktopUpdate'],
+  desktop: ['desktopUpdate', 'devices'],
   appearance: ['settings'],
   security: [],
 };
+
+/** An entry among the paired devices that is a PC with the desktop app. */
+const isDesktop = (d) => d.platform === 'linux';
 
 const percent = (p) => Math.min(100, Math.round((p.done / p.total) * 100));
 const megabytes = (p) => ({ done: Math.round(p.done / 1e6), total: Math.round(p.total / 1e6) });
@@ -116,7 +119,6 @@ class SettingsModal {
     ];
     document.body.append(this.backdrop);
     this.show(section);
-    if (section === 'desktop') checkDesktopUpdate();
     if (section === 'phone') checkPhoneUpdate();
     this.refreshMachines();
   }
@@ -139,6 +141,7 @@ class SettingsModal {
     this.nav.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
     this.title.textContent = tr(SECTIONS.find(([id]) => id === section)?.[1] ?? '');
     this.render();
+    if (section === 'desktop' && !inApp) checkDesktopUpdate({ force: !inDesktopApp });
   }
 
   renderSoon() {
@@ -861,32 +864,94 @@ class SettingsModal {
 
   // ------------------------------------------------------------ desktop app
   render_desktop() {
+    const apps = this.desktopApps();
+    if (inApp) return apps ?? h('p', tr('No PC with the desktop app is signed in.'));
+    if (!inDesktopApp) return [this.desktopInstall(), apps];
     const u = state.desktopUpdate ?? {};
     const check = h('button.btn', { type: 'button', disabled: Boolean(u.checking || u.busy), onclick: () => checkDesktopUpdate({ force: true }) }, u.checking ? h('span.spin') : icon('refresh'), u.checking ? tr('Checking…') : tr('Check for updates'));
     const error = u.error ? h('div.callout.bad', { role: 'alert' }, u.error) : null;
     const installed = u.installed ? h('p.muted', tr('Installed: version {version}', { version: u.installed })) : null;
     if (!u.available) {
-      const text = u.newest ? tr('Vicar is up to date.') : u.command ? tr('This Vicar has no desktop app to hand out yet.') : null;
-      return [h('div.section', text ? h('h2', text) : null, installed), error, check];
+      const text = u.newest ? tr('Vicar is up to date.') : u.newest === null ? tr('This Vicar has no desktop app to hand out yet.') : null;
+      return [h('div.section', text ? h('h2', text) : null, installed), error, check, apps];
     }
     return [
       h('div.section', h('h2', tr('Version {version} is available', { version: u.newest })), installed),
       error,
       u.byItself
         ? [
-            h('p', tr('Vicar downloads it, restarts and asks for your app password. Your agents keep working in the meantime.')),
+            h('p', staysSignedIn ? tr('Vicar downloads it and restarts. You stay signed in, and your agents keep working in the meantime.') : tr('Vicar downloads it and restarts. This time it still asks for the app password and maybe your Vicar password; later updates ask for neither. Your agents keep working in the meantime.')),
             h('div.row', h('button.btn.primary', { type: 'button', disabled: Boolean(u.busy), onclick: installDesktopUpdate }, u.busy ? h('span.spin') : icon('download'), u.busy ? tr('Updating…') : tr('Update and restart')), u.busy ? null : check),
           ]
         : null,
       // The app cannot do it itself, or it just did not work.
-      u.command && (!u.byItself || u.error)
-        ? [
-            h('p', u.byItself ? tr('You can also update in a terminal on this PC. Then close Vicar and open it again:') : tr('This version cannot update itself yet. Run this once in a terminal on this PC, then close Vicar and open it again. From then on there is a button here.')),
-            h('code.pubkey', u.command),
-            h('div.row', { style: { marginTop: '8px' } }, h('button.btn', { type: 'button', onclick: () => copy(u.command) }, icon('copy'), tr('Copy')), u.byItself ? null : check),
-          ]
+      !u.byItself || u.error
+        ? [h('p', u.byItself ? tr('You can also update with the installer:') : tr('This version cannot update itself yet, so run the installer once. From then on there is a button here.')), this.installerSteps(u), u.byItself ? null : check]
         : null,
+      apps,
     ];
+  }
+
+  /** In a browser: get the app onto this PC. */
+  desktopInstall() {
+    const u = state.desktopUpdate ?? {};
+    const steps = u.newest ? this.installerSteps(u) : u.error ? h('div.callout.bad', { role: 'alert' }, u.error) : u.newest === undefined ? h('p.hint', tr('Loading…')) : h('p', tr('This Vicar has no desktop app to hand out yet.'));
+    return h('div.section', h('h2', tr('Vicar on your Linux PC')), h('p', tr('Vicar in a window of its own, behind a password, for Linux on x86_64.')), steps);
+  }
+
+  installerSteps(u) {
+    if (!u.installer) return u.secure ? null : h('p', tr('The desktop app only connects over https. Open this page over https first.'));
+    const command = `sh ~/Downloads/${u.installer}`;
+    return h(
+      'ol.pair-steps',
+      h('li', h('a.btn.primary', { href: '/api/app/desktop/installer' }, icon('download'), tr('Download the installer'))),
+      h(
+        'li',
+        tr('Run it in a terminal on this PC. If your downloads go to another folder, change the path.'),
+        h('code.pubkey', command),
+        h('button.btn', { type: 'button', style: { marginTop: '8px' }, onclick: () => copy(command) }, icon('copy'), tr('Copy')),
+      ),
+      h('li', tr('Close Vicar if it is open as an app, and start it from the application menu.')),
+    );
+  }
+
+  /** The PCs whose app signs in by itself, and the way to end that. */
+  desktopApps() {
+    const list = (state.devices ?? []).filter(isDesktop);
+    if (!list.length) return null;
+    return h(
+      'div.section',
+      { style: { marginTop: '28px' } },
+      h('h2', tr('PCs that stay signed in')),
+      h('p', tr('The app on them signs in to Vicar by itself after a restart. Remove a PC you no longer use or have lost.')),
+      h(
+        'div.device-list',
+        list.map((d) =>
+          h(
+            'div.device-row',
+            h(
+              'div.device-head',
+              h('div.grow', h('div.t', d.name), h('div.d', tr('signed in {when}', { when: timeAgo(d.created) }))),
+              h(
+                'button.icon-btn',
+                {
+                  type: 'button',
+                  title: tr('Remove {name}', { name: d.name }),
+                  'aria-label': tr('Remove {name}', { name: d.name }),
+                  onclick: () =>
+                    dialog(tr('Remove PC'), h('p', tr('Remove {name}? The app there is signed out at once and needs your Vicar password again.', { name: d.name })), {
+                      submit: tr('Remove'),
+                      danger: true,
+                      onSubmit: () => del(`/api/devices/${d.id}`),
+                    }),
+                },
+                icon('trash'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // ------------------------------------------------------------ notifications
@@ -933,7 +998,7 @@ class SettingsModal {
 
   // ------------------------------------------------------------ phone app
   render_phone() {
-    const list = state.devices ?? [];
+    const list = (state.devices ?? []).filter((d) => !isDesktop(d));
     if (!inApp && this.appInfo === undefined) {
       this.appInfo = null;
       get('/api/app')
@@ -1095,7 +1160,7 @@ class SettingsModal {
   /** A phone that was just paired closes the code. */
   onDevices(list) {
     if (!this.pairing) return;
-    const fresh = (list ?? []).find((d) => !this.pairing.devicesBefore.includes(d.id));
+    const fresh = (list ?? []).find((d) => !isDesktop(d) && !this.pairing.devicesBefore.includes(d.id));
     if (!fresh) return;
     this.pairing = null;
     toast(tr('{name} is paired.', { name: fresh.name }));
@@ -1214,11 +1279,12 @@ class SettingsModal {
 
   signOutEverywhere() {
     const phones = h('input', { type: 'checkbox', checked: true });
-    dialog(tr('Sign out everywhere'), h('div', h('p', tr('All other browsers have to sign in again.')), h('label.row', { style: { gap: '8px' } }, phones, tr('Unpair all phones too'))), {
+    dialog(tr('Sign out everywhere'), h('div', h('p', tr('All other browsers and desktop apps have to sign in again.')), h('label.row', { style: { gap: '8px' } }, phones, tr('Unpair all phones too'))), {
       submit: tr('Sign out everywhere'),
       danger: true,
       onSubmit: async () => {
         await post('/api/logout-everywhere', { phones: phones.checked });
+        staySignedIn();
         toast(tr('Signed out everywhere else.'));
       },
     });
@@ -1245,7 +1311,7 @@ class SettingsModal {
       this.certificateNote(),
       h(
         'div.callout',
-        tr('Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys. After a restart, Vicar stays locked until you sign in, or a paired phone opens it with its own key.'),
+        tr('Your password never leaves this server and is not stored. It derives the key (scrypt) that encrypts the vault with AES-256-GCM: SSH keys, passwords, host keys. After a restart, Vicar stays locked until you sign in, or a paired phone or desktop app opens it with its own key.'),
       ),
       h(
         'form',
@@ -1255,6 +1321,7 @@ class SettingsModal {
             ev.preventDefault();
             try {
               await post('/api/password', { current: cur.value, next: next.value, phones: phones.checked });
+              staySignedIn();
               clear(msg, h('div.callout', tr('Password changed. Other devices were signed out.')));
               cur.value = next.value = '';
             } catch (err) {

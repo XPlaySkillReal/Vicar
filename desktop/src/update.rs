@@ -3,16 +3,18 @@
 //! vouched for like the page: by the pinned certificate.
 
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use gtk::{gio, glib};
 use soup::prelude::*;
+use zeroize::Zeroizing;
 
 use crate::tr;
 
@@ -21,6 +23,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Asked at the start: once the file is replaced, the system no longer names it.
 static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
 static RESTART: AtomicBool = AtomicBool::new(false);
+type Key = Zeroizing<[u8; 32]>;
+/// The vault's key on its way to the new program.
+static KEY: Mutex<Option<Key>> = Mutex::new(None);
+/// Names the pipe the new program finds it in. The number is no secret.
+const KEY_FD: &str = "VICAR_DESKTOP_KEY_FD";
 
 pub fn remember_program() {
     if let Ok(path) = std::env::current_exe() {
@@ -28,16 +35,69 @@ pub fn remember_program() {
     }
 }
 
-pub fn restart_after_exit() {
+/// The app was unlocked when you pressed the button, so the new version may
+/// open the same vault without asking for the password again.
+pub fn restart_after_exit(key: Key) {
+    if let Ok(mut slot) = KEY.lock() {
+        *slot = Some(key);
+    }
     RESTART.store(true, Ordering::Relaxed);
 }
 
 /// The last thing `main` does. Only returns if there is nothing to start.
 pub fn start_new_program() {
     if let (true, Some(program)) = (RESTART.load(Ordering::Relaxed), PROGRAM.get()) {
-        let error = Command::new(program).exec();
+        let mut command = Command::new(program);
+        // Without the pipe it only asks for the password.
+        let pipe = KEY.lock().ok().and_then(|mut key| key.take()).and_then(|key| into_pipe(&key).ok());
+        if let Some(pipe) = &pipe {
+            command.env(KEY_FD, pipe.as_raw_fd().to_string());
+        }
+        let error = command.exec();
         eprintln!("vicar-desktop: cannot start the new version: {error}");
     }
+}
+
+/// The key in a pipe: it lives in the kernel's memory only and can be read
+/// once. The end to read from survives `exec`, the other one is closed.
+fn into_pipe(key: &Key) -> std::io::Result<fs::File> {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for both ends; each then has exactly one owner.
+    let (read, mut write) = unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1]))
+    };
+    write.write_all(key.as_slice())?;
+    // SAFETY: a plain system call on a descriptor this function owns.
+    if unsafe { libc::fcntl(read.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(read)
+}
+
+/// The key the program before this one left, if this start is an update. To be
+/// called before anything else is started, which would inherit the pipe.
+pub fn take_key() -> Option<Key> {
+    let fd = std::env::var(KEY_FD).ok()?;
+    std::env::remove_var(KEY_FD);
+    from_pipe(fd.parse().ok().filter(|fd| *fd > 2)?)
+}
+
+fn from_pipe(fd: i32) -> Option<Key> {
+    // SAFETY: only asks whether the descriptor is open.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return None;
+    }
+    // SAFETY: open, and named by whoever started this program as ours to take.
+    let mut pipe = unsafe { fs::File::from_raw_fd(fd) };
+    if !pipe.metadata().ok()?.file_type().is_fifo() {
+        return None;
+    }
+    let mut key = Zeroizing::new([0; 32]);
+    pipe.read_exact(key.as_mut_slice()).ok()?;
+    Some(key)
 }
 
 /// A build Vicar hands out (`src/desktop.js`).
@@ -67,13 +127,14 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// The newer build from Vicar at `home`, complete and unchanged.
 pub async fn fetch(home: &str, cookies: &str, pin: Option<&gio::TlsCertificate>) -> Result<Program, String> {
     let session = soup::Session::builder().timeout(30).build();
-    let answer = get(&session, &format!("{home}/api/app/desktop"), cookies, pin).await?;
+    let cookies = ("Cookie", cookies);
+    let answer = ask(&session, "GET", &format!("{home}/api/app/desktop"), cookies, None, pin).await?.0;
     let offer: Offer = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
     let build = offer
         .version
         .filter(|b| offer.arch == std::env::consts::ARCH && newer(&b.name, VERSION))
         .ok_or_else(|| tr("Vicar has no newer version for this PC.", "Vicar hat keine neuere Version für diesen PC."))?;
-    let bytes = get(&session, &format!("{home}/api/app/desktop/program"), cookies, pin).await?;
+    let bytes = ask(&session, "GET", &format!("{home}/api/app/desktop/program"), cookies, None, pin).await?.0;
     let sum = glib::compute_checksum_for_bytes(glib::ChecksumType::Sha256, &bytes);
     if sum.as_deref() != Some(build.sha256.as_str()) {
         return Err(tr("The download arrived damaged.", "Der Download kam beschädigt an.").into());
@@ -81,11 +142,26 @@ pub async fn fetch(home: &str, cookies: &str, pin: Option<&gio::TlsCertificate>)
     Ok(Program { version: build.name, bytes })
 }
 
-async fn get(session: &soup::Session, url: &str, cookies: &str, pin: Option<&gio::TlsCertificate>) -> Result<glib::Bytes, String> {
-    let message = soup::Message::new("GET", url).map_err(|e| e.to_string())?;
+/// Vicar no longer takes this sign-in.
+pub const SIGNED_OUT: &str = "HTTP 401";
+
+/// One request to Vicar, `who` being the header that signs it. Gives the body
+/// and the `Set-Cookie` lines of an answer with status 200.
+pub async fn ask(
+    session: &soup::Session,
+    method: &str,
+    url: &str,
+    who: (&str, &str),
+    json: Option<String>,
+    pin: Option<&gio::TlsCertificate>,
+) -> Result<(glib::Bytes, Vec<String>), String> {
+    let message = soup::Message::new(method, url).map_err(|e| e.to_string())?;
     message.set_flags(soup::MessageFlags::NO_REDIRECT);
     if let Some(headers) = message.request_headers() {
-        headers.append("Cookie", cookies);
+        headers.append(who.0, who.1);
+    }
+    if let Some(json) = json {
+        message.set_request_body_from_bytes(Some("application/json"), Some(&glib::Bytes::from_owned(json.into_bytes())));
     }
     if let Some(pin) = pin.cloned() {
         message.connect_accept_certificate(move |_, cert, _| cert.is_same(&pin));
@@ -96,7 +172,17 @@ async fn get(session: &soup::Session, url: &str, cookies: &str, pin: Option<&gio
         return Err(tr("Vicar's certificate has changed.", "Vicars Zertifikat hat sich geändert.").into());
     }
     match message.status_code() {
-        200 => Ok(body),
+        200 => {
+            let mut cookies = Vec::new();
+            if let Some(headers) = message.response_headers() {
+                headers.foreach(|name, value| {
+                    if name.eq_ignore_ascii_case("set-cookie") {
+                        cookies.push(value.to_string());
+                    }
+                });
+            }
+            Ok((body, cookies))
+        }
         code => Err(format!("HTTP {code}")),
     }
 }
@@ -135,8 +221,8 @@ fn starts(program: &Path, version: &str) -> Result<(), String> {
     Err(format!(
         "{} {}",
         tr(
-            "The new version does not start on this PC, so the old one stays. Running the install command again adds what is missing.",
-            "Die neue Version startet auf diesem PC nicht, deshalb bleibt die alte. Der Installationsbefehl ergänzt, was fehlt.",
+            "The new version does not start on this PC, so the old one stays. The installer adds what is missing.",
+            "Die neue Version startet auf diesem PC nicht, deshalb bleibt die alte. Der Installer ergänzt, was fehlt.",
         ),
         why.trim()
     ))
@@ -153,6 +239,17 @@ mod tests {
         for (offered, installed) in [("0.3.0", "0.3.0"), ("0.2.9", "0.3.0"), ("", "0.3.0"), ("1.x.0", "0.3.0")] {
             assert!(!newer(offered, installed), "{offered}");
         }
+    }
+
+    #[test]
+    fn the_key_goes_through_the_pipe_once() {
+        use std::os::fd::IntoRawFd;
+        let key = Zeroizing::new([42; 32]);
+        let fd = into_pipe(&key).unwrap().into_raw_fd();
+        assert_eq!(from_pipe(fd).as_deref(), Some(&[42; 32]));
+        // Not a pipe, or too short: then the app asks for the password.
+        assert!(from_pipe(fs::File::open("/dev/null").unwrap().into_raw_fd()).is_none());
+        assert!(from_pipe(1_000_000).is_none());
     }
 
     #[test]

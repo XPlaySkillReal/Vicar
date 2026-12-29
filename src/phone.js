@@ -48,7 +48,7 @@ export function apkVersion(apk) {
   }
 }
 
-export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls, vault, kept = () => false }) {
+export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls, vault, kept = () => false }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
   function deviceList() {
@@ -74,6 +74,8 @@ export function setupPhones({ r, devices, notifier, auth, fleet, orchestrator, h
   // Not from a phone: a stolen one could let others in that stay when it is unpaired.
   r.on('POST', '/api/devices/pairing', (ctx) => {
     if (ctx.device) throw httpError(403, tr('Show the code in a browser you signed in to, or type the Vicar password on the new phone.'));
+    // The same goes for a desktop app, which stays signed in: there the password shows it is you.
+    if (ctx.desktop) passwordFirst(ctx);
     const { code, expires } = devices.newPairingCode();
     return { code, expires, fingerprint: fingerprint(), addresses: addresses(ctx) };
   });

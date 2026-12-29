@@ -1,4 +1,4 @@
-import { watchDesktopUpdate } from './desktop.js';
+import { signInAgain, staySignedIn, watchDesktopUpdate } from './desktop.js';
 import { watchPhoneUpdate } from './phone-app.js';
 import { headline } from './headline.js';
 import { ownZone } from './clock.js';
@@ -180,6 +180,7 @@ async function enterApp() {
   window.addEventListener('hashchange', route);
   route();
   installShortcuts();
+  staySignedIn();
   watchDesktopUpdate();
   watchPhoneUpdate();
   // The first gesture anywhere unlocks audio playback.
@@ -509,7 +510,7 @@ async function start() {
     const st = await get('/api/status');
     useLanguage(st.language);
     if (!st.setup) return showSetup();
-    if (!st.authenticated) return showLogin();
+    if (!st.authenticated && !(await signInAgain())) return showLogin();
     await enterApp();
   } catch (err) {
     if (err.status === 401) return showLogin();

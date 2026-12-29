@@ -14,6 +14,7 @@ use javascriptcore::ValueExt;
 use webkit2gtk::*;
 // Both globs have a SettingsExt; WebKit's is the one meant here.
 use webkit2gtk::SettingsExt;
+use zeroize::Zeroizing;
 
 use crate::tr;
 use crate::update;
@@ -26,6 +27,8 @@ const RESTORED: &str = "vicar-desktop.restored";
 const NOTIFY: &str = "vicarNotify";
 /// The message handler behind `window.vicarDesktop.update()`.
 const UPDATE: &str = "vicarUpdate";
+/// The one behind `window.vicarDesktop.pair()` and `.signIn()`.
+const SIGN_IN: &str = "vicarSignIn";
 /// The app action a click on a notification runs, with its tag.
 pub const NOTE_ACTION: &str = "open-notification";
 
@@ -45,6 +48,8 @@ pub struct Session {
     notes: RefCell<HashSet<String>>,
     ended: Cell<bool>,
     updating: Cell<bool>,
+    /// A token or a session is being fetched.
+    signing_in: Cell<bool>,
     network_watch: RefCell<Option<glib::SignalHandlerId>>,
 }
 
@@ -80,6 +85,7 @@ impl Session {
             notes: RefCell::default(),
             ended: Cell::new(false),
             updating: Cell::new(false),
+            signing_in: Cell::new(false),
             network_watch: RefCell::default(),
         });
         session.connect();
@@ -107,6 +113,14 @@ impl Session {
             let update = on(|s| s.update());
             content.connect_script_message_received(Some(UPDATE), move |_, _| update());
             content.register_script_message_handler(UPDATE);
+            let (pair, renew) = (on(|s| s.pair()), on(|s| s.sign_in()));
+            content.connect_script_message_received(Some(SIGN_IN), move |_, message| {
+                match message.js_value().map(|v| v.to_string()).as_deref() {
+                    Some("pair") => pair(),
+                    _ => renew(),
+                }
+            });
+            content.register_script_message_handler(SIGN_IN);
         }
         let input = on(|s| s.last_input.set(now()));
         self.view.connect_event(move |_, event| {
@@ -209,7 +223,7 @@ impl Session {
             match done {
                 // Closing saves first; main() then starts the new program.
                 Ok(()) => {
-                    update::restart_after_exit();
+                    update::restart_after_exit(session.vault.key());
                     if let Some(window) = session.view.toplevel().and_downcast::<gtk::Window>() {
                         window.close();
                     }
@@ -222,19 +236,113 @@ impl Session {
         });
     }
 
-    async fn fetch_and_install(&self) -> Result<(), String> {
+    /// You signed in on the page: from now on the app can do it. Vicar gives it
+    /// a token of its own, which goes into the vault; the page never sees it.
+    fn pair(self: &Rc<Self>) {
+        if self.ended.get() || self.signing_in.replace(true) {
+            return;
+        }
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            if let Err(e) = session.fetch_token().await {
+                eprintln!("vicar-desktop: cannot stay signed in: {e}");
+            }
+            session.signing_in.set(false);
+        });
+    }
+
+    async fn fetch_token(&self) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        struct Paired {
+            token: String,
+        }
+        self.check_pin().await?;
+        let cookies = self.cookies().await?;
+        let name = format!(r#"{{"name":{}}}"#, json(&glib::host_name()));
+        let url = format!("{}/api/desktop/pair", self.home);
+        let (body, _) = update::ask(&http(), "POST", &url, ("Cookie", &cookies), Some(name), self.pin.as_ref()).await?;
+        let paired: Paired = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+        self.keep_token(paired.token)
+    }
+
+    fn keep_token(&self, token: String) -> Result<(), String> {
+        let mut state = self.state.borrow().clone();
+        state.token = token;
+        let saved = self.vault.save(&state).map_err(|e| format!("{e:?}"));
+        self.state.replace(state);
+        saved
+    }
+
+    /// The page is signed out: Vicar was restarted, or the session is too old.
+    /// The token gets a new one, and the page hears whether that worked.
+    fn sign_in(self: &Rc<Self>) {
+        if self.ended.get() || self.signing_in.replace(true) {
+            return;
+        }
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let done = session.fetch_session().await;
+            session.signing_in.set(false);
+            if session.ended.get() {
+                return;
+            }
+            if let Err(e) = &done {
+                eprintln!("vicar-desktop: cannot sign in: {e}");
+                // Taken back in Vicar: no use for it any more.
+                if e == update::SIGNED_OUT {
+                    let _ = session.keep_token(String::new());
+                }
+            }
+            let script = format!("window.vicarDesktop?.onsignin?.({})", done.is_ok());
+            session.view.evaluate_javascript(&script, None, None, gio::Cancellable::NONE, |_| {});
+        });
+    }
+
+    async fn fetch_session(&self) -> Result<(), String> {
+        let who = Zeroizing::new(format!("Bearer {}", self.state.borrow().token));
+        if who.len() == "Bearer ".len() {
+            return Err("no token yet".into());
+        }
+        self.check_pin().await?;
+        let url = format!("{}/api/desktop/session", self.home);
+        let (_, cookies) = update::ask(&http(), "POST", &url, ("Authorization", &who), Some("{}".into()), self.pin.as_ref()).await?;
+        self.put_cookies(&cookies).await;
+        Ok(())
+    }
+
+    async fn put_cookies(&self, lines: &[String]) {
+        let home = glib::Uri::parse(&self.home.to_string(), glib::UriFlags::NONE).ok();
+        let Some(manager) = self.context.cookie_manager() else { return };
+        for line in lines {
+            if let Some(mut cookie) = soup::Cookie::parse(line, home.as_ref()) {
+                let _ = manager.add_cookie_future(&mut cookie).await;
+            }
+        }
+    }
+
+    /// The page's sign-in, as a `Cookie` header.
+    async fn cookies(&self) -> Result<String, String> {
+        let cookies = match self.context.cookie_manager() {
+            Some(manager) => manager.cookies_future(&self.home.to_string()).await.map_err(|e| e.message().to_string())?,
+            None => Vec::new(),
+        };
+        Ok(cookies.into_iter().filter_map(|mut c| c.to_cookie_header()).map(|c| c.to_string()).collect::<Vec<_>>().join("; "))
+    }
+
+    /// Before a sign-in is sent: is it still Vicar?
+    async fn check_pin(&self) -> Result<(), String> {
         if let Some(pin) = &self.pin {
             if !self.home.presents(pin).await.map_err(|e| e.message().to_string())? {
                 return Err(tr("Vicar's certificate has changed.", "Vicars Zertifikat hat sich geändert.").into());
             }
         }
-        let home = self.home.to_string();
-        let cookies = match self.context.cookie_manager() {
-            Some(manager) => manager.cookies_future(&home).await.map_err(|e| e.message().to_string())?,
-            None => Vec::new(),
-        };
-        let cookies = cookies.into_iter().filter_map(|mut c| c.to_cookie_header()).map(|c| c.to_string()).collect::<Vec<_>>().join("; ");
-        let program = update::fetch(&home, &cookies, self.pin.as_ref()).await?;
+        Ok(())
+    }
+
+    async fn fetch_and_install(&self) -> Result<(), String> {
+        self.check_pin().await?;
+        let cookies = self.cookies().await?;
+        let program = update::fetch(&self.home.to_string(), &cookies, self.pin.as_ref()).await?;
         if self.ended.get() {
             return Err(String::new());
         }
@@ -245,15 +353,8 @@ impl Session {
     pub fn start(self: &Rc<Self>) {
         let session = self.clone();
         glib::spawn_future_local(async move {
-            let home = glib::Uri::parse(&session.state.borrow().url, glib::UriFlags::NONE).ok();
             let cookies = session.state.borrow().cookies.clone();
-            if let Some(manager) = session.context.cookie_manager() {
-                for line in &cookies {
-                    if let Some(mut cookie) = soup::Cookie::parse(line, home.as_ref()) {
-                        let _ = manager.add_cookie_future(&mut cookie).await;
-                    }
-                }
-            }
+            session.put_cookies(&cookies).await;
             session.load().await;
         });
     }
@@ -287,8 +388,8 @@ impl Session {
 
     fn wrong_certificate(&self) {
         let text = tr(
-            "Vicar's certificate is not the one this app was installed with, so the connection stays closed. If you renewed it, run the install command again.",
-            "Vicars Zertifikat ist nicht das, mit dem diese App installiert wurde. Deshalb bleibt die Verbindung zu. Falls du es erneuert hast, führe den Installationsbefehl noch einmal aus.",
+            "Vicar's certificate is not the one this app was installed with, so the connection stays closed. If you renewed it, run the installer again.",
+            "Vicars Zertifikat ist nicht das, mit dem diese App installiert wurde. Deshalb bleibt die Verbindung zu. Falls du es erneuert hast, führe den Installer noch einmal aus.",
         );
         self.message(text, "");
     }
@@ -333,7 +434,9 @@ impl Session {
             return;
         }
         self.saving.set(true);
-        if let Ok(state) = glib::future_with_timeout(Duration::from_secs(2), self.snapshot()).await {
+        if let Ok(mut state) = glib::future_with_timeout(Duration::from_secs(2), self.snapshot()).await {
+            // It may have come or gone while the page was asked.
+            state.token = self.state.borrow().token.clone();
             if state != *self.state.borrow() {
                 match self.vault.save(&state) {
                     Ok(()) => {
@@ -383,6 +486,10 @@ impl Session {
         // session from touching it again.
         unsafe { self.view.destroy() };
     }
+}
+
+fn http() -> soup::Session {
+    soup::Session::builder().timeout(15).build()
 }
 
 fn unreachable_text() -> &'static str {
@@ -491,7 +598,12 @@ fn start_script(storage: &str, home: &Origin) -> UserScript {
          }}
          if (location.origin === {0}) {{
            {2}
-           window.vicarDesktop = {{ version: {3}, update: () => webkit.messageHandlers.{UPDATE}.postMessage('') }};
+           window.vicarDesktop = {{
+             version: {3},
+             update: () => webkit.messageHandlers.{UPDATE}.postMessage(''),
+             pair: () => webkit.messageHandlers.{SIGN_IN}.postMessage('pair'),
+             signIn: () => webkit.messageHandlers.{SIGN_IN}.postMessage('renew'),
+           }};
          }}",
         json(&home.to_string()),
         json(storage),

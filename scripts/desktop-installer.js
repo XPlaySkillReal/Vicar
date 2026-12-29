@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Prints a shell script that installs the desktop app on the PC it runs on.
-// Run on Vicar's machine over SSH, piped into a shell on the PC:
+// Makes the shell script that installs the desktop app on the PC it runs on.
+// Vicar hands it out under Settings → Desktop app (src/desktop.js). Who has
+// SSH access to Vicar's machine can also run this file there, piped into a
+// shell on the PC:
 //
 //   ssh <vicar-server> node <vicar-folder>/scripts/desktop-installer.js | sh
 //
@@ -147,7 +149,7 @@ VICAR_EOF
   # Menus notice new files by themselves; this only makes it quicker.
   update-desktop-database "$data/applications" 2>/dev/null || true
   touch "$data/icons/hicolor" 2>/dev/null || true
-  echo "Vicar is installed and opens ${url}. Start it from the application menu or with $bin/vicar-desktop"
+  echo "Vicar is installed and opens ${url}. Start it from the application menu or with $bin/vicar-desktop (if it is open now, close it first)."
 }
 
 main

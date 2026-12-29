@@ -44,14 +44,16 @@ fn main() -> glib::ExitCode {
     }
     update::remember_program();
     harden();
+    // Before anything else is started: it would inherit the pipe.
+    let key = Cell::new(update::take_key());
     // The name the desktop matches the window with its launcher and icon by.
     glib::set_prgname(Some(APP_ID));
     glib::set_application_name("Vicar");
 
     let app = gtk::Application::new(Some(APP_ID), Default::default());
-    app.connect_activate(|app| match app.windows().first() {
+    app.connect_activate(move |app| match app.windows().first() {
         Some(window) => window.present(), // started a second time
-        None => Shell::open(app),
+        None => Shell::open(app, key.take()),
     });
     let code = app.run();
     update::start_new_program();
@@ -84,6 +86,15 @@ fn harden() {
     }
 }
 
+/// What opens the vault.
+enum Unlock {
+    Password(Zeroizing<String>),
+    /// The first start: this one makes it.
+    NewPassword(Zeroizing<String>),
+    /// After an update of an unlocked app.
+    Key(Zeroizing<[u8; 32]>),
+}
+
 /// The window: either the lock screen or an unlocked session.
 struct Shell {
     window: gtk::ApplicationWindow,
@@ -96,7 +107,8 @@ struct Shell {
 }
 
 impl Shell {
-    fn open(app: &gtk::Application) {
+    /// `key`: from the version before an update, which was unlocked.
+    fn open(app: &gtk::Application, key: Option<Zeroizing<[u8; 32]>>) {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Vicar")
@@ -147,6 +159,13 @@ impl Shell {
         shell.lock_with_the_pc();
         shell.show_lock_screen("");
         shell.window.show_all();
+        if let Some(key) = key {
+            shell.window.set_sensitive(false); // for the moment it takes
+            glib::spawn_future_local(async move {
+                shell.unlock(Unlock::Key(key)).await;
+                shell.window.set_sensitive(true);
+            });
+        }
     }
 
     fn key(self: &Rc<Self>, event: &gtk::gdk::EventKey) -> glib::Propagation {
@@ -286,7 +305,9 @@ impl Shell {
                 w.set_sensitive(false);
             }
             let shell = shell.clone();
-            glib::spawn_future_local(async move { shell.unlock(entered, new).await });
+            glib::spawn_future_local(async move {
+                shell.unlock(if new { Unlock::NewPassword(entered) } else { Unlock::Password(entered) }).await
+            });
         };
         let submit = Rc::new(submit);
         let s = submit.clone();
@@ -330,8 +351,8 @@ impl Shell {
         answer == gtk::ResponseType::Accept
     }
 
-    async fn unlock(self: &Rc<Self>, password: Zeroizing<String>, new: bool) {
-        match self.try_unlock(password, new).await {
+    async fn unlock(self: &Rc<Self>, with: Unlock) {
+        match self.try_unlock(with).await {
             Ok(session) => {
                 self.show(&session.view);
                 session.view.grab_focus();
@@ -342,13 +363,13 @@ impl Shell {
         }
     }
 
-    async fn try_unlock(&self, password: Zeroizing<String>, new: bool) -> Result<Rc<Session>, String> {
+    async fn try_unlock(&self, with: Unlock) -> Result<Rc<Session>, String> {
         let url = fs::read_to_string(self.config.join("url")).unwrap_or_default().trim().to_string();
         let cert = fs::read_to_string(self.config.join("cert.pem")).ok();
         let home = origin(&url).ok_or_else(|| {
             tr(
-                "No secure Vicar address (https) is set. Run the install command again.",
-                "Es ist keine sichere Vicar-Adresse (https) eingerichtet. Führe den Installationsbefehl noch einmal aus.",
+                "No secure Vicar address (https) is set. Run the installer again.",
+                "Es ist keine sichere Vicar-Adresse (https) eingerichtet. Führe den Installer noch einmal aus.",
             )
         })?;
         if !sandbox_works() {
@@ -361,16 +382,16 @@ impl Shell {
 
         let fresh = State::new(url.clone(), cert.clone());
         let path = self.vault.clone();
-        let opened = gio::spawn_blocking(move || {
-            if new {
-                Vault::create(&path, &password, &fresh).map(|v| (v, fresh))
-            } else {
-                Vault::open(&path, &password)
-            }
+        let updated = matches!(with, Unlock::Key(_));
+        let opened = gio::spawn_blocking(move || match with {
+            Unlock::NewPassword(password) => Vault::create(&path, &password, &fresh).map(|v| (v, fresh)),
+            Unlock::Password(password) => Vault::open(&path, &password),
+            Unlock::Key(key) => Vault::open_with_key(&path, key),
         })
         .await;
         let (vault, mut state) = match opened {
             Ok(Ok(opened)) => opened,
+            Ok(Err(vault::Error::Locked)) if updated => return Err(String::new()), // then the password
             Ok(Err(vault::Error::Locked)) => return Err(tr("Wrong password.", "Falsches Passwort.").into()),
             Ok(Err(vault::Error::Io(e))) => return Err(e.to_string()),
             Err(_) => return Err("Internal error".into()),
@@ -379,15 +400,15 @@ impl Shell {
             let text = format!(
                 "{}\n\n{}\n→ {url}",
                 tr(
-                    "Vicar's address or certificate on this PC has changed. Continue only if you just ran the install command yourself. You then sign in again.",
-                    "Vicars Adresse oder Zertifikat auf diesem PC wurde geändert. Mach nur weiter, wenn du gerade selbst den Installationsbefehl ausgeführt hast. Danach meldest du dich neu an.",
+                    "Vicar's address or certificate on this PC has changed. Continue only if you just ran the installer yourself. You then sign in again.",
+                    "Vicars Adresse oder Zertifikat auf diesem PC wurde geändert. Mach nur weiter, wenn du gerade selbst den Installer ausgeführt hast. Danach meldest du dich neu an.",
                 ),
                 state.url
             );
             if !self.confirm(&text, tr("Continue", "Weiter")) {
                 return Err(tr(
-                    "Still locked. Run the install command again to restore the settings.",
-                    "Weiterhin gesperrt. Führe den Installationsbefehl erneut aus, um die Einstellungen wiederherzustellen.",
+                    "Still locked. Run the installer again to restore the settings.",
+                    "Weiterhin gesperrt. Führe den Installer erneut aus, um die Einstellungen wiederherzustellen.",
                 )
                 .into());
             }

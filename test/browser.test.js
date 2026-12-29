@@ -846,7 +846,24 @@ test('the Android app offers its update in the sidebar and the settings', opts, 
   assert.deepEqual(b.errors, []);
 });
 
-// The last one: from here on the page takes this browser for the desktop app.
+test('a browser gets the installer in the settings, and no word of an update', opts, async () => {
+  const real = await b.inject(`
+    const real = window.fetch;
+    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: '0.4.0', size: 1, sha256: '' }, secure: true, installer: 'vicar-desktop-0.4.0.sh' })) : real(url, o));
+  `);
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`), 15_000);
+  await click('Settings');
+  await click('Desktop app', "document.querySelector('.modal')");
+  await until(async () => (await b.ev(`document.querySelector('.modal').innerText`)).includes('sh ~/Downloads/vicar-desktop-0.4.0.sh'));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'desktop-install.png'));
+  assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
+  await b.uninject(real);
+  assert.deepEqual(b.errors, []);
+});
+
+// The last ones: from here on the page takes this browser for the desktop app.
 test('the desktop app offers its update, and says when it failed', opts, async () => {
   const shot = async (name) => process.env.SHOTS && b.shot(path.join(process.env.SHOTS, `${name}.png`));
   const text = (sel) => b.ev(`document.querySelector('${sel}')?.innerText ?? ''`);
@@ -855,7 +872,7 @@ test('the desktop app offers its update, and says when it failed', opts, async (
     window.updates = 0;
     window.vicarDesktop = { version: '0.3.0', update: () => window.updates++ };
     const real = window.fetch;
-    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: window.newest, size: 1, sha256: '' }, command: 'ssh me@192.168.0.10 … | sh' })) : real(url, o));
+    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: window.newest, size: 1, sha256: '' }, secure: true, installer: 'vicar-desktop-' + window.newest + '.sh' })) : real(url, o));
   `);
   await b.go(v.url);
   await until(() => b.ev(`Boolean(window.vicarDesktop && document.querySelector('.side-update'))`), 15_000);
@@ -871,7 +888,8 @@ test('the desktop app offers its update, and says when it failed', opts, async (
 
   await b.ev(`window.vicarDesktop.onfailed('no space left')`);
   await until(async () => (await text('.modal .callout.bad')) === 'The update failed: no space left');
-  assert.match(await text('.modal'), /ssh me@192\.168\.0\.10/, 'the other way to get it');
+  assert.match(await text('.modal'), /sh ~\/Downloads\/vicar-desktop-0\.3\.1\.sh/, 'the other way to get it');
+  assert.equal(await b.ev(`document.querySelector('.modal a.primary')?.getAttribute('href')`), '/api/app/desktop/installer');
   await shot('desktop-update-failed');
 
   await b.ev(`window.newest = '0.3.0'`);
@@ -879,5 +897,42 @@ test('the desktop app offers its update, and says when it failed', opts, async (
   await until(async () => (await text('.modal')).includes('Vicar is up to date.'));
   assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
   await shot('desktop-up-to-date');
+  assert.deepEqual(b.errors, []);
+});
+
+test('the desktop app stays signed in when Vicar forgets its session, until its PC is removed', opts, async () => {
+  // What the app does (session.rs), with the token where this test finds it.
+  await b.inject(`
+    const ask = (path, headers) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{"name":"my-pc"}' });
+    window.vicarDesktop = {
+      version: '0.4.0',
+      pair: async () => localStorage.setItem('test-token', (await (await ask('/api/desktop/pair', {})).json()).token),
+      signIn: async () => window.vicarDesktop.onsignin((await ask('/api/desktop/session', { authorization: 'Bearer ' + localStorage.getItem('test-token') })).ok),
+    };
+  `);
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(localStorage.getItem('test-token'))`), 15_000);
+  const signedIn = () => b.ev(`fetch('/api/status').then((r) => r.json()).then((s) => s.desktop === true)`);
+  await until(signedIn);
+
+  // Vicar restarts, at the same address, and knows no session any more.
+  const token = await b.ev(`localStorage.getItem('test-token')`);
+  await b.ev(`document.title = 'before'`);
+  process.env.VICAR_PORT = new URL(v.url).port;
+  await v.stop();
+  v = await startVicar(world);
+  await until(async () => (await b.ev('document.title')) !== 'before' && (await b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`)), 15_000);
+  assert.equal(await b.ev(`document.querySelector('.auth input')`), null, 'no password asked');
+  assert.equal(await signedIn(), true);
+  assert.equal(await b.ev(`localStorage.getItem('test-token')`), token, 'the same token');
+
+  await click('Settings');
+  await click('Desktop app', "document.querySelector('.modal')");
+  await until(async () => (await b.ev(`document.querySelector('.modal').innerText`)).includes('my-pc'));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'desktop-pcs.png'));
+  await b.ev(`document.querySelector('.modal [aria-label="Remove my-pc"]').click()`);
+  await click('Remove', "document.querySelector('.dialog')");
+  await until(() => b.ev(`Boolean(document.querySelector('.auth input[name=password]'))`), 15_000);
   assert.deepEqual(b.errors, []);
 });

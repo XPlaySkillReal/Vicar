@@ -1,8 +1,11 @@
 // The Linux desktop app around this page: is there a newer one on Vicar, and
 // the way to get it. The app gives the page `window.vicarDesktop` (session.rs
 // in desktop/): its version and update(), which fetches the new program,
-// replaces the old one and starts it. Apps before 0.3 cannot do that; there
-// the install command helps one last time.
+// replaces the old one and starts it. Apps before 0.3 cannot do that; there,
+// and on a PC without the app, the installer from Vicar does it.
+//
+// From 0.4 on the app also stays signed in: pair() lets it get a token of its
+// own from Vicar, signIn() a new session for that. The page never sees the token.
 
 import { get } from './api.js';
 import { on, set, state } from './store.js';
@@ -29,14 +32,39 @@ export function isNewer(offered, installed) {
  */
 export function updateFrom(installed, offer) {
   const newest = offer.version?.name ?? null;
-  return { installed, newest, size: offer.version?.size ?? 0, command: offer.command, available: Boolean(newest) && (!installed || isNewer(newest, installed)), byItself: Boolean(installed) };
+  return { installed, newest, size: offer.version?.size ?? 0, installer: offer.installer ?? null, secure: offer.secure !== false, available: Boolean(newest) && (!installed || isNewer(newest, installed)), byItself: Boolean(installed) };
 }
+
+const SIGN_IN_MS = 20_000;
+
+/**
+ * The page is signed out, which is what a restart of Vicar does: the app signs
+ * in with its token. False without one, or when Vicar no longer takes it.
+ */
+export function signInAgain(app_ = app, ms = SIGN_IN_MS) {
+  if (!app_?.signIn) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms, false);
+    app_.onsignin = (ok) => (clearTimeout(timer), resolve(ok === true));
+    app_.signIn();
+  });
+}
+
+/** Signed in with the password: from now on the app can do it itself. */
+export async function staySignedIn() {
+  if (!app?.pair) return;
+  const status = await get('/api/status').catch(() => null);
+  if (status?.authenticated && !status.desktop) app.pair();
+}
+
+/** Whether the installed app comes back from an update without any password. */
+export const staysSignedIn = Boolean(app?.signIn);
 
 let asked = 0;
 
 export async function checkDesktopUpdate({ force = false } = {}) {
   const now = state.desktopUpdate;
-  if (!inDesktopApp || now?.busy || now?.checking || (!force && Date.now() - asked < SOON)) return;
+  if (now?.busy || now?.checking || (!force && Date.now() - asked < SOON)) return;
   asked = Date.now();
   set('desktopUpdate', { ...now, checking: true, error: null });
   try {
