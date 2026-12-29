@@ -21,6 +21,7 @@ fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$1" = api ] && cat "${dir}
 const ultraTimes = { tick: 100, soon: 20, settle: 300, poll: 30, retry: 100, silence: 300, tidy: 60_000, deployPoll: 50, health: 700, healthGap: 60, appear: 60_000 };
 
 const { waysOf, isHeld, Deployer } = await import('../src/orchestrator/deploy.js');
+const { Supervisor } = await import('../src/orchestrator/supervisor.js');
 const { ToolRunner } = await import('../src/orchestrator/tools.js');
 const { aboutDeploy, forbidden, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/words.js');
 const { decide } = await import('../src/orchestrator/policy.js');
@@ -395,6 +396,74 @@ test('every word of yours counts: in a message of its own, a later change, an an
 });
 
 const slow = { ...WAY, command: 'sh live.sh; while [ ! -e "../$(basename "$PWD").go" ]; do sleep 0.05; done' };
+
+test('talk about deploying that is no clear go-ahead leads to the question, in a message of its own as well', async () => {
+  const { root, live } = repo('vague');
+  let go;
+  conduct('Vague', root);
+  const met = new Promise((resolve) => (go = resolve));
+  play.reviewer = async (o) => (await met, verdict('met')(o));
+  await say('go');
+  await wait('Vague', 'being checked', (j) => j?.items[0].state === 'checking');
+  // The orchestrator does nothing with either; the later one does not replace the first.
+  await say('Das Deployment macht Mike');
+  await say('deploy am Freitag');
+  go();
+  let n = await need('Vague', /Deploy it\?/);
+  assert.match(n.detail, /“Das Deployment macht Mike”[\s\S]*“deploy am Freitag”/);
+  assert.equal(live().length, 0);
+  await pick(n, /Not this time/);
+  await over('Vague');
+  // Said while no job was open: the next one asks, and your yes settles it.
+  await say('deployment is up to the ops team');
+  conduct('Vague 2', root);
+  await say('go');
+  n = await need('Vague 2', /Deploy it\?/);
+  assert.match(n.detail, /“deployment is up to the ops team”/);
+  assert.equal(live().length, 0);
+  await pick(n, /all the same/);
+  assert.match((await over('Vague 2')).deployed, /service runs/);
+  conduct('Vague 3', root);
+  await say('go');
+  assert.match((await over('Vague 3')).deployed, /service runs/);
+  assert.equal(live().length, 2);
+});
+
+test('the answer to how a project is deployed is no unclear talk that makes this or the next job ask', async () => {
+  const { root, live } = repo('answered', { way: null });
+  conduct('Answered', root);
+  await say('go');
+  let n = await need('Answered', /How is the project deployed/);
+  assert.equal(aboutDeploy('deploy it with sh live.sh').how, 'unclear');
+  play.orchestrator = async ({ text, tool }) => /User: deploy it with/.test(text) && void (await tool('job', { need: n.id, answer: 'sh live.sh' }));
+  await say('deploy it with sh live.sh');
+  n = await wait('Answered', 'own words', (j) => j.needs.find((x) => x.options[0] === 'Deploy with: sh live.sh'));
+  await pick(n, /^Deploy with/);
+  await pick(await need('Answered', /see after a deployment/), /checks that itself/);
+  await over('Answered');
+  assert.equal(live().length, 1);
+  conduct('Answered 2', root);
+  await say('go');
+  await over('Answered 2');
+  assert.equal(live().length, 2);
+});
+
+test('an answer releases only what was said with it, and one that lets nothing go releases nothing', () => {
+  const settle = (choice, said, talk) => {
+    const at = (text) => ({ unclear: [{ text, at: 1 }] });
+    const [job, other] = [at(talk), at(talk)];
+    const jobs = { ...at(talk), open: () => [job, other] };
+    Supervisor.prototype.understood.call({ jobs }, job, { data: { choices: [choice] } }, choice ? 0 : -1, said);
+    return [job, other, jobs].map((x) => x.unclear.length);
+  };
+  const mike = 'Das Deployment macht Mike';
+  assert.deepEqual(settle({ do: 'grant' }, 'deploy it anyway', 'deploy it anyway'), [0, 0, 0]);
+  assert.deepEqual(settle({ do: 'grant' }, '', mike), [1, 1, 1]);
+  assert.deepEqual(settle({ do: 'skip' }, mike, mike), [1, 1, 1]);
+  assert.deepEqual(settle(null, mike, mike), [0, 1, 1]);
+  assert.deepEqual(settle({ do: 'run', command: 'sh live.sh' }, '', 'deploy with sh live.sh'), [0, 0, 0]);
+  assert.deepEqual(settle({ do: 'run', command: 'deploy' }, '', 'deploy am Freitag'), [1, 1, 1], 'a word is no command you named');
+});
 
 test('deploying Vicar restarts it in the middle: the command goes on, and Vicar reports when it is back', async () => {
   const { root, live } = repo('itself', { way: slow });

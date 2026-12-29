@@ -6,6 +6,7 @@
 //           request, grant: { merge, push, deploy }, hold: { merge, push, deploy }, merged, pushed, deploy (deploy.js), deployed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
 //         base: the project's commit before the first agent began. merged: { into, commit, head, before, since?, root, trusted, at }:
 //         `commit` holds what was checked and nothing else, `before` is the project before the job, `since` where the copy began, if you merged it by hand
+//         said: what holds it until you are asked. unclear: [{ text, at }], what you said about deploying that is no clear go-ahead; it asks as well
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
@@ -38,7 +39,7 @@ export function keptBack(job) {
   if (!merged || merged.live) return { live: null, push: false };
   const asked = !job.over && job.needs?.some((n) => n.data?.choices?.some((c) => c.do === 'grant')); // you have not decided yet
   return {
-    live: !merged.trusted ? 'open' : isHeld(job) || job.said ? 'held' : job.over === 'stopped' ? 'stopped' : asked ? 'asked' : null,
+    live: !merged.trusted ? 'open' : isHeld(job) || job.said || job.unclear?.length ? 'held' : job.over === 'stopped' ? 'stopped' : asked ? 'asked' : null,
     push: Boolean(job.hold?.push) && !job.pushed && !merged.out,
   };
 }
@@ -52,6 +53,7 @@ export class Jobs extends EventEmitter {
     this.items = Array.isArray(saved.jobs) ? saved.jobs : [];
     this.back = Array.isArray(saved.back) ? saved.back : []; // what is left of jobs that are gone from the list, but whose merged work was kept back
     this.no = saved.no ?? null; // you said "do not deploy" or "ask me first", and no job took it up yet
+    this.unclear = Array.isArray(saved.unclear) ? saved.unclear : []; // the same for what you said about deploying that is no clear go-ahead: [{ text, at }]
     // The list was damaged: what was kept back is not known any more. { sure: [project] }, those that went live with your yes since.
     this.lost = saved.lost ?? (there && !fs.existsSync(file) ? { sure: [] } : null);
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
@@ -70,7 +72,7 @@ export class Jobs extends EventEmitter {
       this.drop(drop);
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, back: this.back, no: this.no, lost: this.lost, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, back: this.back, no: this.no, unclear: this.unclear, lost: this.lost, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
     this.emit('change');
   }
 
@@ -159,7 +161,11 @@ export class Jobs extends EventEmitter {
       if (this.no && !job.hold.deploy) job.said = this.no;
       // A condition, or no clear go-ahead: you are asked before it is deployed.
       if (about && !job.hold.deploy) job.said = { text: line(about.text), at: Date.now(), asked: true };
+      // Its own request is in there as well, and counts already.
+      const before = this.unclear.filter((u) => !line(request, Infinity).includes(u.text) && u.text !== job.said?.text);
+      if (before.length && !job.hold.deploy) job.unclear = before;
       this.no = null;
+      this.unclear = [];
     }
     this.items.push(job);
     this.save();

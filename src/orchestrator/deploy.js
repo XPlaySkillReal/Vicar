@@ -259,6 +259,7 @@ export class Deployer {
     return [
       isHeld(job) ? tr('You do not want it deployed.') : null,
       job.said ? `${job.said.asked ? tr('You said:') : tr('You said meanwhile:')} “${job.said.text}”` : null,
+      ...(job.unclear ?? []).map((u) => `${tr('You said meanwhile:')} “${u.text}”`),
       whyKept(kept),
       this.ultra.jobs.unsure(job) ? tr('Vicar’s list of jobs was damaged. It does not know whether earlier work here was to be kept from going live.') : null,
     ].filter(Boolean);

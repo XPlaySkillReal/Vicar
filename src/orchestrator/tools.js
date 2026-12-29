@@ -509,7 +509,7 @@ const IMPL = {
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
       const against = ultra.heard(ctx.turnText, { job: found.job, way: found.need.kind === 'deploy' });
-      if (!(await ultra.answer(need, answer, { against }))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      if (!(await ultra.answer(need, answer, { against, said: ctx.turnText }))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
       const again = against && found.need.kind === 'push' && found.job.needs.find((n) => n.kind === 'push');
       if (again) return `Not pushed: the push would deploy it, and the user spoke against that. Vicar asks them again (${again.id}); say nothing more.`;
       return `Decided: ${answer}.`;
@@ -528,7 +528,7 @@ const IMPL = {
       const hold = { merge: merge === false || no.merge, push: push === false || no.push, deploy: deploy === false }; // your words about it: Jobs.create
       const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted, hold });
       ultra.soon();
-      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : job.said ? 'Before it is deployed Vicar asks the user, because of what they said about it.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : job.said || job.unclear ? 'Before it is deployed Vicar asks the user, because of what they said about it.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
     }
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
@@ -551,7 +551,7 @@ const IMPL = {
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
       if (back.includes('deploy')) job.grant.push = null; // it may have been for a push that deploys
       for (const k of go) job.hold[k] = false;
-      if (go.includes('deploy')) Object.assign(job, { said: null, wanted: true });
+      if (go.includes('deploy')) Object.assign(job, { said: null, unclear: [], wanted: true });
       if (go.includes('merge')) job.grant.merge = true;
       if (items) {
         ultra.jobs.add(job, items);

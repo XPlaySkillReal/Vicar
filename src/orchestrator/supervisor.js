@@ -1038,16 +1038,25 @@ export class Supervisor extends EventEmitter {
     const about = job ?? (thread && this.jobs.ofThread(thread)?.job);
     if (thread && !about) return null;
     const found = aboutDeploy(text);
-    if (!found || (way && found.how !== 'no') || (found.how === 'unclear' && (!about || isDeploying(about)))) {
-      if (!found && wantsDeploy(text) && (about || this.jobs.no)) {
+    if (!found || (way && found.how !== 'no')) {
+      if (!found && wantsDeploy(text) && (about || this.jobs.no || this.jobs.unclear.length)) {
         if (about) about.wanted = true;
-        else this.jobs.no = null;
+        else Object.assign(this.jobs, { no: null, unclear: [] });
         this.jobs.save();
       }
       return null;
     }
     const said = { text: line(String(text).length > 300 ? found.text : text), at: Date.now() };
     const meant = about ? [about] : this.jobs.open().filter((j) => j.source === 'user');
+    if (found.how === 'unclear') {
+      // Kept beside `said`, so that it neither replaces a clear word of yours nor
+      // stays when it turns out to be the answer to a question (`understood`).
+      const others = (list) => (list ?? []).filter((u) => u.text !== said.text);
+      for (const j of meant) j.unclear = [...others(j.unclear), said].slice(-5);
+      this.jobs.unclear = about ? others(this.jobs.unclear) : [...others(this.jobs.unclear), said].slice(-5);
+      this.jobs.save();
+      return null;
+    }
     for (const j of meant) {
       j.grant = { ...j.grant, deploy: null, push: null }; // an earlier yes no longer counts
       if (about && found.how === 'no') j.hold = { ...j.hold, deploy: true };
@@ -1056,7 +1065,27 @@ export class Supervisor extends EventEmitter {
     }
     this.jobs.no = about ? null : said;
     this.jobs.save();
-    return found.how === 'unclear' ? null : found.how;
+    return found.how;
+  }
+
+  /**
+   * You answered a question about deploying `job`, with the message `said` or a
+   * button. heard() took that message for unclear talk about deploying before it
+   * was known to be an answer. An answer that lets nothing go releases nothing:
+   * "Mike deploys that" may be meant for other jobs as well.
+   */
+  understood(job, need, pick, said) {
+    const words = line(said, Infinity);
+    const choice = need.data?.choices?.[pick];
+    const drop = (at, is) => at.unclear?.length && (at.unclear = at.unclear.filter((u) => !is(u.text)));
+    const everywhere = (is) => [this.jobs, ...this.jobs.open()].forEach((at) => drop(at, is));
+    const answered = (text) => words.includes(text);
+    if (!choice) return void drop(job, answered); // the command or check in your words is shown to you once more
+    if (['skip', 'leave', 'unpushed', 'never'].includes(choice.do)) return;
+    everywhere(answered);
+    // Said a message earlier: "deploy with make live", which you confirmed now.
+    const named = choice.command ?? choice.health;
+    if (/\S[\s/]+\S/.test(named ?? '')) everywhere((text) => text.includes(line(named, Infinity)));
   }
 
   // --- your decisions ------------------------------------------------------------------------
@@ -1064,9 +1093,10 @@ export class Supervisor extends EventEmitter {
   /**
    * `answer`: the number of an option (0-based), or for a question your own words.
    * `against`: what you said about deploying along with it, as heard() gives it.
+   * `said`: the whole message the answer was in.
    * False when it is no longer open.
    */
-  async answer(needId, answer, { against = null } = {}) {
+  async answer(needId, answer, { against = null, said = '' } = {}) {
     const found = this.jobs.findNeed(needId);
     if (!found) return false;
     const { job, need } = found;
@@ -1076,6 +1106,7 @@ export class Supervisor extends EventEmitter {
     if (!this.jobs.settle(job, need)) return false;
     this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words });
     if (pick < 0 || need.kind === 'ask') this.heard(words, { job, way: need.kind === 'deploy' });
+    if (need.kind === 'deploy') this.understood(job, need, pick, said);
     const item = job.items.find((i) => i.id === need.item);
     this.deciding.add(job);
     try {
