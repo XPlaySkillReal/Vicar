@@ -9,6 +9,8 @@
 //         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
 //         gaveUpAt: when that was
 //         awaits: { until } while it is "checking" and nobody can review: until a usage limit resets, or null when no reviewer is installed and signed in
+//         handing: { thread, turn, task, patch } while its next turn is given to an agent: saved before the message goes out, so
+//               that a restart in between loses neither the round nor the thread. turn: the last one that thread had before
 //         left: { thread: when a fresh agent took over from it }
 //   closed: thread -> { at, stopped, again }: until when a job has dealt with it. Outlives the job, which you or KEEP take off the list.
 //   need  { id, kind, title, detail, options, item, data, retry }: a decision of yours. It never expires.
@@ -66,7 +68,7 @@ export class Jobs extends EventEmitter {
 
   /** { job, item } a thread works for. */
   ofThread(thread) {
-    for (const job of this.open()) for (const item of job.items) if (item.thread === thread) return { job, item };
+    for (const job of this.open()) for (const item of job.items) if (item.thread === thread || item.handing?.thread === thread) return { job, item };
     return null;
   }
 

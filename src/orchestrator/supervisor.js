@@ -85,6 +85,7 @@ export class Supervisor extends EventEmitter {
     this.checks = new Map(); // "job item" -> AbortController of a check that runs
     this.flying = new Set(); // wakes that wait in the orchestrator's queue
     this.starting = new Set(); // items whose thread is being made
+    this.handing = new Set(); // items whose next turn is being given to an agent right now
     this.answering = new Set(); // asks that are being answered
     this.deciding = new Set(); // jobs with a decision of yours being carried out: nothing else happens to them
     this.finishing = new Set();
@@ -204,6 +205,7 @@ export class Supervisor extends EventEmitter {
   }
 
   async stepItem(job, item) {
+    if (item.handing) return void (await this.recover(job, item));
     if (item.state === 'stopped' || item.state === 'gave_up' || this.needs(job, item)) return;
     if (this.yours(job, item)) return;
     if (item.state === 'waiting') return this.start(job, item);
@@ -395,14 +397,78 @@ export class Supervisor extends EventEmitter {
     if (!thread) return;
     await this.worktrees.restore?.(machine, thread.cwd);
     const task = this.tasks.create({ sessionId: item.thread, sessionLabel: item.title, text });
-    const mark = thread.doneAt ?? null;
     this.seen.delete(item.thread);
     try {
-      await machine.call('thread.send', { thread: thread.id, text, source: 'orchestrator', taskId: task.id });
-      this.set(job, item, { ...patch, state: 'working', evidence: null, mark });
+      await this.handOver(job, item, (note) => {
+        note({ thread: item.thread, turn: thread.lastTurnAt ?? null, task: task.id, patch: { ...patch, mark: thread.doneAt ?? null } });
+        return machine.call('thread.send', { thread: thread.id, text, source: 'orchestrator', taskId: task.id });
+      });
     } catch (err) {
-      this.tasks.drop(task.id);
+      if (!item.handing) this.tasks.drop(task.id);
       throw err;
+    }
+  }
+
+  /**
+   * Give an item's next turn to an agent. `give(note)` calls note() with what
+   * is about to happen (item.handing in jobs.js) before the message goes out:
+   * the agent goes on without Vicar, so what is only saved afterwards, the
+   * round above all, would be lost with a restart in between.
+   */
+  async handOver(job, item, give) {
+    if (item.handing) {
+      if (await this.recover(job, item)) return; // it had arrived
+      if (item.handing) throw new Error('It is not known yet whether its last message arrived.');
+    }
+    this.handing.add(item);
+    try {
+      await give((handing) => this.set(job, item, { handing, threads: [...new Set([...item.threads, handing.thread])] }));
+      await this.handed(job, item);
+    } catch (err) {
+      this.handing.delete(item);
+      // An error does not say that nothing arrived: the connection may have broken after it.
+      if (!item.handing || !(await this.recover(job, item))) throw err;
+    } finally {
+      this.handing.delete(item);
+    }
+  }
+
+  /** Its agent has it: now it counts. */
+  async handed(job, item) {
+    const { thread: id, patch } = item.handing;
+    const before = item.thread;
+    this.set(job, item, { ...patch, state: 'working', evidence: null, thread: id, handing: null, ...(before && before !== id ? { left: { ...item.left, [before]: Date.now() } } : {}) });
+    if (before === id) return;
+    const { machine, thread } = this.fleet.locate(id);
+    // You stopped the job in the meantime.
+    if (job.over) return void (await machine?.call('thread.interrupt', { thread: id.slice(machine.id.length + 1) }).catch(() => {}));
+    const old = this.fleet.locate(before ?? '');
+    if (old.thread && thread?.id !== old.thread.id && job.source === 'user') old.machine.call('thread.update', { thread: old.thread.id, settled: true }).catch(() => {});
+  }
+
+  /** Cut off while handing over: its host knows whether the message arrived. True if it did; until the host says so, it stays open. */
+  async recover(job, item) {
+    const machine = this.fleet.get(job.machineId);
+    if (this.handing.has(item) || machine?.status !== 'online') return false;
+    this.handing.add(item);
+    try {
+      const { thread: id, turn, task } = item.handing;
+      const { threads } = await machine.call('hello');
+      const t = threads.find((x) => `${machine.id}/${x.id}` === id);
+      const arrived = t && (t.status !== 'idle' || (t.lastTurnAt ?? null) !== turn || t.queue?.some((q) => !task || q.taskId === task));
+      if (arrived) await this.handed(job, item);
+      else {
+        this.set(job, item, { handing: null });
+        // Made for this and never given anything.
+        if (t && id !== item.thread) await machine.call('thread.delete', { thread: t.id }).catch(() => {});
+      }
+      this.soon();
+      return Boolean(arrived);
+    } catch (err) {
+      log.warn(`${job.title}, ${item.title}: ${err.message}`);
+      return false;
+    } finally {
+      this.handing.delete(item);
     }
   }
 
@@ -589,13 +655,10 @@ export class Supervisor extends EventEmitter {
 
   /** A new agent takes over in the same folder. */
   async fresh(job, item, findings, { last = false, patch = {} } = {}) {
-    const { machine, thread } = this.fleet.locate(item.thread);
+    const { thread } = this.fleet.locate(item.thread);
     const cwd = thread?.cwd ?? item.cwd ?? job.cwd;
-    const id = await this.runner.startForJob({ agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings, { last }) });
-    this.set(job, item, { ...patch, state: 'working', evidence: null, left: { ...item.left, [item.thread]: Date.now() }, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
-    // You stopped the job in the meantime.
-    if (job.over) return void (await machine.call('thread.interrupt', { thread: id.slice(machine.id.length + 1) }).catch(() => {}));
-    if (thread && job.source === 'user') machine.call('thread.update', { thread: thread.id, settled: true }).catch(() => {});
+    const args = { agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings, { last }) };
+    await this.handOver(job, item, (note) => this.runner.startForJob(args, { onMade: (id) => note({ thread: id, turn: null, patch: { ...patch, cwd, mark: null, retries: 0, retryAt: null } }) }));
   }
 
   // --- the end of a job ---------------------------------------------------------------
@@ -841,8 +904,10 @@ export class Supervisor extends EventEmitter {
     if (!job || job.over) return false;
     for (const item of job.items) {
       this.checks.get(`${job.id} ${item.id}`)?.abort();
-      const { machine, thread } = this.fleet.locate(item.thread ?? '');
-      if (thread && job.source === 'user' && thread.status !== 'idle') await machine.call('thread.interrupt', { thread: thread.id }).catch(() => {});
+      for (const id of new Set([item.thread, item.handing?.thread])) {
+        const { machine, thread } = this.fleet.locate(id ?? '');
+        if (thread && (job.source === 'user' || id !== item.thread) && thread.status !== 'idle') await machine.call('thread.interrupt', { thread: thread.id }).catch(() => {});
+      }
       if (item.state !== 'passed') item.state = 'stopped';
     }
     this.jobs.end(job, 'stopped');

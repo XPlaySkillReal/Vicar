@@ -368,6 +368,7 @@ const IMPL = {
         ...(copy ? { copy: { path: copy.path, branch: copy.branch } } : {}),
         ...(setup.length ? { setup } : {}),
       });
+      ctx.onMade?.(`${machine.id}/${t.id}`);
       if (text.trim()) {
         // The task first: the agent may be done by the time the call returns.
         if (origin !== 'user') task = tasks.create({ sessionId: `${machine.id}/${t.id}`, sessionLabel: `${label}${title ? ` "${title}"` : ''}`, text: String(input.prompt) });
@@ -756,10 +757,13 @@ export class ToolRunner {
     return id;
   }
 
-  /** A thread for a job of Ultra (supervisor.js): its prompt goes out as it is, and it goes on by itself after a usage limit. */
-  async startForJob(args) {
+  /**
+   * A thread for a job of Ultra (supervisor.js): its prompt goes out as it is, and it goes on by itself after a usage limit.
+   * `onMade(id)`: it is there, but was not given anything yet.
+   */
+  async startForJob(args, { onMade } = {}) {
     let id = null;
-    await IMPL.start_thread(args, { ...this.ctx, souffleur: null, autoContinue: true, onStarted: (x) => (id = x) });
+    await IMPL.start_thread(args, { ...this.ctx, souffleur: null, autoContinue: true, onMade, onStarted: (x) => (id = x) });
     return id;
   }
 

@@ -249,6 +249,71 @@ test('defects go back three times, a fresh agent tries once another way, then it
   assert.equal(turns, 6);
 });
 
+test('cut off while work is handed over, before or after the message arrived: every round counts once, and only one agent works on it', async (t) => {
+  const { Machine } = await import('../src/fleet/machine.js');
+  const { call } = Machine.prototype;
+  t.after(() => (Machine.prototype.call = call));
+  for (const [title, arrives] of [['Arrived', true], ['Lost', false]]) {
+    const root = repo(title.toLowerCase());
+    await allow(root);
+    let turns = 0;
+    let atOnce = 0;
+    let most = 0;
+    let release = null;
+    let cut = null;
+    const from = seen.worker.length;
+    play.worker = async ({ text, put }) => {
+      most = Math.max(most, ++atOnce);
+      put('broken', `${++turns}\n`);
+      // It still works when Vicar is back.
+      if (arrives && /A check found|independent check/.test(text)) await new Promise((r) => (release = r));
+      atOnce--;
+    };
+    play.orchestrator = conductor({ title, merge: false, goal: 'x', criteria: ['x works'], folder: root, items: [{ title: `${title} x`, prompt: 'Do x', criteria: ['x works'] }] });
+    // As if Vicar ended right there: whoever called never hears back.
+    let armed = true;
+    Machine.prototype.call = async function (method, params, ...more) {
+      if (!armed || method !== 'thread.send' || !/A check found|independent check/.test(params.text)) return call.call(this, method, params, ...more);
+      armed = false;
+      if (arrives) await call.call(this, method, params, ...more);
+      cut();
+      return new Promise(() => {});
+    };
+    let ended = new Promise((r) => (cut = r));
+    await say('go');
+    for (let round = 1; round <= 4; round++) {
+      await ended;
+      await v.stop();
+      ended = new Promise((r) => (cut = r));
+      armed = arrives; // lost: it is given again at once, and arrives
+      await start();
+      if (arrives) {
+        await until(() => release);
+        await new Promise((r) => setTimeout(r, 700)); // many looks
+        assert.deepEqual([turns, (await job(title)).items[0].rounds, (await job(title)).items[0].state], [round + 1, round, 'working']);
+        [release, armed] = [release(), true];
+      } else {
+        await until(async () => (await job(title)).items[0].rounds >= round, 9000);
+        if (round < 4) armed = true;
+        // Between two cuts it may have gone on already: then nothing is left to cut.
+        if (round < 4) await Promise.race([ended, rested(title)]);
+        if ((await job(title)).state === 'gave_up') break;
+      }
+    }
+    const j = await rested(title);
+    assert.deepEqual([turns, most, j.items[0].rounds, j.needs], [5, 1, 4, []]);
+    assert.equal(seen.worker.slice(from).filter((x) => /this is the last attempt/.test(x)).length, 1);
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(turns, 5);
+    assert.deepEqual((await ultra()).jobs.filter((x) => x.source === 'thread' && x.cwd.startsWith(root)), [], 'none of its agents is taken for new work');
+    const { items: [kept] } = JSON.parse(fs.readFileSync(path.join(process.env.VICAR_DATA_DIR, 'jobs.json'), 'utf8')).jobs.find((x) => x.id === j.id);
+    assert.equal(kept.handing, null);
+    const there = [...world.host.threads.values()].filter((x) => x.meta.cwd.startsWith(`${root}-worktrees`) && !x.meta.role);
+    assert.ok(there.every((x) => x.meta.lastTurnAt), 'no empty thread is left');
+    await v.api('POST', `/api/jobs/${j.id}/stop`);
+  }
+});
+
 test('one part rests with defects: nothing of the job is merged until you have it go on', async () => {
   const root = repo('halves');
   await allow(root);
