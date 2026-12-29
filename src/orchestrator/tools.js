@@ -276,7 +276,7 @@ const IMPL = {
       // Before the message: the agent may be done by the time the call returns.
       const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt });
       try {
-        ctx.ultra?.wrote(s.id);
+        ctx.ultra?.wrote(s.id, { yours: ctx.turnKind === 'user' || Boolean(ctx.confirmed) });
         const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
         if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
         if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
@@ -785,7 +785,7 @@ export class ToolRunner {
       confirmed = 'yes';
     }
     try {
-      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, turnText: hooks.turnText ?? '', signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
+      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, turnText: hooks.turnText ?? '', confirmed, signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };

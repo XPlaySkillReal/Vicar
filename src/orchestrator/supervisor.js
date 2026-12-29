@@ -196,6 +196,7 @@ export class Supervisor extends EventEmitter {
   set(job, item, patch) {
     Object.assign(item, patch.state && patch.state !== 'checking' ? { awaits: null } : {}, patch);
     job.updatedAt = Date.now();
+    if (job.over) this.jobs.close(job); // stopped while a thread was being made for it
     this.jobs.save();
   }
 
@@ -552,13 +553,14 @@ export class Supervisor extends EventEmitter {
     return null;
   }
 
-  /** You wrote to a thread whose item rests, or had it written: its answer is checked, without new rounds. */
-  wrote(session) {
+  /** Something is written to a thread; `yours`: by you, or because you said so. Where an item rests, its answer is checked, without new rounds. */
+  wrote(session, { yours = true } = {}) {
+    if (!this.enabled || !yours) return;
     const found = this.resting(session);
-    if (!found) return;
+    if (!found) return this.jobs.reopen(session);
     const { job, item } = found;
     // One of your own threads is looked at anew, like after any turn of yours.
-    if (job.source === 'thread') return this.jobs.end(job, 'stopped');
+    if (job.source === 'thread') return this.jobs.end(job, 'stopped'), this.jobs.reopen(session);
     const { thread } = this.fleet.locate(session);
     this.seen.delete(session);
     this.set(job, item, { state: 'working', thread: session, evidence: null, mark: thread?.doneAt ?? null });
@@ -588,6 +590,8 @@ export class Supervisor extends EventEmitter {
     const cwd = thread?.cwd ?? item.cwd ?? job.cwd;
     const id = await this.runner.startForJob({ agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings, { last }) });
     this.set(job, item, { ...patch, state: 'working', evidence: null, left: { ...item.left, [item.thread]: Date.now() }, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
+    // You stopped the job in the meantime.
+    if (job.over) return void (await machine.call('thread.interrupt', { thread: id.slice(machine.id.length + 1) }).catch(() => {}));
     if (thread && job.source === 'user') machine.call('thread.update', { thread: thread.id, settled: true }).catch(() => {});
   }
 
@@ -938,23 +942,22 @@ export class Supervisor extends EventEmitter {
       if (!thread || !this.minds(s.id) || this.watched(s.id) || this.recently(s.id) || this.jobs.ofThread(s.id)) continue;
       if (thread.status !== 'idle' || thread.lastState !== 'done' || !(thread.doneAt > since) || thread.queue?.length || thread.limitedUntil > Date.now() || thread.agents?.length || thread.plan || thread.proposed || Date.now() - thread.doneAt < this.times.settle) continue;
       if (this.jobs.looked[s.id] === thread.doneAt) continue;
-      // Made for a job of yours: that one checked it. Yours only once you write there after its end.
-      const made = this.jobs.madeFor(s.id);
-      // The same for one that a check of yours put a fresh agent on, or took it over from: else its rounds would begin anew.
-      const check = this.jobs.checkOf(s.id);
-      if ((made && !made.over) || (check && !check.over)) continue;
+      if (this.jobs.busyWith(s.id)) continue;
+      // A job had to do with it: new work only once somebody writes there after that, else its
+      // rounds would begin anew. Where it was stopped, that has to be you, not the orchestrator.
+      const closed = this.jobs.closed[s.id];
       // Once per ended turn, whatever comes of it.
       this.jobs.looked[s.id] = thread.doneAt;
       const { items } = await machine.call('thread.read', { thread: thread.id, limit: 400 });
       const changes = items.filter((i) => i.type === 'changes' && i.at > since);
-      const from = Math.max(since, check?.items[0].left?.[s.id] ?? check?.endedAt ?? 0, made?.endedAt ?? 0);
+      const from = Math.max(since, closed?.at ?? 0);
       const fresh = changes.filter((c) => c.at > from);
       // What you asked for since then; the first message says what the thread is about.
       const said = items.filter((i) => i.type === 'user' && !['restart', 'limit'].includes(i.source));
-      const words = said.filter((i) => i.at >= from);
+      const words = said.filter((i) => i.at >= from && !(closed?.stopped && !closed.again && i.source === 'orchestrator'));
       const goal = (words.length ? words : said.slice(-1)).map((i) => String(i.show ?? i.text).trim()).join('\n');
       const about = said[0] && said[0].at <= from && words.length ? `\n(The thread began with: ${line(said[0].show ?? said[0].text, 500)})` : '';
-      if (!goal || !fresh.length || ((made || check) && !words.length)) {
+      if (!goal || !fresh.length || (closed && !words.length)) {
         this.jobs.save();
         continue;
       }

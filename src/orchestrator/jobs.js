@@ -9,6 +9,7 @@
 //         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
 //         awaits: { until } while it is "checking" and nobody can review: until a usage limit resets, or null when no reviewer is installed and signed in
 //         left: { thread: when a fresh agent took over from it }
+//   closed: thread -> { at, stopped, again }: until when a job has dealt with it. Outlives the job, which you or KEEP take off the list.
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
 
@@ -17,6 +18,7 @@ import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 
 const KEEP = 60; // jobs that are over
+const KEEP_CLOSED = 2000; // threads of such jobs
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const id = (kind) => `${kind}_${randomToken(6)}`;
 
@@ -32,6 +34,8 @@ export class Jobs extends EventEmitter {
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
     this.touched = saved.touched ?? {}; // thread -> when you last wrote there
     this.looked = saved.looked ?? {}; // thread -> the end of the turn that was looked at
+    this.closed = isObject(saved.closed) ? saved.closed : {};
+    for (const job of this.items) if (job.over) this.close(job); // from before this was noted
     this.released = new Set(saved.released); // asks that are yours to answer
     this.since = saved.since ?? null; // when Ultra was switched on
     this.tidySince = saved.tidySince ?? null; // when it began to delete finished sessions (tidy.js)
@@ -44,7 +48,8 @@ export class Jobs extends EventEmitter {
       this.items = this.items.filter((j) => !drop.has(j));
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    this.closed = Object.fromEntries(Object.entries(this.closed).sort(([, a], [, b]) => b.at - a.at).slice(0, KEEP_CLOSED));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), closed: this.closed, released: [...this.released].slice(-300), jobs: this.items }, null, 1));
     this.emit('change');
   }
 
@@ -67,9 +72,27 @@ export class Jobs extends EventEmitter {
     return this.items.findLast((j) => j.source === 'user' && j.items.some((i) => i.thread === thread || i.threads?.includes(thread))) ?? null;
   }
 
-  /** The newest check of a thread of yours that had to do with this one: the thread itself, or a fresh one that took over. */
-  checkOf(thread) {
-    return this.items.findLast((j) => j.source === 'thread' && j.items.some((i) => i.threads.includes(thread))) ?? null;
+  /** Whether an open job has to do with this thread, also when a fresh one took its place there. */
+  busyWith(thread) {
+    return this.open().some((j) => j.items.some((i) => i.thread === thread || i.threads?.includes(thread)));
+  }
+
+  /** Its threads are dealt with until now; one of yours that a fresh agent took over from, until then. */
+  close(job) {
+    for (const item of job.items) {
+      for (const thread of new Set([item.thread, ...(item.threads ?? [])])) {
+        if (!thread) continue;
+        const at = (job.source === 'thread' ? item.left?.[thread] : null) ?? job.endedAt ?? job.updatedAt ?? 0;
+        if (!(this.closed[thread]?.at >= at)) this.closed[thread] = { at, stopped: job.over === 'stopped' };
+      }
+    }
+  }
+
+  /** You had the orchestrator write to this thread: that is new work, also where a job was stopped. */
+  reopen(thread) {
+    if (!this.closed[thread]?.stopped) return;
+    this.closed[thread].again = true;
+    this.save();
   }
 
   create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false, hold = {} }) {
@@ -178,6 +201,7 @@ export class Jobs extends EventEmitter {
   end(job, over) {
     for (const need of [...job.needs]) this.settle(job, need);
     Object.assign(job, { over, wakes: [], endedAt: Date.now(), updatedAt: Date.now() });
+    this.close(job);
     this.save();
   }
 

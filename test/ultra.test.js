@@ -618,12 +618,73 @@ test('the rounds of a thread of yours have the same limit, also after fresh agen
   // Also when that check is over.
   await v.api('POST', `/api/jobs/${j.id}/stop`);
   assert.deepEqual(await quiet(), [5, 1, 1]);
+  // Also when it is taken off the list, or long gone from it, and Vicar starts anew.
+  assert.equal((await v.api('DELETE', `/api/jobs/${j.id}`)).body.ok, true);
+  assert.deepEqual(await quiet(), [5, 0, 1]);
+  await v.stop();
+  await start();
+  assert.deepEqual(await quiet(), [5, 0, 1]);
+  // Nor does the orchestrator get new rounds there by writing of its own accord.
+  const asking = (on) => v.api('PUT', '/api/settings', { orchestrator: { confirmDangerous: on } });
+  await asking(false); // else you are asked first, and your yes would count
+  const sent = await (await runner()).run('send_message', { thread, prompt: 'Once more' }, { turnKind: 'event' });
+  await asking(true);
+  assert.equal(sent.ok, true, sent.text);
+  await until(() => turns === 6);
+  assert.deepEqual(await quiet(), [6, 0, 1]);
   // What you ask for there yourself is new work.
   play.worker = async ({ put }) => (turns++, fs.rmSync(path.join(root, 'broken')), put('fine.txt', 'fine\n'));
   play.reviewer = approve;
   await v.api('POST', `/api/threads/${encodeURIComponent(thread)}/send`, { text: 'Now remove it' });
   await until(async () => (await mine()).some((x) => x.state === 'done'), 9000);
-  assert.deepEqual([turns, (await mine()).length], [6, 2]);
+  assert.deepEqual([turns, (await mine()).length], [7, 1]);
+});
+
+test('given-up work of a thread is stopped and taken off the list at once: no new rounds, before any look', async () => {
+  const root = repo('offlist');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const { thread } = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Offlist', text: 'Make it work' })).body;
+  const j = await rested('Offlist');
+  await v.api('POST', `/api/jobs/${j.id}/stop`);
+  await v.api('DELETE', `/api/jobs/${j.id}`);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual([turns, await job('Offlist')], [5, undefined]);
+  // Had by you through the orchestrator, it is new work.
+  play.worker = async ({ put }) => (turns++, fs.rmSync(path.join(root, 'broken')), put('fine.txt', 'fine\n'));
+  play.reviewer = approve;
+  const sent = await (await runner()).run('send_message', { thread, prompt: 'Now remove it' }, { turnKind: 'user', turnText: 'try it again' });
+  assert.equal(sent.ok, true, sent.text);
+  await over('Offlist');
+  assert.equal(turns, 6);
+});
+
+test('stopped while the fresh agent is being started: that one ends, too, and is no new work', async () => {
+  const root = repo('midway');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const startForJob = ToolRunner.prototype.startForJob;
+  let stopped;
+  ToolRunner.prototype.startForJob = async function (...args) {
+    const id = await startForJob.apply(this, args);
+    const j = await job('Midway');
+    await v.api('POST', `/api/jobs/${j.id}/stop`);
+    stopped = (await v.api('DELETE', `/api/jobs/${j.id}`)).body.ok;
+    return id;
+  };
+  try {
+    await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Midway', text: 'Make it work' });
+    await until(() => stopped, 9000);
+  } finally {
+    ToolRunner.prototype.startForJob = startForJob;
+  }
+  const after = turns;
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual([turns, await job('Midway')], [after, undefined]);
 });
 
 test('an agent that gets nowhere wakes the orchestrator; "stop everything" halts it', async () => {
