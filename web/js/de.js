@@ -1443,6 +1443,8 @@ export default {
   "open defects": "offene Mängel",
   "stopped with open defects": "mit offenen Mängeln gestoppt",
   "waits for a reviewer, usage limit until {when}": "wartet auf einen Prüfer, Nutzungslimit bis {when}",
+  "“{title}”: nobody can review it, since neither Claude Code nor Codex is installed and signed in there. It is checked by itself as soon as one is.": "„{title}“: Niemand kann es prüfen, weil dort weder Claude Code noch Codex installiert und angemeldet ist. Geprüft wird von selbst, sobald einer bereit ist.",
+  "waits until Claude Code or Codex is signed in to review it": "wartet auf die Prüfung, bis Claude Code oder Codex angemeldet ist",
   "only when run again": "erst beim zweiten Lauf",
   "Bring it together": "Zusammenführen",
   "{title}: checked": "{title}: geprüft",

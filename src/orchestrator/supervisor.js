@@ -15,7 +15,8 @@
 //                                          you say so (pickUp)
 //
 // Nobody free to review is no round and no question: the item rests as
-// "checking" with `awaits` and is checked once a usage limit has reset.
+// "checking" with `awaits` and is checked once a usage limit has reset or a
+// reviewer is signed in.
 //
 // What was checked it merges and pushes by itself. Before that it looks for
 // private data, for commits nobody checked and for a deployment the push would
@@ -429,9 +430,16 @@ export class Supervisor extends EventEmitter {
     if (this.checks.has(key) || this.checks.size >= AT_ONCE) return; // asked again when one is over
     const abort = new AbortController();
     this.checks.set(key, abort);
+    const ended = () => this.fleet.locate(item.thread).thread?.doneAt ?? null;
+    const turn = ended();
     this.runs = this.verifier
       .verify(job, item, { signal: abort.signal })
-      .then((r) => !abort.signal.aborted && !job.over && item.state === 'checking' && this.checked(job, item, r))
+      .then((r) => {
+        if (abort.signal.aborted || job.over || item.state !== 'checking') return;
+        // A whole turn went by meanwhile, too short to be seen at work: this result is about neither state.
+        if (ended() !== turn) return;
+        return this.checked(job, item, r);
+      })
       .catch((err) => {
         if (abort.signal.aborted || job.over) return;
         log.warn(`${job.title}, ${item.title}: ${err.message}`);
@@ -457,7 +465,8 @@ export class Supervisor extends EventEmitter {
       // Nobody's fault: no round, no question. Said once, looked at again with every tick.
       const told = Boolean(item.awaits);
       this.set(job, item, { awaits: r.busy, troubles: 0 });
-      if (!told) this.progress(tr('“{title}”: every reviewer is at its usage limit. It is checked by itself after the reset ({when}).', { title: item.title, when: this.clock(r.busy.until) }));
+      if (!told && !r.busy.until) this.progress(tr('“{title}”: nobody can review it, since neither Claude Code nor Codex is installed and signed in there. It is checked by itself as soon as one is.', { title: item.title }));
+      else if (!told) this.progress(tr('“{title}”: every reviewer is at its usage limit. It is checked by itself after the reset ({when}).', { title: item.title, when: this.clock(r.busy.until) }));
       return;
     }
     if (item.awaits) this.set(job, item, { awaits: null });
@@ -537,10 +546,10 @@ export class Supervisor extends EventEmitter {
     }
   }
 
-  /** The item that rests with defects in this thread. */
+  /** The item that rests with defects in this thread, or in the one that took over from it. */
   resting(session) {
-    const found = this.enabled ? this.jobs.ofThread(session) : null;
-    return found?.item.state === 'gave_up' ? found : null;
+    if (this.enabled) for (const job of this.jobs.open()) for (const item of job.items) if (item.state === 'gave_up' && item.threads.includes(session)) return { job, item };
+    return null;
   }
 
   /** You wrote to a thread whose item rests, or had it written: its answer is checked, without new rounds. */
@@ -552,7 +561,17 @@ export class Supervisor extends EventEmitter {
     if (job.source === 'thread') return this.jobs.end(job, 'stopped');
     const { thread } = this.fleet.locate(session);
     this.seen.delete(session);
-    this.set(job, item, { state: 'working', evidence: null, mark: thread?.doneAt ?? null });
+    this.set(job, item, { state: 'working', thread: session, evidence: null, mark: thread?.doneAt ?? null });
+  }
+
+  /** You do without a review where nobody can do it. Gives how many items that was for. */
+  unreviewed(ref) {
+    const job = this.jobs.get(ref);
+    const items = this.enabled && job && !job.over ? job.items.filter((i) => i.awaits) : [];
+    for (const item of items) this.set(job, item, { awaits: null, noReviewer: true });
+    if (items.length) this.note('decided', { job: job.id, need: 'review', answer: 'without', items: items.map((i) => i.title) });
+    this.soon();
+    return items.length;
   }
 
   /** A moment on your clock: "16:40", with the day when it is not today. */
@@ -568,7 +587,7 @@ export class Supervisor extends EventEmitter {
     const { machine, thread } = this.fleet.locate(item.thread);
     const cwd = thread?.cwd ?? item.cwd ?? job.cwd;
     const id = await this.runner.startForJob({ agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings, { last }) });
-    this.set(job, item, { ...patch, state: 'working', evidence: null, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
+    this.set(job, item, { ...patch, state: 'working', evidence: null, left: { ...item.left, [item.thread]: Date.now() }, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
     if (thread && job.source === 'user') machine.call('thread.update', { thread: thread.id, settled: true }).catch(() => {});
   }
 
@@ -921,20 +940,21 @@ export class Supervisor extends EventEmitter {
       if (this.jobs.looked[s.id] === thread.doneAt) continue;
       // Made for a job of yours: that one checked it. Yours only once you write there after its end.
       const made = this.jobs.madeFor(s.id);
-      if (made && !made.over) continue;
+      // The same for one that a check of yours put a fresh agent on, or took it over from: else its rounds would begin anew.
+      const check = this.jobs.checkOf(s.id);
+      if ((made && !made.over) || (check && !check.over)) continue;
       // Once per ended turn, whatever comes of it.
       this.jobs.looked[s.id] = thread.doneAt;
       const { items } = await machine.call('thread.read', { thread: thread.id, limit: 400 });
       const changes = items.filter((i) => i.type === 'changes' && i.at > since);
-      const last = this.jobs.items.findLast((j) => j.source === 'thread' && j.items[0].thread === s.id);
-      const from = Math.max(since, last?.createdAt ?? 0, made?.endedAt ?? 0);
+      const from = Math.max(since, check?.items[0].left?.[s.id] ?? check?.endedAt ?? 0, made?.endedAt ?? 0);
       const fresh = changes.filter((c) => c.at > from);
       // What you asked for since then; the first message says what the thread is about.
       const said = items.filter((i) => i.type === 'user' && !['restart', 'limit'].includes(i.source));
-      const words = said.filter((i) => i.at > from);
+      const words = said.filter((i) => i.at >= from);
       const goal = (words.length ? words : said.slice(-1)).map((i) => String(i.show ?? i.text).trim()).join('\n');
       const about = said[0] && said[0].at <= from && words.length ? `\n(The thread began with: ${line(said[0].show ?? said[0].text, 500)})` : '';
-      if (!goal || !fresh.length || (made && !words.length)) {
+      if (!goal || !fresh.length || ((made || check) && !words.length)) {
         this.jobs.save();
         continue;
       }

@@ -7,7 +7,8 @@
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, awaits, evidence }
 //         state: waiting | working | checking | passed | gave_up | stopped
 //         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
-//         awaits: { until } while it is "checking" and every reviewer is at its usage limit
+//         awaits: { until } while it is "checking" and nobody can review: until a usage limit resets, or null when no reviewer is installed and signed in
+//         left: { thread: when a fresh agent took over from it }
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
 
@@ -64,6 +65,11 @@ export class Jobs extends EventEmitter {
   /** The newest job of yours that thread was started for, also when a fresh one took its place there. */
   madeFor(thread) {
     return this.items.findLast((j) => j.source === 'user' && j.items.some((i) => i.thread === thread || i.threads?.includes(thread))) ?? null;
+  }
+
+  /** The newest check of a thread of yours that had to do with this one: the thread itself, or a fresh one that took over. */
+  checkOf(thread) {
+    return this.items.findLast((j) => j.source === 'thread' && j.items.some((i) => i.threads.includes(thread))) ?? null;
   }
 
   create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false, hold = {} }) {
@@ -206,7 +212,7 @@ export function criteriaOf(job, item) {
 }
 
 /** For the orchestrator. */
-export const describeState = (i) => (i.state === 'gave_up' ? 'stopped with open defects, rests until the user wants to go on' : i.state === 'checking' && i.awaits ? 'waits for a reviewer, goes on by itself after a usage limit resets' : i.state);
+export const describeState = (i) => (i.state === 'gave_up' ? 'stopped with open defects, rests until the user wants to go on' : i.state === 'checking' && i.awaits ? 'waits for a reviewer, is checked by itself once one is free' : i.state);
 
 /** One word for the whole: working | checking | needs_you | gave_up | ready | done | stopped */
 export function stateOf(job) {
@@ -237,7 +243,7 @@ export const publicJob = (job) => ({
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
   needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),
-  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, awaits: i.awaits?.until ?? null, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
+  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, awaits: i.awaits ?? null, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
 });
 
 const publicEvidence = (e) => ({ ok: e.ok, level: e.level, files: e.files, checks: e.checks, reviewers: e.reviewers, criteria: e.criteria, findings: e.findings.map((f) => f.text), notes: e.notes, accepted: Boolean(e.accepted), at: e.at });

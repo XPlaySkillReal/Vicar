@@ -33,6 +33,7 @@ export function jobCard(job, { open, send }) {
     ),
     over ? null : job.items.map((i) => itemRow(i, open)),
     job.paused || over || !job.items.some((i) => i.state === 'gave_up') ? null : restBox(job),
+    job.paused || over || !job.items.some((i) => i.awaits) ? null : h('div.card-acts', h('button.btn', { type: 'button', onclick: () => post(`/api/jobs/${job.id}/unreviewed`).catch(toastError) }, tr('Go on without an independent review'))),
     job.paused ? null : job.needs.map((n) => needBox(n, send)),
     details(job, open, over),
   );
@@ -40,7 +41,7 @@ export function jobCard(job, { open, send }) {
 
 function itemRow(i, open) {
   const mark = i.state === 'passed' ? icon('check') : i.state === 'working' || i.state === 'checking' ? h('span.spin') : h('span.dot');
-  const text = [i.awaits && i.state === 'checking' ? tr('waits for a reviewer, usage limit until {when}', { when: clockTime(i.awaits) }) : tr(ITEM[i.state] ?? i.state), i.rounds && i.state !== 'passed' ? tr('sent back {n}×', { n: i.rounds }) : null].filter(Boolean).join(' · ');
+  const text = [i.awaits && i.state === 'checking' ? i.awaits.until ? tr('waits for a reviewer, usage limit until {when}', { when: clockTime(i.awaits.until) }) : tr('waits until Claude Code or Codex is signed in to review it') : tr(ITEM[i.state] ?? i.state), i.rounds && i.state !== 'passed' ? tr('sent back {n}×', { n: i.rounds }) : null].filter(Boolean).join(' · ');
   return h('button.agent-row', { type: 'button', disabled: !i.thread || !findThread(i.thread), onclick: () => open(i.thread) }, mark, h('span.agent-text', h('span.agent-title', i.title), h('span.agent-last', text)), icon('chevron'));
 }
 

@@ -1034,6 +1034,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     return { ok: true };
   });
   r.on('POST', '/api/jobs/:id/stop', async (ctx) => ({ ok: await ultra.stopJob(ctx.params.id) }));
+  r.on('POST', '/api/jobs/:id/unreviewed', (ctx) => ({ ok: ultra.unreviewed(ctx.params.id) > 0 }));
   // What rests with open defects: another go, or taken as it is.
   r.on('POST', '/api/jobs/:id/defects', async (ctx) => {
     const { action } = ctx.body;

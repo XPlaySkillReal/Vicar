@@ -174,7 +174,7 @@ export class Verifier {
   /**
    * Check one item. Gives the evidence, or { wait } when a check needs your OK
    * first, or { moved: true } when something changed under its hands, or
-   * { busy: { until } } when every reviewer is at its usage limit. Throws
+   * { busy: { until } } when nobody can review right now. Throws
    * with code 'trouble' when it could not be checked, which says nothing about the work.
    */
   async verify(job, item, { signal } = {}) {
@@ -235,7 +235,6 @@ export class Verifier {
       while (reviewers.length < (level === 'strict' ? 2 : 1) && (verdict?.ok ?? true)) {
         const { agent, busy } = await this.reviewer(machine, thread.agent, reviewers.map((r) => r.agent));
         if (busy) return { busy };
-        if (!agent) throw trouble('Neither Claude Code nor Codex can review: not installed or not signed in.');
         try {
           verdict = await this.review({ machine, author: thread.id, agent, root, signal, prompt: reviewPrompt({ job, item, criteria, said, facts, hints, ran }), work: { facts, hints, ran }, checks: allowed, count: criteria.length });
         } catch (err) {
@@ -253,17 +252,17 @@ export class Verifier {
     return result({ checks: checked, reviewers, criteria: (verdict?.criteria ?? []).map((c) => ({ ...c, text: criteria[c.n - 1] })) });
   }
 
-  /** Who can review now: { agent }, null when nobody ever could, or { busy: { until } } when all who could are at their usage limit. */
+  /** Who can review now: { agent }, or { busy: { until } }: when the first usage limit resets, null when none is installed and signed in. */
   async reviewer(machine, author, not = []) {
     const agents = await machine.agents();
     const until = (id) => Math.max(this.usage?.full(machine.id, id, FULL)?.resetsAt ?? 0, this.limited.get(`${machine.id} ${id}`) ?? 0);
     const agent = pickReviewer(agents, { author, not, full: (id) => until(id) > Date.now() });
     if (agent) return { agent };
     const resets = REVIEWERS.filter((id) => pickReviewer(agents.filter((a) => a.id === id), { author })).map(until);
-    return resets.length ? { agent, busy: { until: Math.min(...resets) } } : { agent };
+    return { busy: { until: resets.length ? Math.min(...resets) : null } };
   }
 
-  /** { until } while every reviewer of an item is at its usage limit, else null. Costs nothing: no check runs for it. */
+  /** { until } while nobody can review an item, else null. Costs nothing: no check runs for it. */
   async busy(item) {
     const { machine, thread } = this.fleet.locate(item.thread);
     return (machine && thread && (await this.reviewer(machine, thread.agent)).busy) || null;

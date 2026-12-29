@@ -294,7 +294,7 @@ test('reviewers at 90 % of their limit: it waits for the reset and is checked by
   play.orchestrator = conductor({ title: 'Full', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Wait', prompt: 'a', criteria: ['a is there'] }] });
   await say('go');
   const j = await until(async () => ((await job('Full'))?.items[0].awaits ? job('Full') : null));
-  assert.deepEqual([j.items[0].state, j.items[0].awaits, j.items[0].rounds, j.needs, reviews], ['checking', resetsAt, 0, [], 0]);
+  assert.deepEqual([j.items[0].state, j.items[0].awaits.until, j.items[0].rounds, j.needs, reviews], ['checking', resetsAt, 0, [], 0]);
   const merge = await need('Full', 'merge');
   assert.deepEqual([reviews, (await job('Full')).items[0].rounds, (await job('Full')).items[0].awaits], [1, 0, null]);
   assert.equal(await reports(/“Wait”: every reviewer is at its usage limit/), 1, 'said once');
@@ -302,6 +302,37 @@ test('reviewers at 90 % of their limit: it waits for the reset and is checked by
   await answer(merge, 1);
   await over('Full');
   limits([]);
+});
+
+test('no reviewer signed in: it waits without a question and is checked once one is; going on without is only yours', async (t) => {
+  const signedIn = (on) => {
+    for (const a of world.agents.infos) a.signedIn = on;
+    world.host.emit('event', 'agents', {});
+  };
+  t.after(() => signedIn(true));
+  play.worker = async ({ put }) => (put('a.txt', 'a\n'), signedIn(false));
+  let reviews = 0;
+  play.reviewer = async (o) => (reviews++, approve(o));
+  for (const [title, without] of [['Nobody', false], ['Without', true]]) {
+    const root = repo(title.toLowerCase());
+    await allow(root);
+    play.orchestrator = conductor({ title, merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: `${title} a`, prompt: 'a', criteria: ['a is there'] }] });
+    reviews = 0;
+    await say('go');
+    await until(async () => (await job(title))?.items[0].awaits).catch(async (err) => assert.fail(`${err.message}: ${JSON.stringify(await job(title))} ${JSON.stringify((await transcript()).slice(-4))}`));
+    await new Promise((r) => setTimeout(r, 900)); // many looks
+    const j = await job(title);
+    assert.deepEqual([j.items[0].awaits, j.items[0].state, j.items[0].rounds, j.needs, reviews], [{ until: null }, 'checking', 0, [], 0]);
+    assert.equal(await reports(new RegExp(`“${title} a”: nobody can review it`)), 1);
+    if (without) assert.equal((await v.api('POST', `/api/jobs/${j.id}/unreviewed`)).body.ok, true);
+    else signedIn(true);
+    const merge = await need(title, 'merge');
+    assert.equal(reviews, without ? 0 : 1);
+    if (without) assert.match(merge.detail, /Not reviewed independently/);
+    await answer(merge, 1);
+    await over(title);
+    signedIn(true);
+  }
 });
 
 test('reviewers that run into their limit: no round, no question, no place taken from other agents, also over a restart', async () => {
@@ -384,6 +415,33 @@ test('a change after the check makes it void', async () => {
   await answer(n, 0);
   await over('Later');
   assert.equal(fs.existsSync(path.join(root, 'late.txt')), true, 'checked with it, merged with it');
+});
+
+test('a turn that begins and ends during a check makes its result void', async (t) => {
+  const { Verifier } = await import('../src/orchestrator/verify.js');
+  const { verify } = Verifier.prototype;
+  t.after(() => (Verifier.prototype.verify = verify));
+  let checks = 0;
+  Verifier.prototype.verify = async function (j, item, o) {
+    const result = await verify.call(this, j, item, o);
+    if (checks++) return result;
+    // Too short for Vicar to see it at work.
+    const thread = world.get(item.thread);
+    thread.turnStarted();
+    thread.turnEnded();
+    const { doneAt } = thread.summary();
+    await until(() => this.fleet.locate(item.thread).thread.doneAt === doneAt);
+    return result;
+  };
+  const root = repo('short');
+  await allow(root);
+  play.worker = async ({ put }) => put('a.txt', 'a\n');
+  play.reviewer = approve;
+  play.orchestrator = conductor({ title: 'Short', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Short a', prompt: 'a', criteria: ['a is there'] }] });
+  await say('go');
+  await answer(await need('Short', 'merge'), 1);
+  await over('Short');
+  assert.equal(checks, 2);
 });
 
 test('what an agent writes widens nothing: another project, a merge, a new agent', async () => {
@@ -536,6 +594,36 @@ test('a thread of yours is checked when you are away from it, and left alone whe
   assert.equal(world.get(id).items && fs.readFileSync(path.join(root, 'mine.txt'), 'utf8'), 'good\n');
   assert.equal(git(root, 'log', '--oneline').split('\n').length, 1, 'nothing is committed in your project');
   assert.equal(await job('Leave me'), undefined);
+});
+
+test('the rounds of a thread of yours have the same limit, also after fresh agents took over from it', async () => {
+  const root = repo('endless');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const mine = async () => (await ultra()).jobs.filter((j) => j.cwd === root);
+  const { thread } = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Endless', text: 'Make it work' })).body;
+  const j = await rested('Endless');
+  assert.deepEqual([turns, j.items[0].rounds, j.source], [5, 4, 'thread']);
+  assert.notEqual(j.items[0].thread, thread);
+  const quiet = async () => {
+    await new Promise((r) => setTimeout(r, 1500)); // longer than the time you are left alone
+    return [turns, (await mine()).length, await reports(/“Endless” still has defects/)];
+  };
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  await v.stop();
+  await start();
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  // Also when that check is over.
+  await v.api('POST', `/api/jobs/${j.id}/stop`);
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  // What you ask for there yourself is new work.
+  play.worker = async ({ put }) => (turns++, fs.rmSync(path.join(root, 'broken')), put('fine.txt', 'fine\n'));
+  play.reviewer = approve;
+  await v.api('POST', `/api/threads/${encodeURIComponent(thread)}/send`, { text: 'Now remove it' });
+  await until(async () => (await mine()).some((x) => x.state === 'done'), 9000);
+  assert.deepEqual([turns, (await mine()).length], [6, 2]);
 });
 
 test('an agent that gets nowhere wakes the orchestrator; "stop everything" halts it', async () => {
