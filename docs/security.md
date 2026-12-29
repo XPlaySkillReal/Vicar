@@ -7,7 +7,7 @@ Vicar directs every coding agent on every machine you connect. Treat access to i
 - On setup, your password and a random salt go through **scrypt** (N = 2^17, r = 8, p = 1), producing 64 bytes. The first half is the **vault key**, the second half the **auth key**.
 - `data/auth.json` stores only the scrypt parameters, the salt and SHA-256 of the auth key. It is enough to check a password, but it does not reveal the vault key.
 - `data/vault.json` is one AES-256-GCM box (random 96-bit IV, authentication tag, fixed associated data). It holds machine definitions, SSH private keys and passphrases, SSH passwords, trusted host keys and the Vicar key pair.
-- The vault key exists only in memory while Vicar is unlocked, and it is zeroed on lock. After a restart, Vicar is locked until you sign in, or until a paired phone opens it (below).
+- The vault key exists only in memory while Vicar is unlocked, and it is zeroed on lock. After a restart, Vicar is locked until you sign in, or until a paired phone or desktop app opens it (below).
 - All files in `data/` are created with mode 0600, and directories with 0700. What is not a secret is stored there as plain text: settings, memory, tasks and your conversations with the orchestrator (all of them, until you delete the history). The threads themselves are plain text with the host of the server they run on (`~/.local/state/vicar-host`, mode 0700).
 - **A backup** (`vicar backup`) is one AES-256-GCM box with a key made by scrypt from a password of its own. It holds everything a thief would want, the keys in `data/remote/` included: the password is all that protects it.
 - That plain text can say a lot about you and your projects. Vicar cannot encrypt it, since it works with it while the vault is locked: put `data/` on an encrypted disk, and keep backups of it encrypted.
@@ -15,7 +15,7 @@ Vicar directs every coding agent on every machine you connect. Treat access to i
 - Private keys and passwords are write-only from the browser: the UI can replace or remove them, but never read them back.
 - Vicar needs no API keys: the orchestrator is a coding agent signed in with your own account, and its sign-in stays with that agent.
 
-There is deliberately no "remember me" unlock. A vault that unlocks itself on boot would need its key on disk. A paired phone can open it, because the phone holds the missing half: see *Phones*.
+There is deliberately no "remember me" unlock. A vault that unlocks itself on boot would need its key on disk. A paired phone or desktop app can open it, because it holds the missing half: see *Phone app*.
 
 ## The first start
 
@@ -27,10 +27,10 @@ Whoever sets the first password owns Vicar. So the page asks for a **setup code*
 - The self-signed certificate is good for three years. For the last 60 days Vicar says so in its log and under *Settings → Security*. It is never replaced by itself, because phones and the desktop app accept only that one: `vicar renew-certificate` and a restart make a new one, then pair the phones again.
 - Before you sign in, the server says only whether a password is set and which language the page has.
 - **Behind a reverse proxy**, set `VICAR_TRUSTED_PROXIES` to its address; otherwise all visitors count as one for the rate limit. A forwarded address from anyone else is ignored. `VICAR_ALLOWED_HOSTS` limits the host names Vicar answers to, against DNS rebinding.
-- **Sensitive changes** need the password again unless you entered it in the last ten minutes: other start options for the orchestrator, risky actions without confirmation, another Kroko address, and from a phone also adding, changing, removing or trusting a machine.
+- **Sensitive changes** need the password again unless you entered it in the last ten minutes: other start options for the orchestrator, risky actions without confirmation, another Kroko address, and from a phone or a desktop app that signed in by itself also adding, changing, removing or trusting a machine. Such a desktop app also needs it to show a pairing code and to sign out everywhere, which would otherwise leave it with a sign-in that is in no list.
 - Session cookies: random 256-bit tokens, kept only in memory, `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS. Idle timeout is 7 days, absolute timeout 30 days.
 - Login is rate limited per client address with exponential backoff; at most two passwords are checked at a time and parallel guesses count, so guessing cannot use up the server either. An IPv6 network (/64) counts as one address. Changing the password has the same limit.
-- **Sign out everywhere** (*Settings → Security*) ends every other sign-in and, if you like, unpairs all phones. Changing the password signs out the other browsers. Open connections of whoever lost access are closed at once.
+- **Sign out everywhere** (*Settings → Security*) ends every other sign-in, those of desktop apps included, and, if you like, unpairs all phones. Changing the password signs out the other browsers and desktop apps. Open connections of whoever lost access are closed at once.
 - Every state-changing request and every WebSocket upgrade must carry a matching `Origin` header (or none).
 - Strict Content-Security-Policy: no inline scripts, no third-party origins. Frame embedding is denied.
 
@@ -54,15 +54,17 @@ If you expose Vicar beyond your LAN, put it behind a VPN or an authenticating re
 
 ## Desktop app
 
-- **App password:** everything the app stores on the PC (the session cookie, view settings, drafts, Vicar's address and certificate) is in one file, encrypted with XChaCha20-Poly1305. The key comes from the app password through Argon2id (256 MiB, 3 passes) and is only in memory while the app is unlocked. The file is readable by your user only; a changed byte makes it unreadable.
+- **App password:** everything the app stores on the PC (the session cookie, its token, view settings, drafts, Vicar's address and certificate) is in one file, encrypted with XChaCha20-Poly1305. The key comes from the app password through Argon2id (256 MiB, 3 passes) and is only in memory while the app is unlocked. The file is readable by your user only; a changed byte makes it unreadable.
 - **Nothing else on disk:** WebKit keeps cookies, storage and cache in memory only.
 - **Lock:** with Ctrl L, after 15 minutes without input, with the PC's screen lock and before sleep. Locking ends the page's processes, wipes the key and takes back the notifications.
 - **Connection:** https only. Before anything is sent, the app compares Vicar's certificate with the one it was installed with, and refuses every other, also one the PC would trust. (With a certificate from an authority there is no pin; the PC's trust store decides.) A changed address or certificate has to be confirmed after unlocking, and the old sign-in is not sent there.
-- **Installing** goes over SSH, which vouches for the program, the address and the certificate. The installer runs on Vicar's machine with your SSH user and only reads.
+- **Staying signed in:** after you signed in with the password, the app gets a token of its own, made, stored and sealed like a phone's (above): Vicar keeps only its SHA-256, the PC keeps it only in the encrypted file, and the page never sees it. No password is stored on either side. The token brings a new session after Vicar was restarted and opens Vicar's vault, so on a PC with the app the app password is what protects both. It ends at once when you remove the PC (*Settings → Desktop app*, in any browser), sign out in the app, sign out everywhere, change the password or lock Vicar, and by itself after 90 days without use. The price: before, a sign-in ended after 30 days or with a restart of Vicar.
+- **An update keeps the app unlocked:** the old version hands the vault's key to the new one, in the same process, through a pipe that is in memory only and read once. In the moment before the new version shuts other programs out, malware running as your user could read it there; it could also replace the app itself (below).
+- **Installing:** the installer comes over the connection you are signed in with and holds nothing secret. In the app that connection is pinned. In a browser it is as good as the certificate you accepted there: with Vicar's own certificate, compare its fingerprint, or use SSH (`desktop/README.md`), which vouches for the program, the address and the certificate.
 - **Updating** from within the app goes over the same pinned connection, with your sign-in. The page can only ask for it: the app takes nothing but a higher version of itself, from its own Vicar. So whoever controls Vicar's machine can also change the app on the PC, as with the installer.
 - **The page** runs in WebKit's sandbox (bubblewrap) without access to your files; if the sandbox does not start, the app stays closed. Only Vicar's own origin loads in the window. It may use the microphone and notifications without asking; the camera and location are refused, and the developer tools are off.
 - **The process** cannot be read or debugged by other programs of the same user, and neither it nor WebKit's processes leave memory dumps.
-- **Not protected:** what you download (plain files in your download folder), notifications while the app is unlocked, and memory the system moves to an unencrypted swap or hibernation file. Malware running as your user can still watch the screen and keyboard or replace the app; root can do anything. The session at Vicar itself ends only by signing out, a password change or a restart of Vicar.
+- **Not protected:** what you download (plain files in your download folder), notifications while the app is unlocked, and memory the system moves to an unencrypted swap or hibernation file. Malware running as your user can still watch the screen and keyboard or replace the app; root can do anything. The app's access to Vicar ends as described above, not by locking the app.
 
 ## SSH
 

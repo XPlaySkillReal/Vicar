@@ -81,7 +81,7 @@ const validZone = (zone) => {
 };
 
 /** `ultraTimes`: how patient Ultra is, for tests. */
-export async function createApp({ ultraTimes = {} } = {}) {
+export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   ensureDir(DATA_DIR);
   const settings = new Settings();
   setLanguage(settings.get().language);
@@ -190,7 +190,10 @@ export async function createApp({ ultraTimes = {} } = {}) {
   vault.on('locked', () => devices.sealed.clear());
   // Whoever is signed out or unpaired also loses the connections they have open.
   auth.on('revoked', () => hub.dropRevoked());
-  devices.on('removed', () => hub.dropRevoked());
+  devices.on('removed', (id) => {
+    auth.endSessionsOf(id);
+    hub.dropRevoked();
+  });
   for (const ev of ['unlocked', 'locked']) vault.on(ev, () => hub.broadcast({ type: 'vault', unlocked: vault.unlocked }));
   const notifier = new Notifier({ devices, file: paths.notify, may: (urgent) => mayInterrupt(settings.get().notifications.quiet, urgent) });
   let tlsCert = null; // set by listen(); the phone app pins it
@@ -656,18 +659,6 @@ export async function createApp({ ultraTimes = {} } = {}) {
   // --- routes -----------------------------------------------------------------
 
   const r = new Router();
-  const phones = setupPhones({ r, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, kept: (session, item) => ultra.keeps(session, item) });
-  setupDesktop({ r });
-
-  // You have read which files were damaged at the start.
-  r.on('POST', '/api/damaged/seen', () => {
-    damaged.length = 0;
-    return { ok: true };
-  });
-
-  // Before signing in only what the page needs to show the right form.
-  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, language: settings.get().language, ...(ctx.authed ? { unlocked: vault.unlocked, version: VERSION } : {}) }), { auth: false });
-
   // Some changes ask for the password again, unless it was given a moment ago.
   const FRESH_MS = 10 * 60 * 1000;
   const fresh = new Map(); // session token or phone id -> until when
@@ -679,9 +670,22 @@ export async function createApp({ ultraTimes = {} } = {}) {
   function passwordFirst(ctx) {
     if (!(fresh.get(who(ctx)) > Date.now())) throw Object.assign(httpError(403, tr('Enter your Vicar password for this.')), { code: 'password' });
   }
-  /** What reaches other machines: a lost phone is not enough to change it. */
+
+  const phones = setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, kept: (session, item) => ultra.keeps(session, item) });
+  setupDesktop({ r, auth, devices, vault, program: desktopProgram });
+
+  // You have read which files were damaged at the start.
+  r.on('POST', '/api/damaged/seen', () => {
+    damaged.length = 0;
+    return { ok: true };
+  });
+
+  // Before signing in only what the page needs to show the right form.
+  r.on('GET', '/api/status', (ctx) => ({ setup: auth.isSetUp(), authenticated: ctx.authed, language: settings.get().language, ...(ctx.authed ? { unlocked: vault.unlocked, version: VERSION, desktop: Boolean(ctx.desktop) } : {}) }), { auth: false });
+
+  /** What reaches other machines: a lost phone, or a desktop app that stays signed in, is not enough to change it. */
   const notByPhoneAlone = (fn) => (ctx) => {
-    if (ctx.device) passwordFirst(ctx);
+    if (ctx.device || ctx.desktop) passwordFirst(ctx);
     return fn(ctx);
   };
   r.on('POST', '/api/verify', async (ctx) => {
@@ -724,9 +728,14 @@ export async function createApp({ ultraTimes = {} } = {}) {
     return { unlocked: vault.unlocked };
   });
 
-  // Everyone out: every browser, and the phones too if you say so.
+  // Everyone out: every browser and desktop app, and the phones too if you say so.
+  // The desktop app this comes from gets a new entry (web/js/desktop.js). What
+  // comes out here is a sign-in like one with the password, bound to no PC in
+  // the list, so an app that signed in by its token has to give the password.
   r.on('POST', '/api/logout-everywhere', (ctx) => {
+    if (ctx.desktop) passwordFirst(ctx);
     if (ctx.body.phones === true) devices.removeAll();
+    else devices.removeDesktops();
     auth.signOutAll();
     if (!ctx.device) ctx.setSession(auth.createSession());
     return { ok: true };
@@ -735,6 +744,7 @@ export async function createApp({ ultraTimes = {} } = {}) {
   // Until the password is typed again, nothing opens the vault, no phone either.
   r.on('POST', '/api/lock', (ctx) => {
     vault.lock();
+    devices.removeDesktops();
     devices.forgetSeals();
     auth.signOutAll();
     ctx.clearSession();
@@ -743,6 +753,8 @@ export async function createApp({ ultraTimes = {} } = {}) {
 
   r.on('POST', '/api/logout', (ctx) => {
     auth.logout(ctx.token);
+    // Signing out in the desktop app means it: its token goes as well.
+    if (ctx.desktop) devices.remove(ctx.desktop.id);
     ctx.clearSession();
     return { ok: true };
   });
@@ -943,6 +955,7 @@ export async function createApp({ ultraTimes = {} } = {}) {
   r.on('POST', '/api/password', async (ctx) => {
     const token = await auth.changePassword(ctx.body.current, ctx.body.next, ctx.ip);
     if (ctx.body.phones === true) devices.removeAll();
+    else devices.removeDesktops();
     passwordGiven(token);
     ctx.setSession(token);
     return { ok: true };
@@ -1308,12 +1321,13 @@ export async function createApp({ ultraTimes = {} } = {}) {
 
     const { ip, secure } = clientOf(req);
     const cookie = (value, maxAge) => res.setHeader('set-cookie', `${sessionCookie(secure)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
-    const { token, bearer, device, authed } = identify(req);
+    const { token, bearer, device, desktop, authed } = identify(req);
     const ctx = {
       req,
       res,
       token,
       device,
+      desktop,
       bearer,
       raw: false, // set by handlers that answer on their own (streams, redirects, files)
       authed,
@@ -1330,7 +1344,12 @@ export async function createApp({ ultraTimes = {} } = {}) {
     if (route.auth && !ctx.authed) return sendJson(res, 401, { error: tr('Sign in first.') });
     try {
       ctx.params = route.params;
-      if (req.method !== 'GET' && !route.rawBody) ctx.body = await readJsonBody(req);
+      if (req.method !== 'GET' && !route.rawBody) {
+        ctx.body = await readJsonBody(req);
+        // A body can take its time, and the access may be gone by now.
+        Object.assign(ctx, identify(req));
+        if (route.auth && !ctx.authed) throw httpError(401, tr('Sign in first.'));
+      }
       const out = await route.handler(ctx);
       if (!ctx.raw) sendJson(res, 200, out ?? { ok: true });
     } catch (err) {
@@ -1347,7 +1366,10 @@ export async function createApp({ ultraTimes = {} } = {}) {
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
     const device = bearer ? devices.verify(bearer) : null;
     if (device) phoneOpensVault(device, bearer);
-    return { token, bearer, device, authed: auth.validate(token) || Boolean(device) };
+    const signedIn = auth.validate(token);
+    // The desktop app this session belongs to, if it is one's.
+    const desktop = signedIn ? devices.get(auth.deviceOf(token)) : null;
+    return { token, bearer, device, desktop, authed: signedIn || Boolean(device) };
   }
 
   /** A paired phone opens the vault after a restart, as signing in does (devices.js). */

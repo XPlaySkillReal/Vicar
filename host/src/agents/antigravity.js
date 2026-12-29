@@ -38,7 +38,7 @@ export class AntigravityDriver {
     const args = ['acp', '--cli_dir_name', 'vicar', ...(this.full ? ['--dangerously-skip-permissions'] : [])];
     const rpc = (this.rpc = new Rpc(startAgent('agy', args, { cwd: meta.cwd }), {
       request: (m, p) => this.onRequest(m, p),
-      notify: (m, p) => m === 'session/update' && p.sessionId === this.id && this.onUpdate(p.update),
+      notify: (m, p) => m === 'session/update' && p.sessionId === (this.id ??= p.sessionId) && this.onUpdate(p.update),
       exit: (message) => {
         if (this.closed || this.rpc !== rpc) return;
         this.rpc = this.opening = null;
@@ -59,7 +59,10 @@ export class AntigravityDriver {
         this.thread.notice('Antigravity no longer has this conversation. It goes on without what was said before.', { level: 'warn' });
       }
     }
-    session ??= await rpc.call('session/new', params, 60_000);
+    if (!session) {
+      this.id = null; // its first updates can come together with the answer, before the id is set below
+      session = await rpc.call('session/new', params, 60_000);
+    }
     this.id = session.sessionId ?? this.id;
     this.options = Object.fromEntries((session.configOptions ?? []).map((o) => [o.id, o.currentValue]));
     this.defaults = { ...this.options };

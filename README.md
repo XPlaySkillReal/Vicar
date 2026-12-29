@@ -35,7 +35,7 @@ npm start
 
 Open `https://<your-server>:3077` and set a password. The page asks for the setup code that Vicar prints when it starts (or `npx vicar setup-code`). Your browser warns once about the self-signed certificate (the microphone needs HTTPS). Then download a speech model under *Settings → Voice*. To run Vicar as a service, see [deploy/](deploy/).
 
-**As a Linux app:** build it once with `scripts/build-desktop.sh`, then install it on your PC with one command over SSH; see [desktop/README.md](desktop/README.md).
+**As a Linux app:** build it once with `scripts/build-desktop.sh`, then install it on your PC with the installer from *Settings → Desktop app*; see [desktop/README.md](desktop/README.md).
 
 ## How it works
 

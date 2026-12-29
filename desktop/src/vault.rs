@@ -36,6 +36,9 @@ pub struct State {
     pub cert: Option<String>,
     /// `Set-Cookie` lines: the sign-in.
     pub cookies: Vec<String>,
+    /// The app's own token at Vicar, for a new session after a restart; empty without one.
+    #[serde(default)]
+    pub token: String,
     /// The page's storage as JSON: view settings and unsent drafts.
     pub storage: String,
 }
@@ -61,7 +64,7 @@ impl From<io::Error> for Error {
 
 impl State {
     pub fn new(url: String, cert: Option<String>) -> State {
-        State { url, cert, cookies: Vec::new(), storage: String::new() }
+        State { url, cert, cookies: Vec::new(), token: String::new(), storage: String::new() }
     }
 }
 
@@ -75,6 +78,20 @@ impl Vault {
 
     /// Takes about a second: call it off the main thread.
     pub fn open(path: &Path, password: &str) -> Result<(Vault, State), Error> {
+        Vault::open_by(path, |salt| derive(password, salt))
+    }
+
+    /// With the key an unlocked app handed to its update (`Vault::key`).
+    pub fn open_with_key(path: &Path, key: Zeroizing<[u8; 32]>) -> Result<(Vault, State), Error> {
+        Vault::open_by(path, |_| Ok(key))
+    }
+
+    /// Opens the vault without the password: never to be written to disk.
+    pub fn key(&self) -> Zeroizing<[u8; 32]> {
+        self.key.clone()
+    }
+
+    fn open_by(path: &Path, key: impl FnOnce(&[u8]) -> Result<Zeroizing<[u8; 32]>, Error>) -> Result<(Vault, State), Error> {
         let file = fs::read(path)?;
         if file.len() < HEAD + NONCE || !file.starts_with(MAGIC) {
             return Err(Error::Locked);
@@ -82,7 +99,7 @@ impl Vault {
         let (head, rest) = file.split_at(HEAD);
         let (nonce, sealed) = rest.split_at(NONCE);
         let salt: [u8; SALT] = head[MAGIC.len()..].try_into().expect("length checked");
-        let key = derive(password, &salt)?;
+        let key = key(&salt)?;
         let plain = XChaCha20Poly1305::new(key.as_slice().into())
             .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: head })
             .map(Zeroizing::new)
@@ -144,6 +161,7 @@ mod tests {
             url: "https://192.168.0.10:3077".into(),
             cert: Some("CERT".into()),
             cookies: vec!["vicar_session=SECRET-TOKEN".into()],
+            token: "DEVICE-TOKEN".into(),
             storage: "{}".into(),
         }
     }
@@ -165,11 +183,30 @@ mod tests {
     }
 
     #[test]
+    fn opens_with_the_key_of_an_unlocked_app() {
+        let path = temp("key");
+        let vault = Vault::create(&path, "correct horse", &state()).unwrap();
+        let (again, found) = Vault::open_with_key(&path, vault.key()).unwrap();
+        assert!(found == state());
+        again.save(&found).unwrap();
+        assert!(Vault::open(&path, "correct horse").is_ok(), "the password still fits");
+        assert!(matches!(Vault::open_with_key(&path, Zeroizing::new([7; 32])), Err(Error::Locked)));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_vault_from_before_tokens_opens() {
+        let old = r#"{"url":"https://192.168.0.10:3077","cert":null,"cookies":["a=b"],"storage":"{}"}"#;
+        let state: State = serde_json::from_str(old).unwrap();
+        assert!(state.token.is_empty() && state.cookies.len() == 1);
+    }
+
+    #[test]
     fn nothing_readable_on_disk_and_closed_to_others() {
         let path = temp("disk");
         let vault = Vault::create(&path, "correct horse", &state()).unwrap();
         let first = fs::read(&path).unwrap();
-        for secret in ["SECRET", "192.168", "CERT", "horse"] {
+        for secret in ["SECRET", "DEVICE", "192.168", "CERT", "horse"] {
             assert!(!first.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret}");
         }
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
