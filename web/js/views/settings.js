@@ -90,6 +90,8 @@ class SettingsModal {
     this.content = h('div.modal-content');
     this.settled = false; // a choice was just made: nothing is typed or open any more
     for (const ev of ['pointerdown', 'keydown']) this.content.addEventListener(ev, () => (this.settled = false));
+    // A select keeps the focus after a choice, but what depends on it has to follow.
+    this.content.addEventListener('change', (ev) => ev.target.matches('select') && (this.settled = true));
     this.backdrop = h(
       'div.modal-backdrop',
       { onclick: (ev) => ev.target === this.backdrop && this.close() },
@@ -497,10 +499,9 @@ class SettingsModal {
     const agent = o.agent || 'auto';
     const usable = agents.filter((a) => a.installed);
     const now = agent === 'auto' ? (srv.brainKind ?? usable.find((a) => a.signedIn !== false)?.id) : agent;
-    const status = srv.brainStarting ? h('div.callout', tr('Starting the orchestrator agent…')) : srv.brainError ? h('div.callout.warn', srv.brainError) : srv.brain ? h('div.callout.ok', tr('Running: {brain}.', { brain: srv.brain })) : null;
     return [
       h('div.section', h('p', tr('The orchestrator is a coding agent of your choice, signed in with your own account. It has no hands of its own: it can only start and steer threads, remember things and plan. No API key.'))),
-      status,
+      this.brainStatus(o, srv),
       h(
         'div.grid2',
         h('div.field', h('label', { for: 'or-machine' }, tr('Runs on')), select('or-machine', machineId, state.fleet.tree.filter((m) => m.kind !== 'remote').map((m) => [m.id, m.status === 'online' ? m.label : `${m.label} (${tr('offline')})`]), (v) => save({ machine: v }))),
@@ -520,6 +521,17 @@ class SettingsModal {
       h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (deleting threads, allowing what agents ask for, running commands)')),
       h('div.row', { style: { marginTop: '16px' } }, h('button.btn', { type: 'button', onclick: () => post('/api/conversation/new', {}).then(() => toast(tr('The next message starts a new conversation.'), { timeout: 2500 }), toastError) }, icon('refresh'), tr('New conversation')), h('span.hint', tr('Memory is kept.'))),
     ];
+  }
+
+  /** What runs as the orchestrator, and why it is not (yet) what is chosen. */
+  brainStatus(o, srv) {
+    const picked = o.agent && o.agent !== 'auto' ? agentName(o.agent) : null;
+    if (srv.brainStarting) return h('div.callout', { role: 'status' }, picked ? tr('Starting {agent}…', { agent: picked }) : tr('Starting the orchestrator agent…'));
+    if (srv.brainError) return h('div.callout.warn', { role: 'status' }, picked ? tr('{agent} is not running, and no other agent takes its place: {error}', { agent: picked, error: srv.brainError }) : srv.brainError);
+    if (!srv.brain) return null;
+    const applied = (!picked || srv.brainKind === o.agent) && srv.brainSession?.split('/')[0] === (o.machine || 'local');
+    if (applied) return h('div.callout.ok', { role: 'status' }, tr('Running: {brain}.', { brain: srv.brain }));
+    return h('div.callout', { role: 'status' }, tr('Your choice is not applied yet. Still running: {brain}.', { brain: srv.brain }));
   }
 
   // ------------------------------------------------------------ agents
