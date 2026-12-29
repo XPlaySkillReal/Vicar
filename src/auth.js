@@ -186,11 +186,30 @@ export class Auth extends EventEmitter {
     this.emit('revoked');
   }
 
-  createSession() {
+  /** `device`: the desktop app it belongs to (devices.js); it ends with that one's entry. */
+  createSession(device = null) {
     const token = randomToken();
     const now = Date.now();
-    this.sessions.set(token, { created: now, seen: now });
+    this.sessions.set(token, { created: now, seen: now, device });
     return token;
+  }
+
+  /** The id of the desktop app this session belongs to, or null. */
+  deviceOf(token) {
+    return this.sessions.get(token)?.device ?? null;
+  }
+
+  /** This session is from now on that desktop app's. */
+  bind(token, device) {
+    const s = this.sessions.get(token);
+    if (s) s.device = device;
+  }
+
+  /** The desktop app lost its access, or gets a new session: the ones it had end. */
+  endSessionsOf(device) {
+    let ended = false;
+    for (const [token, s] of this.sessions) if (s.device === device) ended = this.sessions.delete(token);
+    if (ended) this.emit('revoked');
   }
 
   validate(token) {

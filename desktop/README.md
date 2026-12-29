@@ -5,14 +5,23 @@ application menu. A small Rust program around WebKitGTK.
 
 ## Install it
 
-On the PC, with the SSH key that gets you onto Vicar's machine:
+On the PC, open Vicar in a browser over https and sign in. Under *Settings →
+Desktop app*, download the installer and run it in a terminal:
+
+```sh
+sh ~/Downloads/vicar-desktop-<version>.sh
+```
+
+It installs for the current user and carries the app, the address you have open
+and Vicar's certificate. You need no account on Vicar's machine. Run a new one
+after Vicar got a new address or certificate.
+
+Who can sign in to Vicar's machine over SSH can also use that instead, which
+vouches for the certificate as well:
 
 ```sh
 ssh user@vicar-server node /path/to/vicar/scripts/desktop-installer.js | sh
 ```
-
-It installs for the current user. Run it again after Vicar got a new address or
-certificate.
 
 ## Update it
 
@@ -21,8 +30,11 @@ Settings. *Settings → Desktop app* shows your version and the newest one;
 *Update and restart* gets it and starts it. The app looks at every start, every
 hour and when you press *Check for updates*.
 
-Versions before 0.3 have no such button: there, the page shows the install
-command to run one last time. That command also works if an update fails; it adds
+An update asks for no password: the app stays unlocked and signed in. The one
+to 0.4 still does, since the older version cannot hand anything on.
+
+Versions before 0.3 have no such button: there, the page shows the installer to
+run one last time. It also works if an update fails; it adds
 missing packages and renews the menu entry and icon, which the button leaves
 as they are.
 
@@ -36,7 +48,8 @@ The PC needs:
   other systems with pacman the installer adds what is missing (`sudo` asks
   for your password); elsewhere install them first.
 - To reach Vicar's address and port, at home or over your VPN. The app opens
-  the address you used for SSH; `ssh … VICAR_URL=https://vicar.example.com
+  the address the page had when you downloaded the installer. Over SSH it is the
+  one you used for that; `ssh … VICAR_URL=https://vicar.example.com
   node …` sets another one, `VICAR_PORT=…` another port. Only https works.
 
 Remove it with:
@@ -52,16 +65,20 @@ rm -rf ~/.local/bin/vicar-desktop ~/.config/vicar-desktop ~/.local/share/vicar-d
 At the first start you choose a password for the app (at least 10 characters,
 best one you use nowhere else). It encrypts everything the app stores: your
 sign-in to Vicar, view settings and unsent drafts. After that you sign in to
-Vicar once, with your Vicar password.
+Vicar once, with your Vicar password. From then on the app signs in by itself
+when Vicar was restarted, with a token of its own, until you sign out, do not use
+it for 90 days or take that back: *Settings → Desktop app* lists the PCs and removes them.
+A new Vicar password, *Sign out everywhere* and *Lock Vicar* do so too.
 
-- The app asks for it at every start and whenever it locks: with **Ctrl L**,
+- The app asks for it at every start (except the one after an update) and whenever it locks: with **Ctrl L**,
   after 15 minutes without input, when the PC's screen locks and when the PC
   goes to sleep. Another time: `echo 30 > ~/.config/vicar-desktop/lock-minutes`
   (0 turns only this one off).
 - A locked app is closed for real: no page, no notifications, no voice until
   you unlock it. While Vicar listens to you, it does not lock by itself.
 - Nobody can recover a forgotten password. *Forgot or change the password*
-  deletes the encrypted file; you set a new one and sign in to Vicar again.
+  deletes the encrypted file; you set a new one and sign in to Vicar again. The
+  old entry of this PC stays in *Settings → Desktop app* until you remove it.
 
 What it protects against, and what not: [docs/security.md](../docs/security.md#desktop-app).
 

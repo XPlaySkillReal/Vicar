@@ -329,8 +329,9 @@ export class Supervisor extends EventEmitter {
     const seen = (item.lookedAt ?? 0) > began;
     if (!began || Date.now() - (seen ? item.lookedAt : began) < (seen ? this.times.again : this.times.course)) return;
     if (!this.orchestrator?.canReport() || job.wakes.some((w) => w.key.endsWith(`:${item.id}`) || w.key.startsWith(`stall:${item.id}:`))) return;
-    this.set(job, item, { lookedAt: Date.now() });
     const steps = items.filter((i) => (i.type === 'text' || i.type === 'tool') && (i.text || i.title)).slice(-12).map((i) => `- ${line(i.type === 'text' ? i.text : `${i.title}${i.detail ? `: ${i.detail}` : ''}${i.status === 'error' ? ' (failed)' : ''}`, 240)}`);
+    if (!steps.length) return; // nothing to judge yet: its turn has begun, but it is only just starting up
+    this.set(job, item, { lookedAt: Date.now() });
     this.jobs.wake(job, `course:${item.id}`, `[Vicar event] The agent of "${item.title}" (thread ${item.thread}) has been working for ${Math.round((Date.now() - began) / 60_000)} minutes. Its task: ${line(item.prompt, 600)}\nIts last steps:\n${quoted(steps.join('\n'))}\nIs it on the right way: the task, all of it, and nothing nobody asked for? If so, leave it alone and write one line for the user: how far it is. If not, correct it now with send_message.`, tr('{title}: how is it going?', { title: item.title }));
   }
 

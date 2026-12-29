@@ -3,6 +3,7 @@
 
 import { h, clear, icon, debounce, duration } from '../dom.js';
 import { post, put } from '../api.js';
+import { inDesktopApp } from '../desktop.js';
 import { byPlace, groupThreads, matches, threadFields } from '../find.js';
 import { menuItem, menuLine, popover } from '../menu.js';
 import { allThreads, findThread, inApp, lastMoved, on, state, threadState, threadTitle, projectName } from '../store.js';
@@ -174,9 +175,9 @@ export class Sidebar {
 
   /** Only there while the desktop or phone app around this page has an update to get. */
   updateRow() {
-    const u = state.desktopUpdate ?? state.phoneUpdate;
+    const u = inDesktopApp ? state.desktopUpdate : state.phoneUpdate;
     if (!u?.available) return null;
-    return h('button.side-page.side-update', { type: 'button', onclick: () => this.openSettings(state.desktopUpdate ? 'desktop' : 'phone') }, u.busy ? h('span.spin') : icon('download'), h('span.grow', u.busy ? tr('Updating…') : tr('Update available')), h('span.faint', u.newest));
+    return h('button.side-page.side-update', { type: 'button', onclick: () => this.openSettings(inDesktopApp ? 'desktop' : 'phone') }, u.busy ? h('span.spin') : icon('download'), h('span.grow', u.busy ? tr('Updating…') : tr('Update available')), h('span.faint', u.newest));
   }
 
   /**

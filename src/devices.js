@@ -2,6 +2,9 @@
 // code shown in the web UI (or the Vicar password); the phone then gets its
 // own long-lived token. Only a SHA-256 of each token is stored, so the file
 // holds nothing that would let anyone in. Revoking a phone deletes its entry.
+//
+// The desktop app has such an entry too (platform "linux"). It gets it once
+// you signed in there, and trades its token for a session (desktop.js).
 
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -20,6 +23,9 @@ export const DEFAULT_NOTIFY = {
   replies: false, // the orchestrator answered you
   whileOpen: false, // also while the app is in front
 };
+
+const DESKTOP = 'linux';
+export const isDesktop = (d) => d?.platform === DESKTOP;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
 
@@ -111,6 +117,14 @@ export class Devices extends EventEmitter {
     for (const [k, exp] of this.codes) if (exp < now) this.codes.delete(k);
   }
 
+  /**
+   * Desktop apps count as browsers: what signs every browser out (a new
+   * password, "sign out everywhere", locking) takes their entries as well.
+   */
+  removeDesktops() {
+    for (const d of this.items.filter(isDesktop)) this.remove(d.id);
+  }
+
   /** Register a phone; returns its token (shown once, never stored). */
   add({ name, platform }) {
     const id = crypto.randomBytes(6).toString('hex');
@@ -118,7 +132,7 @@ export class Devices extends EventEmitter {
     const device = {
       id,
       name: String(name ?? '').trim().slice(0, 60) || 'Phone',
-      platform: ['android', 'ios'].includes(platform) ? platform : 'other',
+      platform: ['android', 'ios', DESKTOP].includes(platform) ? platform : 'other',
       tokenHash: sha256(secret).toString('hex'),
       created: Date.now(),
       lastSeen: Date.now(),

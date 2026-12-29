@@ -631,6 +631,55 @@ test('Settings → Voice: the second pass can be turned off, then its model can 
   assert.deepEqual(b.errors, []);
 });
 
+test('Settings → Orchestrator: the model field and the status follow the chosen agent', opts, async () => {
+  const { infos } = world.agents;
+  const claude = infos.find((i) => i.id === 'claude');
+  const own = claude.models;
+  claude.models = [{ id: '', label: 'Default' }, { id: 'opus', label: 'Opus' }];
+  infos.push({ ...claude, id: 'agy', label: 'Antigravity', models: [{ id: '', label: 'Default' }, { id: 'gemini-x', label: 'Gemini X' }] });
+  const store = (code) => b.ev(`import('/js/store.js').then(({ state, set, agentsOf }) => { ${code} })`);
+  const says = (patch) => store(`set('orchestrator', { ...state.orchestrator, brainStarting: false, brainError: null, ...${JSON.stringify(patch)} })`);
+  const old = { brain: 'Claude Code on here', brainKind: 'claude', brainSession: 'local/t1' };
+  const field = () => b.ev(`(() => { const s = document.querySelector('#or-model'); return s && [document.querySelector('label[for=or-model]').textContent, ...[...s.options].map((x) => x.textContent)].join('|'); })()`);
+  const status = (text) => until(() => b.ev(`document.querySelector('.modal-content .callout[role=status]')?.textContent === ${JSON.stringify(text)}`));
+  const pick = (id, value) => b.ev(`(() => { const s = document.querySelector('#${id}'); s.focus(); s.value = '${value}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  try {
+    await store(`return agentsOf('local', { refresh: true }).then(() => null)`);
+    await says(old);
+    await b.ev(`import('/js/views/settings.js').then((m) => m.openSettings('orchestrator'))`);
+    await status('Running: Claude Code on here.');
+    await until(async () => (await field()) === 'Model for Claude Code|Default|Opus');
+
+    // The select keeps the focus; label and list follow all the same, and what still runs is no longer called right.
+    await pick('or-agent', 'agy');
+    await until(async () => (await field()) === 'Model for Antigravity|Default|Gemini X');
+    assert.equal(await b.ev(`document.activeElement.id`), 'or-agent');
+    await status('Your choice is not applied yet. Still running: Claude Code on here.');
+    if (process.env.SHOT_ORCHESTRATOR) await b.shot(process.env.SHOT_ORCHESTRATOR);
+    await says({ ...old, brainStarting: true });
+    await status('Starting Antigravity…');
+    await says({ brain: null, brainKind: null, brainSession: null, brainError: 'It is signed out.' });
+    await status('Antigravity is not running, and no other agent takes its place: It is signed out.');
+    await says({ brain: 'Antigravity on here', brainKind: 'agy', brainSession: 'local/t2' });
+    await status('Running: Antigravity on here.');
+
+    // The model is kept for that agent only.
+    await pick('or-model', 'gemini-x');
+    await until(() => store(`return state.settings.orchestrator.models.agy === 'gemini-x'`));
+    assert.equal(await store(`return state.settings.orchestrator.models.claude ?? ''`), '');
+
+    // And back.
+    await pick('or-agent', 'claude');
+    await until(async () => (await field()) === 'Model for Claude Code|Default|Opus');
+    assert.deepEqual(b.errors, []);
+  } finally {
+    claude.models = own;
+    infos.splice(infos.findIndex((i) => i.id === 'agy'), 1);
+    await b.ev(`document.querySelector('.modal-backdrop')?.click()`);
+    await store(`set('orchestrator', { ...state.orchestrator, brain: null, brainKind: null, brainSession: null, brainError: null, brainStarting: false }); return agentsOf('local', { refresh: true }).then(() => null)`);
+  }
+});
+
 test('after a restart you sign in again, and what did not get through is in the message box', opts, async () => {
   await b.ev(`location.hash = '#/'`);
   await b.focus('.composer-dock .composer-input');
@@ -846,7 +895,24 @@ test('the Android app offers its update in the sidebar and the settings', opts, 
   assert.deepEqual(b.errors, []);
 });
 
-// The last one: from here on the page takes this browser for the desktop app.
+test('a browser gets the installer in the settings, and no word of an update', opts, async () => {
+  const real = await b.inject(`
+    const real = window.fetch;
+    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: '0.4.0', size: 1, sha256: '' }, secure: true, installer: 'vicar-desktop-0.4.0.sh' })) : real(url, o));
+  `);
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`), 15_000);
+  await click('Settings');
+  await click('Desktop app', "document.querySelector('.modal')");
+  await until(async () => (await b.ev(`document.querySelector('.modal').innerText`)).includes('sh ~/Downloads/vicar-desktop-0.4.0.sh'));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'desktop-install.png'));
+  assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
+  await b.uninject(real);
+  assert.deepEqual(b.errors, []);
+});
+
+// The last ones: from here on the page takes this browser for the desktop app.
 test('the desktop app offers its update, and says when it failed', opts, async () => {
   const shot = async (name) => process.env.SHOTS && b.shot(path.join(process.env.SHOTS, `${name}.png`));
   const text = (sel) => b.ev(`document.querySelector('${sel}')?.innerText ?? ''`);
@@ -855,7 +921,7 @@ test('the desktop app offers its update, and says when it failed', opts, async (
     window.updates = 0;
     window.vicarDesktop = { version: '0.3.0', update: () => window.updates++ };
     const real = window.fetch;
-    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: window.newest, size: 1, sha256: '' }, command: 'ssh me@192.168.0.10 … | sh' })) : real(url, o));
+    window.fetch = (url, o) => (String(url).endsWith('/api/app/desktop') ? Promise.resolve(Response.json({ arch: 'x86_64', version: { name: window.newest, size: 1, sha256: '' }, secure: true, installer: 'vicar-desktop-' + window.newest + '.sh' })) : real(url, o));
   `);
   await b.go(v.url);
   await until(() => b.ev(`Boolean(window.vicarDesktop && document.querySelector('.side-update'))`), 15_000);
@@ -871,7 +937,8 @@ test('the desktop app offers its update, and says when it failed', opts, async (
 
   await b.ev(`window.vicarDesktop.onfailed('no space left')`);
   await until(async () => (await text('.modal .callout.bad')) === 'The update failed: no space left');
-  assert.match(await text('.modal'), /ssh me@192\.168\.0\.10/, 'the other way to get it');
+  assert.match(await text('.modal'), /sh ~\/Downloads\/vicar-desktop-0\.3\.1\.sh/, 'the other way to get it');
+  assert.equal(await b.ev(`document.querySelector('.modal a.primary')?.getAttribute('href')`), '/api/app/desktop/installer');
   await shot('desktop-update-failed');
 
   await b.ev(`window.newest = '0.3.0'`);
@@ -879,5 +946,57 @@ test('the desktop app offers its update, and says when it failed', opts, async (
   await until(async () => (await text('.modal')).includes('Vicar is up to date.'));
   assert.equal(await b.ev(`document.querySelector('.side-update')`), null);
   await shot('desktop-up-to-date');
+  assert.deepEqual(b.errors, []);
+});
+
+test('the desktop app stays signed in when Vicar forgets its session, until its PC is removed', opts, async () => {
+  // What the app does (session.rs), with the token where this test finds it.
+  await b.inject(`
+    const ask = (path, headers) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{"name":"my-pc"}' });
+    window.vicarDesktop = {
+      version: '0.4.0',
+      pair: async () => localStorage.setItem('test-token', (await (await ask('/api/desktop/pair', {})).json()).token),
+      signIn: async () => window.vicarDesktop.onsignin((await ask('/api/desktop/session', { authorization: 'Bearer ' + localStorage.getItem('test-token') })).ok),
+    };
+  `);
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(localStorage.getItem('test-token'))`), 15_000);
+  const signedIn = () => b.ev(`fetch('/api/status').then((r) => r.json()).then((s) => s.desktop === true)`);
+  await until(signedIn);
+
+  // Vicar restarts, at the same address, and knows no session any more.
+  const token = await b.ev(`localStorage.getItem('test-token')`);
+  await b.ev(`document.title = 'before'`);
+  process.env.VICAR_PORT = new URL(v.url).port;
+  await v.stop();
+  v = await startVicar(world);
+  await until(async () => (await b.ev('document.title')) !== 'before' && (await b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`)), 15_000);
+  assert.equal(await b.ev(`document.querySelector('.auth input')`), null, 'no password asked');
+  assert.equal(await signedIn(), true);
+  assert.equal(await b.ev(`localStorage.getItem('test-token')`), token, 'the same token');
+
+  // It signed in by its token, so signing everyone out asks for the password.
+  await click('Settings');
+  await click('Security', "document.querySelector('.modal')");
+  await click('Sign out everywhere', "document.querySelector('.modal')");
+  await click('Sign out everywhere', "document.querySelector('.dialog')");
+  await b.focus('#pw-again');
+  assert.equal(await b.ev(`localStorage.getItem('test-token')`), token, 'nothing happened yet');
+  await b.type(PASSWORD);
+  await b.enter();
+  await until(async () => (await b.ev(`localStorage.getItem('test-token')`)) !== token, 10_000);
+  await until(signedIn);
+  // The page was cut off for a moment and does not know its new entry before it is back.
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`), 15_000);
+  await click('Settings');
+  await click('Desktop app', "document.querySelector('.modal')");
+  await until(async () => (await b.ev(`document.querySelector('.modal').innerText`)).includes('my-pc'));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'desktop-pcs.png'));
+  await b.ev(`document.querySelector('.modal [aria-label="Remove my-pc"]').click()`);
+  await click('Remove', "document.querySelector('.dialog')");
+  await until(() => b.ev(`Boolean(document.querySelector('.auth input[name=password]'))`), 15_000);
   assert.deepEqual(b.errors, []);
 });
