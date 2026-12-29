@@ -13,7 +13,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { forbidsDeploy } from './tools.js';
+import { aboutDeploy, forbidsDeploy } from './words.js';
 
 const KEEP = 60; // jobs that are over
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -49,7 +49,7 @@ export class Jobs extends EventEmitter {
     const saved = readKept(file, {}, isObject);
     this.items = Array.isArray(saved.jobs) ? saved.jobs : [];
     this.back = Array.isArray(saved.back) ? saved.back : []; // what is left of jobs that are gone from the list, but whose merged work was kept back
-    this.no = saved.no ?? null; // you said "do not deploy", and no job took it up yet
+    this.no = saved.no ?? null; // you said "do not deploy" or "ask me first", and no job took it up yet
     // The list was damaged: what was kept back is not known any more. { sure: [project] }, those that went live with your yes since.
     this.lost = saved.lost ?? (there && !fs.existsSync(file) ? { sure: [] } : null);
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
@@ -125,6 +125,7 @@ export class Jobs extends EventEmitter {
   }
 
   create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false, hold = {} }) {
+    const about = source === 'user' ? aboutDeploy(request) : null;
     const job = {
       id: id('j'),
       title: line(title || goal, 80),
@@ -137,7 +138,7 @@ export class Jobs extends EventEmitter {
       source,
       request: String(request).slice(0, 6000),
       grant: { merge }, // what you said yes to
-      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push), deploy: Boolean(hold.deploy) || forbidsDeploy(request) }, // what you do not want done by itself
+      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push), deploy: Boolean(hold.deploy) || about?.how === 'no' }, // what you do not want done by itself
       items: [],
       needs: [],
       wakes: [],
@@ -153,6 +154,8 @@ export class Jobs extends EventEmitter {
     if (source === 'user') {
       // Said before, in a message that made no job: it may have been about this one.
       if (this.no && !job.hold.deploy) job.said = this.no;
+      // A condition, or no clear go-ahead: you are asked before it is deployed.
+      if (about && !job.hold.deploy) job.said = { text: line(about.text), at: Date.now(), asked: true };
       this.no = null;
     }
     this.items.push(job);

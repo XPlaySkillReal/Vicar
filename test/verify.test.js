@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(dir, 'gitconfig'), '[user]\nname = Test\nemail = test
 const { judge, harmlessCommand, reallyInside, askedOfYou } = await import('../src/orchestrator/approvals.js');
 const { levelOf, pickReviewer, readFacts, readVerdict, sameStamp, snapshot, suspicious } = await import('../src/orchestrator/verify.js');
 const { decide } = await import('../src/orchestrator/policy.js');
-const { wantsMerge } = await import('../src/orchestrator/tools.js');
+const { wantsMerge } = await import('../src/orchestrator/words.js');
 const { suggestChecks } = await import('../src/fleet/actions.js');
 const { Worktrees } = await import('../src/fleet/worktrees.js');
 const { LocalTransport } = await import('../src/fleet/transports.js');

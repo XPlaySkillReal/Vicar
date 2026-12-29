@@ -26,7 +26,7 @@ import { Tidy } from './tidy.js';
 import { Deployer, isHeld } from './deploy.js';
 import { preparePush, pushPrepared, pushTarget } from '../fleet/autopush.js';
 import { quoted } from './prompt.js';
-import { forbidsDeploy, wantsDeploy } from './tools.js';
+import { aboutDeploy, wantsDeploy } from './words.js';
 import { describeAsk } from '../fleet/asks.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -1027,20 +1027,23 @@ export class Supervisor extends EventEmitter {
    * "do not deploy" counts also when the orchestrator overlooks it. About a
    * certain job (`job`, or the one `thread` works for) it holds that one. Else
    * it may mean any that is open, or the next one: each of them asks you before
-   * it deploys.
+   * it deploys. So does a job when you want to be asked first, or when what you
+   * say about deploying it is no clear go-ahead (words.js). `way`: it answers
+   * how the project is deployed, so only a "no" speaks against it.
    */
-  heard(text, { job = null, thread = null } = {}) {
+  heard(text, { job = null, thread = null, way = false } = {}) {
     const about = job ?? (thread && this.jobs.ofThread(thread)?.job);
     if (thread && !about) return;
-    if (!forbidsDeploy(text)) {
+    const found = aboutDeploy(text);
+    if (!found || (way && found.how !== 'no') || (found.how === 'unclear' && (!about || isDeploying(about)))) {
       if (!about && this.jobs.no && wantsDeploy(text)) (this.jobs.no = null), this.jobs.save();
       return;
     }
-    const said = { text: line(text, 300), at: Date.now() };
+    const said = { text: line(String(text).length > 300 ? found.text : text), at: Date.now() };
     const meant = about ? [about] : this.jobs.open().filter((j) => j.source === 'user');
     for (const j of meant) {
       j.grant = { ...j.grant, deploy: null, push: null }; // an earlier yes no longer counts
-      if (about) j.hold = { ...j.hold, deploy: true };
+      if (about && found.how === 'no') j.hold = { ...j.hold, deploy: true };
       else j.said = said;
       if (isDeploying(j)) this.progress(tr('“{title}” is being deployed already. Stopping the job stops the command.', { title: j.title }), { spoken: true });
     }
@@ -1060,7 +1063,7 @@ export class Supervisor extends EventEmitter {
     if (!words || (pick < 0 && need.kind !== 'ask' && !need.data?.words)) return false;
     if (!this.jobs.settle(job, need)) return false;
     this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words });
-    if (pick < 0 || need.kind === 'ask') this.heard(words, { job });
+    if (pick < 0 || need.kind === 'ask') this.heard(words, { job, way: need.kind === 'deploy' });
     const item = job.items.find((i) => i.id === need.item);
     this.deciding.add(job);
     try {

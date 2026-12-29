@@ -1540,6 +1540,7 @@ export default {
   "it is not what Vicar expects": "es ist nicht, was Vicar erwartet",
   "“deploy” has to be false there, or stand in an action": "„deploy“ muss dort false sein oder in einer Aktion stehen",
   "the deployment of “{name}” cannot be understood": "das Deployment von „{name}“ ist nicht zu verstehen",
+  "You said:": "Du hast gesagt:",
   "You said meanwhile:": "Du hast inzwischen gesagt:",
   "Vicar’s list of jobs was damaged. It does not know whether earlier work here was to be kept from going live.": "Vicars Liste der Aufträge war beschädigt. Es weiß nicht, ob frühere Arbeit hier nicht live gehen sollte.",
   "What you said about deploying this project was lost.": "Was du über das Deployen dieses Projekts gesagt hast, ging verloren.",

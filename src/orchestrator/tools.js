@@ -16,6 +16,7 @@ import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
 import { isDeploying, stateOf } from './jobs.js';
 import { routineGit } from './approvals.js';
+import { MERGE, asksFor, forbidden, wantsDeploy, wantsMerge, wantsPush } from './words.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
@@ -507,7 +508,7 @@ const IMPL = {
       if (answer === undefined) throw new Error('answer is missing.');
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
-      ultra.heard(ctx.turnText, { job: found.job });
+      ultra.heard(ctx.turnText, { job: found.job, way: found.need.kind === 'deploy' });
       if (!(await ultra.answer(need, answer))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
       return `Decided: ${answer}.`;
     }
@@ -525,7 +526,7 @@ const IMPL = {
       const hold = { merge: merge === false || no.merge, push: push === false || no.push, deploy: deploy === false }; // your words about it: Jobs.create
       const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted, hold });
       ultra.soon();
-      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : job.said ? 'Before it is deployed Vicar asks the user, because of what they said about it.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
     }
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
@@ -614,75 +615,6 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
   if (!copy || shared || keepCopy) return null;
   await sleep(500); // its processes are ending
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
-}
-
-const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[etd]+\b|\bzusammenf(?:ü|ue)hr/;
-const PUSH = /\b(?:ge)?push(?:e|en|es|ed|ing|st|t)?\b/;
-const NOT = /\b(?:not|don'?t|never|without|no|nicht|kein\w*|ohne|nie|niemals)\b/;
-/** "without asking" forbids nothing. */
-const plainWords = (text) =>
-  String(text ?? '')
-    .toLowerCase()
-    .replace(/’/g, "'")
-    .replace(/\bohne (?:\w+ )?(?:zu fragen|nachzufragen|(?:nach|rück)fragen?)\b|\bwithout asking\b|\bdon'?t ask\b|\bnicht (?:nach)?fragen\b/g, ' ');
-
-/** Whether you do not want that, in one part of what you said: "fix it, but do not push". */
-const forbids = (re, text) => plainWords(text).split(/[.,;!?\n]|\b(?:und|and|aber|but)\b/).some((part) => re.test(part) && NOT.test(part));
-/** Whether you ask for that now. "Can you push it?" does, "did you push it?" does not. */
-const asksFor = (re, text) => {
-  const t = plainWords(text);
-  return re.test(t) && !NOT.test(t) && (!t.includes('?') || /^\W*(?:\w+\W+){0,3}(?:kannst|könntest|würdest|can|could|would) (?:du|you)\b/.test(t));
-};
-export const wantsPush = (text) => asksFor(PUSH, text);
-export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids(PUSH, text) });
-
-// Two sets of words: what lifts a "no" of yours is narrow, what counts for one
-// is wide, with every form of the verb ("soll nicht gedeployt werden").
-const DEPLOY = /\b(?:re)?deploy\w*/;
-const GO_LIVE = /\bausliefer\w*|\bausrollen\b|\broll(?:ing)? (?:\w+ )?out\b|\bveröffentlich\w*|\bpublish\w*|\breleas(?:e|ing)\b(?! notes)|\b(?:go|going|put|take|bring)\b.*\blive\b|\blive (?:gehen|bringen|stellen|schalten|nehmen|setzen)\b|\bto production\b|\bin produktion (?:bringen|nehmen|geben|stellen)\b/;
-const ANY_DEPLOY = /deploy/;
-const ANY_LIVE = new RegExp(
-  [
-    GO_LIVE.source,
-    /\baus(?:ge|zu)?(?:liefer|roll)\w*/, // ausgeliefert, auszurollen
-    /\broll(?:ed|s|ing)?[ -]?(?:\w+ )?out\b|\brollouts?\b/,
-    /\b(?:ge)?releas(?:e|es|ed|en|ing|t|ter?)\b(?! notes)|\bgepublish\w*/,
-    /\b(?:goes|went|gone|taken|brought|made|be)\b.*\blive\b/,
-    /\blive ?(?:zu ?)?(?:ge(?:gangen|bracht|stellt|schaltet|nommen|setzt|ht)|gehen|bringen|stellen|schalten|nehmen|setzen)\b/,
-    /\b(?:in(?:to)?|to|on|auf) (?:die |der )?(?:production|produktion|prod)\b|\bproduktiv (?:ge|zu |setz|schalt|nehm)\w*/,
-  ]
-    .map((p) => p.source ?? p)
-    .join('|'),
-);
-// The "no" after the verb: "rolle das noch nicht aus", "ausgeliefert wird es nicht".
-const LIVE_NOT = /\b(?:veröffentliche?|release|publishe?|(?:liefere?|rolle?)(?=.*\baus\b))(?: (?:das|dies\w*|es|sie|ihn|die|den|bitte|noch|mal|jetzt|erstmal|auf keinen fall))* (?:nicht|nie|niemals|nichts)\b|\b(?:ausgeliefert|ausgerollt|veröffentlicht|gereleas\w+) (?:wird|werden|soll\w*|darf|dürfen)\b.*\b(?:nicht|nichts|nie|niemals|später)\b/;
-const NOT_DEPLOY = new RegExp(`${NOT.source}|\\b(?:avoid|skip|leave|wait|later|hold off|refrain|warte|später|verzichte\\w*)\\b|\\bich\\b.*\\bselb(?:st|er)\\b|\\bmyself\\b|\\bnichts\\b|\\b(?:cannot|dont|neither|nor|nothing|nobody|weder|niemand|keinesfalls)\\b|\\b(?:must|should|shall|need)n'?t\\b|\\b(?:can|won|is|are)'t\\b`);
-/**
- * Whether you do not want it deployed. In doubt, yes: also at the end of a list
- * ("do not push, merge or deploy"), and in any part of what you said. "Do not
- * ask before you deploy" and "do not forget to deploy" forbid nothing.
- */
-export function forbidsDeploy(text) {
-  return plainWords(text)
-    .replace(/(^|\s)--?[a-z][\w-]*/g, ' ') // the options of a command
-    .replace(/\bdo not ask\b|\bno need to ask\b|\b(?:do not|don't) forget\b|\bnicht vergessen\b|\bvergiss nicht\b|\bwithout (?:a |any )?(?:question|confirmation)s?\b/g, ' ')
-    .split(/[.;!?\n]|\b(?:aber|but|then|dann|danach|afterwards)\b/)
-    .some((part) => {
-      const pieces = part.split(',');
-      const about = (p) => ANY_DEPLOY.test(p) || ANY_LIVE.test(p);
-      const negated = (p) => /\bnicht live\b/.test(p) || LIVE_NOT.test(p) || (ANY_DEPLOY.test(p) && NOT_DEPLOY.test(p)) || [...p.matchAll(new RegExp(ANY_LIVE, 'g'))].some((m) => NOT_DEPLOY.test(p.slice(0, m.index)));
-      return pieces.some((p, i) => negated(p) || (about(p) && pieces.slice(0, i).some((q) => NOT_DEPLOY.test(q) && /\b(?:ge)?push|merg|commit|delet|lösch|restart|\bneu ?start/.test(q))));
-    });
-}
-/** "Das kann jetzt gedeployt werden" asks for it, "es wurde gedeployt" only tells. */
-const LET_GO = /\b(?:soll|kann|darf|muss|can|may|should|must)\b.*(?:\b(?:ge(?:re)?deploy\w*|ausgeliefert|ausgerollt|veröffentlicht) werden\b|\bbe (?:released|rolled out)\b)/;
-export const wantsDeploy = (text) => (asksFor(DEPLOY, text) || asksFor(GO_LIVE, text) || asksFor(LET_GO, text)) && !forbidsDeploy(text);
-
-/** Whether these words of the user ask for a merge, whatever Vicar thinks of the result. */
-export function wantsMerge(text) {
-  const t = String(text ?? '').toLowerCase();
-  if (!/\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/.test(t)) return false;
-  return !/\b(?:not|don't|dont|never|without|no|nicht|kein\w*|ohne|nie|noch)\b|\?/.test(t);
 }
 
 /** A folder as a full path there, without "~" and "..". */

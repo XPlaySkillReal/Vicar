@@ -18,7 +18,8 @@ fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$1" = api ] && cat "${dir}
 const ultraTimes = { tick: 100, soon: 20, settle: 300, poll: 30, retry: 100, silence: 300, tidy: 60_000, deployPoll: 50, health: 700, healthGap: 60, appear: 60_000 };
 
 const { waysOf, isHeld, Deployer } = await import('../src/orchestrator/deploy.js');
-const { ToolRunner, forbidden, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/tools.js');
+const { ToolRunner } = await import('../src/orchestrator/tools.js');
+const { aboutDeploy, forbidden, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/words.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { parseActions } = await import('../src/fleet/actions.js');
 
@@ -316,6 +317,26 @@ test('a broken .vicar.json leads to a question, not to another way; "deploy": fa
   await say('go');
   await over('Switched off');
   assert.deepEqual([broken.live(), link.live(), off.live()], [[], [], []]);
+});
+
+test('a no in a list holds the job; "ask me first" leads to the question, whatever the orchestrator makes of it', async () => {
+  const { root, live } = repo('terms');
+  conduct('Listed', root);
+  await say('go. Do not:\n- change the database\n- deploy');
+  assert.match((await over('Listed')).deployed, /Not deployed, as you wanted/);
+  const { root: other, live: there } = repo('asked first');
+  conduct('Terms', other);
+  await say('go, and ask me before you deploy');
+  const n = await need('Terms', /Deploy it\?/);
+  assert.match(n.detail, /You said: “go, and ask me before you deploy”/);
+  assert.deepEqual([live(), there()], [[], []]);
+  await pick(n, /all the same/);
+  const j = await over('Terms');
+  assert.match(j.deployed, /service runs/);
+  assert.deepEqual(there(), [j.merged.commit]);
+  conduct('Clear', other);
+  await say('go and deploy it');
+  assert.match((await over('Clear')).deployed, /service runs/);
 });
 
 test('every word of yours counts: in a message of its own, a later change, an answer, a thread', async () => {
@@ -690,6 +711,17 @@ test('what is said about deploying', () => {
   assert.deepEqual(['deploy it', 'bitte deployen', 'did you deploy it?', 'do not deploy'].map(wantsDeploy), [true, true, false, false]);
   assert.equal(isHeld({ hold: { merge: false }, request: 'nicht deployen' }), true, 'a job from before this version');
   assert.equal(isHeld({ hold: { deploy: false }, request: 'nicht deployen' }), false, 'you said otherwise later');
+});
+
+test('a no carries over commas and lists, a condition leads to a question, and only a clear go-ahead to neither', () => {
+  const said = {
+    no: ["Don't change the database, run migrations or deploy","Do not touch the server, or deploy anything","Do not, under any circumstances, deploy","Do not:\n- push\n- deploy","Please don't:\n\n1. push\n2. deploy","Do not:\npush\ndeploy","Do not\n- push\n- deploy","do not push the branch\nor deploy","Don't push. Or deploy.","Do not push; merge; deploy","Ändere nichts an der Datenbank, führe keine Migration aus oder deploye","Bitte nicht:\n* pushen\n* deployen","Bitte nicht die Datenbank ändern, migrieren oder deployen","Fass den Server nicht an, oder deploy irgendwas","do everything but deploy","mach alles außer deployen","Deployen ist verboten","Deployment: nein","deployment: no","don't ship it","You are not to touch the DB, run migrations or deploy","Avoid database changes, migrations and deployments","No migrations, no restarts, no deployment","fix the login. The deploy script is broken, do not deploy.","nicht online stellen","Do not run migrations, touch prod data, deploy","Never touch the server, never deploy"],
+    ask: ["Ask me before you deploy","Frag mich vor dem Deployen","Deploy erst, wenn ich es sage","Do not deploy without asking me","Don't deploy until I say so","deploy it, but ask me first","Deploy it. But ask me first.","Let me look at it before it goes live","Bitte vorher mit mir abstimmen, bevor du deployst","Nicht ohne meine Freigabe deployen","Wait for my ok, then deploy","Zeig mir das Ergebnis, bevor es live geht","I want to see it before you deploy","deploy only after my approval","Bevor du deployst, sag mir Bescheid","Deploy nicht, bevor ich es gesehen habe","Tell me before deploying","Before deploying:\n- ask me","Can you show it to me before you deploy?","Deploy nur nach Rücksprache","Nicht deployen, ohne mich zu fragen","Fix it. Get my approval before anything goes out"],
+    unclear: ["The deployment needs a second pair of eyes","deploy it once Mike agrees","Das Deployment macht Mike","deploy am Freitag","Deployment nach Absprache","Should it be deployed?","Don't change the tests, and deploy it","deployment is up to the ops team","Deploy it if the boss is happy","deploy to staging","- do not push\n- merge\n- deploy"],
+    ok: ['es soll gedeployt werden', 'es wird gedeployt, ohne zu fragen', 'it can be released', 'rolle das aus', 'The rollout page does not load', 'Das Backend liefert nicht alle Zeilen aus der Tabelle', 'the released version does not start', 'Die Release Notes stimmen nicht', 'Die Rolle wird nicht gespeichert','fix it', 'deploy it without asking', 'do not ask before you deploy', "Don't ask me before you deploy",'do not push the tests, then deploy', 'Der Live-Chart geht nicht, reparier das', 'the publish button does not work', 'npm run deploy --no-verify', '', undefined,"Fix the login and deploy it","The login does not work, fix it and deploy it.","Der Login geht nicht, reparier das und deploye es danach","deploy it when everything is done","Bau das ein und deploye es, wenn alles fertig ist","can you fix it and deploy it for me?","deploy without asking me","Frag nicht, deploy einfach","I want you to fix the header and deploy it","Fix the deploy script","Deploy das bitte, sobald die Tests grün sind","did you deploy it?","Do not forget to deploy","Mach es fertig und bring es live","Fix the header:\n- red\n- bigger\n\nThen deploy it.","Don't use red. Deploy it.","Auf Produktion geht der Login kaputt, reparier das","ask me if something is unclear"],
+  };
+  for (const [how, list] of Object.entries(said)) for (const t of list) assert.equal(aboutDeploy(t)?.how ?? 'ok', how, String(t));
+  assert.deepEqual([...said.no, ...said.ask, ...said.unclear].filter(wantsDeploy), []);
 });
 
 test('outside of a job, and with Ultra off, a deployment asks as before', () => {

@@ -237,7 +237,7 @@ export class Deployer {
   /** What speaks against a deployment of this job, besides the state of the folder. */
   against(job, kept) {
     return [
-      job.said ? `${tr('You said meanwhile:')} “${job.said.text}”` : null,
+      job.said ? `${job.said.asked ? tr('You said:') : tr('You said meanwhile:')} “${job.said.text}”` : null,
       whyKept(kept),
       this.ultra.jobs.unsure(job) ? tr('Vicar’s list of jobs was damaged. It does not know whether earlier work here was to be kept from going live.') : null,
     ].filter(Boolean);
