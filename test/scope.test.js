@@ -165,6 +165,83 @@ test('a finished turn whose command still runs in the background is not finished
   assert.equal(has(id), false);
 });
 
+test('a session goes without a question only where git vouches for its folder', async () => {
+  const { RemoteMachine } = await import('../src/fleet/remotes.js');
+  const root = repo('vouch');
+  const del = (thread) => asks(user('delete_thread', { thread }));
+  // The agent wrote with its shell: no edit in the conversation, and what the turn changed is not noted yet.
+  const { Thread } = await import('../host/src/thread.js');
+  const { noteChanges } = Thread.prototype;
+  Thread.prototype.noteChanges = () => new Promise(() => {});
+  let shell;
+  try {
+    shell = await finished(root, 'Shell', 'write by-shell.txt');
+    assert.deepEqual([...world.get(shell).items.values()].map((i) => i.type), ['user', 'text', 'turn']);
+    assert.equal(await del(shell), 'asked', 'written by its shell');
+    assert.equal(await asks(event('delete_thread', { thread: shell }, of(shell))), 'asked');
+  } finally {
+    Thread.prototype.noteChanges = noteChanges;
+  }
+  const talk = await finished(root, 'Talk');
+  assert.equal(await del(talk), 'asked', 'a file of somebody else in the same checkout');
+  fs.rmSync(path.join(root, 'by-shell.txt'));
+  assert.deepEqual([await del(shell), await del(talk)], ['done', 'done']);
+
+  const plain = path.join(fs.realpathSync(dir), 'no-repo');
+  fs.mkdirSync(plain);
+  const outside = await finished(plain, 'Outside');
+  assert.equal(await del(outside), 'asked', 'not in git');
+
+  // A machine only reached over SSH, with a clean repository even.
+  const box = new RemoteMachine({ id: 'box', label: 'box', host: 'h', username: 'dev', port: 22 }, { local: o.fleet.get('local'), run: async (_id, script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' }) });
+  o.fleet.machines.set('box', box);
+  box.start();
+  try {
+    await until(() => box.status === 'online');
+    const far = `box/${(await box.call('thread.create', { agent: 'claude', cwd: root, title: 'Over SSH', text: 'write far.txt' })).id}`;
+    await until(() => o.fleet.locate(far).thread?.lastState === 'done');
+    assert.equal([...world.host.get(far.slice(4)).items.values()].some((i) => i.type === 'changes'), false);
+    assert.equal(await del(far), 'asked');
+    fs.rmSync(path.join(root, 'far.txt'));
+    assert.equal(await del(far), 'asked', 'also when it looks clean');
+    assert.ok(world.host.threads.has(far.slice(4)));
+    await world.host.call('thread.delete', { thread: far.slice(4) });
+    await until(() => !o.fleet.locate(far).thread);
+  } finally {
+    box.stop();
+    o.fleet.machines.delete('box');
+  }
+});
+
+test('what a turn is about is fixed when it begins: deleting the session of its event ends nothing', async () => {
+  const root = repo('fixed');
+  const other = repo('fixed-other');
+  await finished(other, 'There');
+  const next = (folder) => ['start_thread', { agent: 'claude', folder, title: 'Next', prompt: 'Run the tests' }];
+  for (const worktree of [false, true]) {
+    const id = await finished(root, 'Done here', 'hello', { worktree });
+    const { cwd } = world.get(id).meta;
+    const results = [];
+    let wake;
+    play.orchestrator = async ({ text, tool }) => {
+      if (!/fixed-event/.test(text)) return;
+      for (const call of [['delete_thread', { thread: id }], next(root), ['automate', { in: '3h', run: { do: 'wake', text: 'later' } }], next(other)]) results.push((await tool(...call)).ok);
+      wake = o.runner.ctx.plans.items.at(-1);
+    };
+    try {
+      o.notify('[Vicar event] fixed-event', { session: id });
+      await until(() => results.length === 4 && wake);
+      assert.deepEqual([has(id), fs.existsSync(cwd)], [false, !worktree]);
+      assert.deepEqual(results, [true, true, true, false], `worktree: ${worktree}`);
+      assert.deepEqual(wake.from, { places: [{ machineId: 'local', cwd: root }] }, 'and so is what it plans');
+      o.runner.ctx.plans.remove(wake.id);
+      await until(() => !o.busy);
+    } finally {
+      play.orchestrator = null;
+    }
+  }
+});
+
 test('an event goes on with what you asked for in its project, and with nothing else', async () => {
   const root = repo('shop');
   const other = repo('elsewhere');
@@ -206,6 +283,7 @@ test('an event goes on with what you asked for in its project, and with nothing 
 
   // Deleting: only there, and only what is over.
   assert.equal(await go('delete_thread', { thread: far }), 'asked');
+  fs.rmSync(path.join(root, 'link')); // not committed: it alone would keep every session here
   const gone = await finished(root, 'Gone');
   assert.equal(await go('delete_thread', { thread: gone }), 'done');
   assert.equal(has(gone), false);

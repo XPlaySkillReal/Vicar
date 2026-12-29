@@ -497,7 +497,8 @@ export class Orchestrator extends EventEmitter {
     // Words of these agents are in the turn too: it is not about one thread alone.
     if (item.kind === 'event') {
       item.sessions = [...(item.sessions ?? []), ...late.map((p) => p.session).filter(Boolean)];
-      item.about = [...(item.parts ?? []), ...late].map(aboutOf);
+      const about = [...(item.parts ?? []), ...late].map(aboutOf);
+      item.about = this.ultra?.scope?.begin(about) ?? about;
     }
     try {
       this.brainStarting = !this.brain.state;

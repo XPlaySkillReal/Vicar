@@ -5,20 +5,43 @@
 //   - it works, waits, asks, has a plan, was stopped or failed, is planned for later
 //   - its prompt cache is still warm, or something happened in it lately
 //   - you have it open, have not read its answer, or said "hands off"
-//   - what it changed is not committed, not merged, or cannot be looked at
+//   - git does not say that everything in its folder is committed and merged,
+//     whoever wrote it, or cannot be asked there
 //
 // The files of the project are never touched. A session's own copy goes only
 // as far as worktrees.js lets it: when nothing is lost with it.
 
 import { GIT, SAFE_GIT, askGit, lookOnly } from '../fleet/changes.js';
 import { removeThread } from './tools.js';
+import { shFolder } from '../shell.js';
 import { logger } from '../log.js';
 
 const log = logger('tidy');
 const HOUR = 3_600_000;
 export const TIDY_HOURS = [0, 6, 24, 72, 168];
 const AT_ONCE = 10; // sessions per round
-const READ = 1000; // items of a thread
+
+/** HEAD is part of the project's main branch. */
+const MERGED = `for b in refs/remotes/origin/HEAD refs/heads/main refs/heads/master; do ${GIT} rev-parse -q --verify "$b" >/dev/null && ${GIT} merge-base --is-ancestor HEAD "$b" && { ok=1; break; }; done; [ -n "$ok" ] || exit 0`;
+
+/**
+ * Prints "safe" only when git could look at everything and found nothing that
+ * is not committed. Any word from git counts, also a warning; so does what it
+ * would keep quiet about: submodules, files it was told not to look at, and a
+ * folder the repository ignores.
+ */
+const cleanScript = (dir, more = ':') =>
+  [
+    ...lookOnly(dir),
+    `at=$(cd ${shFolder(dir)} && pwd -P) || exit 0`,
+    `[ "$at" = "$(pwd -P)" ] || { ${GIT} check-ignore -q -- "$at"; [ $? = 1 ] || exit 0; }`,
+    `out=$(${SAFE_GIT} status --porcelain --untracked-files=normal --ignore-submodules=dirty 2>&1) && [ -z "$out" ] || exit 0`,
+    `files=$(${GIT} ls-files -s) && flags=$(${GIT} ls-files -v) || exit 0`,
+    `printf '%s\\n' "$files" | grep -q '^160000 ' && exit 0`,
+    `printf '%s\\n' "$flags" | grep -q '^[a-zS] ' && exit 0`,
+    more,
+    'echo safe',
+  ].join('\n');
 
 /** When something last happened in it. */
 export const lastSign = (t, touched = 0) => Math.max(t.created ?? 0, t.lastTurnAt ?? 0, t.doneAt ?? 0, t.seenAt ?? 0, touched);
@@ -74,31 +97,24 @@ export class Tidy {
     return !(t.copy?.path && this.wanted(machine.id, t.copy.path));
   }
 
-  /** Whether everything it changed is safe. Throws when that cannot be found out. */
+  /**
+   * Whether git says, right now, that nothing in its folder can be lost. What
+   * the conversation shows is no proof: a shell writes files without a word,
+   * and what a turn changed is noted only after it. So everything that is not
+   * plainly committed and merged counts as at risk, whoever wrote it. False or
+   * an error: it stays, or you are asked.
+   */
   async kept(session) {
     const { fleet, worktrees } = this.ultra;
     const { machine, thread: t } = fleet.locate(session);
+    // Only reached over SSH: its host is not there to vouch for that folder.
+    if (!machine || !t || t.via || machine.kind === 'remote') return false;
     const copy = worktrees.of(machine.id, t.copy?.path ?? t.cwd);
-    if (copy) {
-      if (copy.gone) return true; // cleaned up after its work was merged
-      const at = await worktrees.look(machine, copy);
-      return Boolean(at && !at.dirty && at.merged);
-    }
-    if (t.copy) return false; // its copy is unknown here
-    const { items, more } = await machine.call('thread.read', { thread: t.id, limit: READ });
-    const wrote = more || items.some((i) => i.type === 'changes' || i.type === 'subagent' || (i.type === 'tool' && i.kind === 'edit'));
-    if (!wrote) return true;
-    const state = await askGit(
-      machine,
-      t.cwd,
-      [
-        ...lookOnly(t.cwd),
-        `[ -z "$(${SAFE_GIT} status --porcelain --ignore-submodules=dirty | head -n 1)" ] || { echo dirty; exit 0; }`,
-        `for b in refs/remotes/origin/HEAD refs/heads/main refs/heads/master; do ${GIT} rev-parse -q --verify "$b" >/dev/null && ${GIT} merge-base --is-ancestor HEAD "$b" && { echo merged; exit 0; }; done`,
-        'exit 0',
-      ].join('\n'),
-    );
-    return state.trim() === 'merged';
+    if (!copy && t.copy) return false; // its copy is unknown here
+    if (!copy) return (await askGit(machine, t.cwd, cleanScript(t.cwd, MERGED))).trim() === 'safe';
+    const at = await worktrees.look(machine, copy);
+    if (!at) return Boolean(copy.gone); // cleaned up after its work was merged
+    return !at.dirty && at.merged && (await askGit(machine, copy.path, cleanScript(copy.path))).trim() === 'safe';
   }
 
   /**

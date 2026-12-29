@@ -67,7 +67,8 @@ export class Scope {
       const root = this.rootOf(p);
       if (!root) continue;
       jobs.asked = jobs.asked.filter((a) => a.machineId !== p.machineId || this.rootOf(a) !== root);
-      jobs.asked.push({ machineId: p.machineId, cwd: p.cwd, at: Date.now(), left: STEPS });
+      // The project, not the folder: a copy may be gone by the time it counts.
+      jobs.asked.push({ machineId: p.machineId, cwd: root, at: Date.now(), left: STEPS });
     }
     jobs.asked = jobs.asked.slice(-KEEP);
     if (places.length) jobs.save();
@@ -143,12 +144,26 @@ export class Scope {
     return Boolean(about?.length) && about.every((a) => a?.by === 'user');
   }
 
+  /**
+   * Worked out once, when the turn begins, and good until it ends: what the
+   * turn itself does, such as deleting the session an event is about, changes
+   * nothing about where it may go on.
+   */
+  begin(about) {
+    return about.map((a) => a && { ...a, places: this.placesAbout(a).map((p) => ({ machineId: p.machineId, cwd: this.rootOf(p) })).filter((p) => p.cwd) });
+  }
+
+  placesAbout(a) {
+    if (a.places) return a.places;
+    const { fleet, jobs } = this.ultra;
+    if (a.by === 'user') return [...fleet.sessions(), ...jobs.items];
+    return fleet.sessions().filter((s) => s.id === a.session);
+  }
+
   /** The projects every event of this turn is about. */
   projects(about) {
     if (!about?.length || about.some((a) => !a)) return [];
-    const { fleet, jobs } = this.ultra;
-    const known = () => [...fleet.sessions(), ...jobs.items];
-    const lists = about.map((a) => (a.by === 'user' ? known() : a.session ? fleet.sessions().filter((s) => s.id === a.session) : (a.places ?? [])).map((p) => ({ machineId: p.machineId, root: this.rootOf(p) })).filter((p) => p.root));
+    const lists = about.map((a) => this.placesAbout(a).map((p) => ({ machineId: p.machineId, root: this.rootOf(p) })).filter((p) => p.root));
     const same = (p) => (q) => q.machineId === p.machineId && q.root === p.root;
     return lists[0].filter((p, i, all) => all.findIndex(same(p)) === i && lists.every((l) => l.some(same(p))));
   }

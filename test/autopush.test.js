@@ -291,9 +291,8 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   assert.equal(isFinished(rest), true);
   for (const more of [{ status: 'working' }, { status: 'waiting' }, { asks: [{}] }, { queue: [{}] }, { lastState: 'error' }, { lastState: 'interrupted' }, { limitedUntil: now + 1e5 }, { proposed: { id: 'p' } }, { plan: true }, { agents: [{}] }, { runs: ['r'] }, { cache: { until: now + 1e4 } }]) assert.equal(isFinished({ ...rest, ...more }), false, JSON.stringify(more));
 
-  let items = [];
   const threads = new Map();
-  const m = { ...machine, threads, call: async () => ({ items, more: false }) };
+  const m = { ...machine, threads, call: async () => assert.fail('what the conversation shows is no proof') };
   const jobs = { tidySince: old, touched: {}, off: new Set(), items: [], open: () => [], madeFor: () => null };
   const ultra = { enabled: true, jobs, tasks: { items: [] }, watched: () => false, settings: { get: () => ({ orchestrator: { tidyHours: 24 } }) }, worktrees: { of: () => null }, fleet: { locate: (id) => ({ machine: m, thread: threads.get(id) }) } };
   const tidy = new Tidy({ ultra, wait: 1000 });
@@ -315,8 +314,6 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   kept('began just now', () => (jobs.tidySince = now), () => (jobs.tidySince = old));
   assert.deepEqual(plannedThreads({ plans: [{ run: { args: { thread: 'a' } } }, { done: { id: 'b' } }], schedules: [{ last: { session: 'c' } }], fleet: { resolve: () => assert.fail() } }), new Set(['a', 'b', 'c']));
 
-  assert.equal(await tidy.kept('t'), true, 'it only talked');
-  items = [{ type: 'changes' }];
   assert.equal(await tidy.kept('t'), true, 'committed on main');
   put(root, 'open.txt', 'x');
   assert.equal(await tidy.kept('t'), false, 'not committed');
@@ -326,6 +323,58 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   assert.equal(await tidy.kept('t'), false, 'not merged');
   threads.get('t').cwd = w;
   await assert.rejects(tidy.kept('t'), 'cannot be looked at');
+});
+
+test('only a plain "clean and merged" from git lets a session go', async () => {
+  const { root } = repo('proof');
+  const t = { id: 't', cwd: root };
+  const m = { ...machine, call: async () => assert.fail('not asked') };
+  const tidy = new Tidy({ ultra: { worktrees: { of: () => null }, fleet: { locate: () => ({ machine: m, thread: t }) } } });
+  const safe = () => tidy.kept('t').catch(() => 'cannot tell');
+  assert.equal(await safe(), true);
+  const at = async (cwd, expected, name) => {
+    t.cwd = cwd;
+    assert.equal(await safe(), expected, name);
+    t.cwd = root;
+  };
+  put(root, 'sub/a.txt', 'a');
+  assert.equal(await safe(), false, 'a new file');
+  git(root, 'config', 'status.showUntrackedFiles', 'no');
+  assert.equal(await safe(), false, 'also when git is told to keep quiet about it');
+  put(root, '.gitignore', 'data/\n');
+  commit(root, 'sub/a.txt', 'a');
+  put(root, 'data/x', 'x');
+  await at(path.join(root, 'sub'), true, 'a folder in it');
+  await at(path.join(root, 'data'), false, 'a folder it ignores');
+  git(root, 'update-index', '--assume-unchanged', 'base.txt');
+  put(root, 'base.txt', 'new\n');
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  assert.equal(await safe(), false, 'a file git does not look at');
+  git(root, 'update-index', '--no-assume-unchanged', 'base.txt');
+  git(root, 'checkout', '-q', 'base.txt');
+  assert.equal(await safe(), true);
+  git(root, 'update-index', '--add', '--cacheinfo', `160000,${git(root, 'rev-parse', 'HEAD')},lib`);
+  git(root, 'commit', '-qm', 'lib');
+  fs.mkdirSync(path.join(root, 'lib'));
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  assert.equal(await safe(), false, 'a submodule');
+  git(root, 'reset', '-q', '--hard', 'HEAD^');
+  assert.equal(await safe(), true);
+
+  const plain = path.join(path.dirname(root), 'proof-outside');
+  fs.mkdirSync(plain);
+  await at(plain, 'cannot tell', 'no repository');
+  m.kind = 'remote';
+  assert.equal(await safe(), false, 'only reached over SSH');
+  m.kind = 'local';
+  t.via = { id: 'box' };
+  assert.equal(await safe(), false);
+  delete t.via;
+  m.exec = async () => Promise.reject(new Error('offline'));
+  assert.equal(await safe(), 'cannot tell');
+  m.exec = machine.exec;
+  fs.writeFileSync(path.join(root, '.git/index'), 'broken');
+  assert.notEqual(await safe(), true, 'git fails');
 });
 
 test('finished sessions go by themselves after a while, said in the conversation; the others stay', async () => {
