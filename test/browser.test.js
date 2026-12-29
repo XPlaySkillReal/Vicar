@@ -927,6 +927,21 @@ test('the desktop app stays signed in when Vicar forgets its session, until its 
   assert.equal(await signedIn(), true);
   assert.equal(await b.ev(`localStorage.getItem('test-token')`), token, 'the same token');
 
+  // It signed in by its token, so signing everyone out asks for the password.
+  await click('Settings');
+  await click('Security', "document.querySelector('.modal')");
+  await click('Sign out everywhere', "document.querySelector('.modal')");
+  await click('Sign out everywhere', "document.querySelector('.dialog')");
+  await b.focus('#pw-again');
+  assert.equal(await b.ev(`localStorage.getItem('test-token')`), token, 'nothing happened yet');
+  await b.type(PASSWORD);
+  await b.enter();
+  await until(async () => (await b.ev(`localStorage.getItem('test-token')`)) !== token, 10_000);
+  await until(signedIn);
+  // The page was cut off for a moment and does not know its new entry before it is back.
+  await b.go('about:blank');
+  await b.go(v.url);
+  await until(() => b.ev(`Boolean(document.querySelector('.thread-list .thread-row'))`), 15_000);
   await click('Settings');
   await click('Desktop app', "document.querySelector('.modal')");
   await until(async () => (await b.ev(`document.querySelector('.modal').innerText`)).includes('my-pc'));

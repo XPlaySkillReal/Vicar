@@ -729,8 +729,11 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   });
 
   // Everyone out: every browser and desktop app, and the phones too if you say so.
-  // The desktop app this comes from gets a new entry (web/js/desktop.js).
+  // The desktop app this comes from gets a new entry (web/js/desktop.js). What
+  // comes out here is a sign-in like one with the password, bound to no PC in
+  // the list, so an app that signed in by its token has to give the password.
   r.on('POST', '/api/logout-everywhere', (ctx) => {
+    if (ctx.desktop) passwordFirst(ctx);
     if (ctx.body.phones === true) devices.removeAll();
     else devices.removeDesktops();
     auth.signOutAll();
@@ -1341,7 +1344,12 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     if (route.auth && !ctx.authed) return sendJson(res, 401, { error: tr('Sign in first.') });
     try {
       ctx.params = route.params;
-      if (req.method !== 'GET' && !route.rawBody) ctx.body = await readJsonBody(req);
+      if (req.method !== 'GET' && !route.rawBody) {
+        ctx.body = await readJsonBody(req);
+        // A body can take its time, and the access may be gone by now.
+        Object.assign(ctx, identify(req));
+        if (route.auth && !ctx.authed) throw httpError(401, tr('Sign in first.'));
+      }
       const out = await route.handler(ctx);
       if (!ctx.raw) sendJson(res, 200, out ?? { ok: true });
     } catch (err) {

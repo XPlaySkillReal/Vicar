@@ -4,6 +4,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -138,6 +139,50 @@ test('signed in by its token, the app still needs the password for risky changes
   assert.equal((await v.api('POST', '/api/devices/pairing', {})).status, 200);
 });
 
+test('signed in by its token, the app cannot trade that for a sign-in without these limits', async () => {
+  const token = await pair();
+  assert.equal((await signInWith(token)).status, 200);
+  for (const body of [{}, { phones: true }]) {
+    const { status: code, body: answer } = await v.api('POST', '/api/logout-everywhere', body);
+    assert.deepEqual([code, answer.code], [403, 'password']);
+  }
+  // Nothing happened: the same app, still listed, still asked for the password.
+  assert.equal((await status()).desktop, true);
+  assert.ok((await v.api('GET', '/api/devices')).body.devices.some((d) => d.platform === 'linux'));
+  // A new token for itself changes nothing about that either.
+  const next = await pair();
+  assert.equal((await status()).desktop, true);
+  for (const p of ['/api/devices/pairing', '/api/machines', '/api/logout-everywhere']) assert.equal((await v.api('POST', p, {})).body.code, 'password', p);
+
+  assert.equal((await v.api('POST', '/api/verify', { password: PASSWORD })).status, 200);
+  assert.equal((await v.api('POST', '/api/logout-everywhere', {})).status, 200);
+  assert.deepEqual([(await status()).authenticated, (await status()).desktop], [true, false]);
+  assert.equal((await signInWith(next)).status, 401);
+});
+
+/** A request whose body ends only when `end()` is called; gives its answer. */
+function slowly(p, headers) {
+  const req = http.request(v.url + p, { method: 'POST', headers: { 'content-type': 'application/json', ...headers } });
+  const answer = new Promise((resolve, reject) => {
+    req.on('error', reject).on('response', (res) => (res.resume(), resolve({ status: res.statusCode, cookie: res.headers['set-cookie'] })));
+  });
+  req.write('{"name":');
+  return { end: () => (req.end('"slow"}'), answer) };
+}
+
+test('a request that was begun before the access was taken back brings nothing after it', async () => {
+  await v.signIn();
+  const token = await pair();
+  const cookie = v.cookie();
+  const begun = [slowly('/api/desktop/pair', { cookie }), slowly('/api/desktop/session', { authorization: `Bearer ${token}` }), slowly('/api/logout-everywhere', { cookie })];
+  await new Promise((r) => setTimeout(r, 200)); // they have arrived
+  const { id } = (await v.api('GET', '/api/devices')).body.devices.find((d) => d.platform === 'linux');
+  await v.api('DELETE', `/api/devices/${id}`);
+  for (const request of begun) assert.deepEqual(await request.end(), { status: 401, cookie: undefined });
+  await v.signIn();
+  assert.ok(!(await v.api('GET', '/api/devices')).body.devices.some((d) => d.platform === 'linux'), 'and no new entry');
+});
+
 test('removing the PC, signing out, locking, a new password: each ends its access at once', async () => {
   const gone = async (token, why) => {
     assert.equal((await signInWith(token)).status, 401, why);
@@ -154,9 +199,10 @@ test('removing the PC, signing out, locking, a new password: each ends its acces
   await v.api('POST', '/api/logout', {});
   await gone(token, 'signed out');
 
+  // Freshly signed in, so the password was just given.
   await v.signIn();
   token = await pair();
-  await v.api('POST', '/api/logout-everywhere', {});
+  assert.equal((await v.api('POST', '/api/logout-everywhere', {})).status, 200);
   const after = await status();
   assert.deepEqual([after.authenticated, after.desktop], [true, false], 'this one stays, and can ask for a new token');
   await gone(token, 'signed out everywhere');
