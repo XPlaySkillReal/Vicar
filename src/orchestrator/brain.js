@@ -60,8 +60,22 @@ export class Brain {
   ensure() {
     // The thread of the last conversation is still being closed: not that one.
     if (this.resetting) return this.resetting.then(() => this.ensure());
-    this.starting ??= this.attach().finally(() => (this.starting = null));
+    this.starting ??= this.attachChosen().finally(() => (this.starting = null));
     return this.starting;
+  }
+
+  /** What was chosen while it started counts, too: then it goes on with that. */
+  async attachChosen() {
+    for (;;) {
+      const chosen = JSON.stringify(this.config());
+      const changed = () => JSON.stringify(this.config()) !== chosen;
+      try {
+        const state = await this.attach();
+        if (!changed()) return state;
+      } catch (err) {
+        if (!changed()) throw err;
+      }
+    }
   }
 
   /** The machine it is set to run on. */
@@ -75,6 +89,8 @@ export class Brain {
 
   async attach() {
     const cfg = this.config();
+    // Another agent or machine was picked: if that one does not start, nothing pretends to run.
+    if (this.state && (this.state.machine.id !== cfg.machine || (cfg.agent !== 'auto' && this.state.kind !== cfg.agent))) this.state = null;
     const machine = this.machine();
     if (machine.status !== 'online') {
       const { label, status, error } = machine;
@@ -85,7 +101,7 @@ export class Brain {
     const model = String(cfg.models[kind] ?? '').trim();
     const system = instructions({ language: cfg.language });
     this.wire(machine);
-    // Another agent or machine was picked: if that one does not start, nothing pretends to run.
+    // The same for an agent picked automatically, and a machine that was set up anew.
     if (this.state && (this.state.machine !== machine || this.state.kind !== kind)) this.state = null;
 
     const { machine: at, threadId } = this.state ?? {};

@@ -159,6 +159,23 @@ test('the orchestrator is a thread of its own and acts through its tools', async
     await assert.rejects(again.brain.ensure(), /opencode/);
     assert.equal(again.brain.state, null);
 
+    // Picked while another one still starts: the last choice is what runs.
+    settings.update({ orchestrator: { agent: 'claude' } });
+    const first = again.brain.ensure();
+    settings.update({ orchestrator: { agent: 'codex' } });
+    await Promise.all([first, again.brain.ensure()]);
+    assert.equal(again.publicState().brainKind, 'codex');
+    assert.equal(again.publicState().brain, `Codex on ${fleet.get('local').label}`);
+
+    // A machine that is not there: the agent from before does not pass for the chosen one.
+    settings.update({ orchestrator: { machine: 'gone' } });
+    again.startBrain({ force: true });
+    await until(() => !again.brainStarting);
+    const failed = again.publicState();
+    assert.deepEqual([failed.brain, failed.brainKind], [null, null]);
+    assert.match(failed.brainError, /machine chosen for the orchestrator is gone/);
+    settings.update({ orchestrator: { machine: 'local' } });
+
     // Another agent: a new thread, the old one goes. "New conversation" ends it, too.
     settings.update({ orchestrator: { agent: 'codex' } });
     await again.brain.ensure();
