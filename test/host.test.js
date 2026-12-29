@@ -366,7 +366,8 @@ test('a new copy is set up before the agent starts; it hears of a failure', asyn
 test('stopped while it sets up, the next message does it again', async () => {
   const { host, cwd, drivers } = world();
   const { id } = await host.call('thread.create', { agent: 'fake', cwd, setup: [{ name: 'Setup', command: 'echo x >> tries; [ -e go ] || sleep 30', dir: cwd }], text: 'one' });
-  await until(() => fs.existsSync(path.join(cwd, 'tries')));
+  // Its content, not only the file: the shell makes that before it writes.
+  await until(() => fs.existsSync(path.join(cwd, 'tries')) && fs.readFileSync(path.join(cwd, 'tries'), 'utf8') === 'x\n');
   await host.call('thread.interrupt', { thread: id });
   assert.equal((await once(host, 'ended', id)).state, 'interrupted');
   assert.deepEqual(drivers, []);
