@@ -86,7 +86,8 @@ export async function preparePush(machine, dir, { head = null, branch = '', chec
       `${GIT} log --format='%H %s' "$h" --not --remotes=${rem} -- || exit 7`,
       "printf '\\036'",
       // Only a merge as Vicar makes it: what its first parent has not is what was checked.
-      ...merges.map((c) => `[ "$(${GIT} rev-parse -q --verify ${c.commit}^2)" != ${c.head} ] || ${GIT} rev-list ${c.commit}^1..${c.commit}`),
+      // Merged by hand without such a merge (`since`: where its copy began), only the commits on its own line count.
+      ...merges.map((c) => c.commit === c.head ? (HASH.test(c.since) ? `${GIT} rev-list --first-parent ${c.since}..${c.head}` : ':') : `[ "$(${GIT} rev-parse -q --verify ${c.commit}^2)" != ${c.head} ] || ${GIT} rev-list ${c.commit}^1..${c.commit}`),
       "printf '\\036'",
       `l=$(${GIT} ls-tree -r --name-only "$h" -- ${[...HOSTED, ...PIPELINES].map(shQuote).join(' ')}) || exit 7`,
       // One that cannot be read whole counts as one that deploys ("!").

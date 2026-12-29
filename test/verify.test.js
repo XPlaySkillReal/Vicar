@@ -191,4 +191,23 @@ test('only the checked commit is merged, and a project it does not fit into stay
   assert.equal(git(root, 'log', '-1', '--format=%s'), "it's done");
   assert.equal(git(root, 'rev-parse', 'HEAD^2'), head);
   assert.equal((await merge()).merged, merged, 'a second time changes nothing');
+
+  // In there already: what lies on top was not checked and is never taken for the merge.
+  const start = git(root, 'rev-parse', 'HEAD^1');
+  commit(root, 'on-top.txt', 'yours\n');
+  assert.deepEqual(await merge(), { merged }, 'the merge itself, below yours');
+  const again = async () => (git(root, 'reset', '-q', '--hard', start));
+  await again();
+  git(root, 'merge', '-q', '--ff-only', head);
+  assert.deepEqual(await merge(), { merged: head, byHand: true });
+  commit(root, 'on-top.txt', 'yours\n');
+  assert.deepEqual(await merge(), { merged: head, byHand: true });
+  await again();
+  commit(root, 'on-top.txt', 'yours\n');
+  git(root, 'merge', '-q', '--no-edit', head);
+  assert.deepEqual(await merge(), { merged: head, byHand: true }, 'a merge with something of yours is another state');
+  await again();
+  git(root, 'merge', '-q', '--no-ff', '--no-commit', head);
+  commit(root, 'on-top.txt', 'yours\n');
+  assert.deepEqual(await merge(), { merged: head, byHand: true }, 'nor one with more in it than its parents');
 });

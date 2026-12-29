@@ -40,6 +40,7 @@ const TIMES = {
   healthGap: 5000, // it has to answer twice, so that the old one going down does not count
 };
 const HASH = /^[0-9a-f]{40,64}$/;
+const UNKNOWN = '0'.repeat(40); // no commit: merged by an older Vicar, so how it was before cannot be read, and you are asked
 const MANY = 500;
 const LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'];
 const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
@@ -127,12 +128,12 @@ function mentioned(text) {
 }
 
 /**
- * What is in the project's folder now, and how it was deployed before the merge
+ * What is in the project's folder now, and how it was deployed before the job
  * and is at `at` (what goes live). A part that could not be looked at is null,
  * never empty: "nothing there" has to be certain.
  */
-async function readPlace(machine, root, { commit, at = 'HEAD', pipelines = [] }) {
-  if (!HASH.test(commit) || !(at === 'HEAD' || HASH.test(at))) throw new Error('commit is required');
+async function readPlace(machine, { root, commit, before = UNKNOWN }, { at = 'HEAD', pipelines = [] } = {}) {
+  if (!HASH.test(commit) || !HASH.test(before) || !(at === 'HEAD' || HASH.test(at))) throw new Error('commit is required');
   const files = [ACTIONS_FILE, 'package.json', ...MAKEFILES, ...TEXTS, ...pipelines];
   const some = (cmd) => `if l=$(${cmd}); then printf '%s' "$l"; else printf '!'; fi; printf '\\036'`;
   const out = await askGit(
@@ -147,7 +148,7 @@ async function readPlace(machine, root, { commit, at = 'HEAD', pipelines = [] })
       some(`${GIT} rev-list --first-parent -n ${MANY} ${commit}..HEAD`),
       // "-" is not there, "=" with its length and text, "!" anything else.
       `show() { printf '%s\\037' "$2"; if ! l=$(${GIT} ls-tree "$1" -- "$2" 2>/dev/null); then printf '!'; elif [ -z "$l" ]; then printf -- '-'; else case $l in 100*' blob '*) n=$(${GIT} cat-file -s "$1:$2" 2>/dev/null); if [ "\${n:-200001}" -le 200000 ]; then printf '=%s\\037' "$n"; ${GIT} show "$1:$2" 2>/dev/null | tr -d '\\035\\036\\037'; else printf '!'; fi;; *) printf '!';; esac; fi; printf '\\035'; }`,
-      ...[`${commit}^1`, at].flatMap((v) => [
+      ...[before, at].flatMap((v) => [
         `if l=$(${GIT} ls-tree --name-only ${v} -- ${LOCKS.join(' ')}); then printf '%s' "$l"; else printf '!'; fi; printf '\\035'`,
         `for f in ${files.map(shQuote).join(' ')}; do show ${v} "$f"; done; printf '\\036'`,
       ]),
@@ -256,6 +257,7 @@ export class Deployer {
   /** What speaks against a deployment of this job, besides the state of the folder. */
   against(job, kept) {
     return [
+      isHeld(job) ? tr('You do not want it deployed.') : null,
       job.said ? `${job.said.asked ? tr('You said:') : tr('You said meanwhile:')} “${job.said.text}”` : null,
       whyKept(kept),
       this.ultra.jobs.unsure(job) ? tr('Vicar’s list of jobs was damaged. It does not know whether earlier work here was to be kept from going live.') : null,
@@ -269,7 +271,7 @@ export class Deployer {
    */
   async byPush(job, machine, { deploys }, kept) {
     const { merged } = job;
-    const place = await readPlace(machine, merged.root, { commit: merged.commit, at: merged.commit, pipelines: deploys });
+    const place = await readPlace(machine, merged, { at: merged.commit, pipelines: deploys });
     const [before, after] = [place.before, place.after].map((s) => waysOf(s.files, s.locks));
     const known = this.known(job, merged.root);
     // One that this very job brought or changed is not established yet.
@@ -319,7 +321,7 @@ export class Deployer {
     const { merged } = job;
     const machine = ultra.fleet.get(job.machineId);
     if (machine?.status !== 'online') throw new Error(tr('{machine} is not connected.', { machine: machine?.label ?? job.machineId }));
-    const place = await readPlace(machine, merged.root, { commit: merged.commit });
+    const place = await readPlace(machine, merged);
     const [before, after] = [place.before, place.after].map((s) => waysOf(s.files, s.locks));
     const known = this.known(job, merged.root);
     if (after.none) return end();
@@ -335,7 +337,7 @@ export class Deployer {
     const kept = await this.keptIn(job, machine, place.head);
     const ran = await this.ran(job, machine);
     // Looking takes a while: it still has to be the same folder.
-    const moved = JSON.stringify(await readPlace(machine, merged.root, { commit: merged.commit })) !== JSON.stringify(place);
+    const moved = JSON.stringify(await readPlace(machine, merged)) !== JSON.stringify(place);
     // From here to the start nothing is waited for, or two could begin at once.
     if (isDeploying(job) || job.over) return text;
     if (this.inWay(job, merged.root)) return `${text} Another deployment of this project runs; Vicar goes on by itself after it. Say nothing more.`;
@@ -350,7 +352,7 @@ export class Deployer {
     const wrong = place.branch !== merged.into || place.missing || moved || !place.since || !place.open;
     const doubts = [
       moved ? tr('The project’s folder changed just now.') : !place.since || !place.open ? tr('The project’s folder could not be read.') : wrong ? tr('The project’s folder is no longer at {branch} with this work in it.', { branch: merged.into }) : null,
-      place.since?.some((c) => !checked.has(c)) || job.mixed ? tr('It holds commits that Vicar did not check.') : null,
+      place.since?.some((c) => !checked.has(c)) || job.mixed || !merged.before ? tr('It holds commits that Vicar did not check.') : null,
       job.unseen ? `${tr('The push set off a pipeline:')} ${tr('whether the pipeline of the push went through cannot be seen from here')}` : null,
       ...this.against(job, kept),
       place.open?.length ? `${tr('It holds changes that are not committed:')}\n${place.open.slice(0, 20).join('\n')}` : null,

@@ -508,8 +508,10 @@ const IMPL = {
       if (answer === undefined) throw new Error('answer is missing.');
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
-      ultra.heard(ctx.turnText, { job: found.job, way: found.need.kind === 'deploy' });
-      if (!(await ultra.answer(need, answer))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      const against = ultra.heard(ctx.turnText, { job: found.job, way: found.need.kind === 'deploy' });
+      if (!(await ultra.answer(need, answer, { against }))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      const again = against && found.need.kind === 'push' && found.job.needs.find((n) => n.kind === 'push');
+      if (again) return `Not pushed: the push would deploy it, and the user spoke against that. Vicar asks them again (${again.id}); say nothing more.`;
       return `Decided: ${answer}.`;
     }
     if (!id) {
@@ -547,6 +549,7 @@ const IMPL = {
       job.hold ??= {};
       if (user) ultra.heard(ctx.turnText, { job });
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
+      if (back.includes('deploy')) job.grant.push = null; // it may have been for a push that deploys
       for (const k of go) job.hold[k] = false;
       if (go.includes('deploy')) Object.assign(job, { said: null, wanted: true });
       if (go.includes('merge')) job.grant.merge = true;

@@ -645,6 +645,131 @@ test('a push that sets off a pipeline follows the same rule', async () => {
   await over('Pipeline 3');
 });
 
+/** You merge the agent's branch yourself while its work is being checked; `mine` is what you do besides. */
+const byHand = (title, root, mine, how = ['--ff-only']) => {
+  conduct(title, root);
+  let merged = false;
+  play.reviewer = async (o) => {
+    const branch = git(root, 'branch', '--list', 'vicar/*', '--sort=-committerdate', '--format=%(refname:short)').split('\n')[0];
+    if (!merged) git(root, 'merge', '-q', ...how, branch);
+    if (!merged) mine?.();
+    merged = true;
+    await verdict('met')(o);
+  };
+};
+const commitAll = (root, message) => (git(root, 'add', '-A'), git(root, 'commit', '-qm', message));
+
+test('merged by hand, with commits of yours on top: those do not go live unasked', async () => {
+  for (const [name, remote, how] of [['hand', false, ['--ff-only']], ['hand-noff', false, ['--no-ff', '--no-edit']], ['hand-pushed', true, ['--ff-only']]]) {
+    const { root, live } = repo(name, { remote });
+    byHand(name, root, () => {
+      put(root, 'yours.txt', 'nobody checked this\n');
+      commitAll(root, 'yours');
+      if (remote) git(root, 'push', '-q', 'origin', 'main');
+    }, how);
+    // Where it is on the server already, yours are brought into the copy and checked along.
+    const old = play.worker;
+    play.worker = async (o) => (/got new commits/.test(o.text) ? void git(o.t.meta.cwd, 'merge', '-q', '--no-edit', 'origin/main') : old(o));
+    await say('go');
+    if (remote) {
+      const j = await over(name);
+      assert.deepEqual(live(), [j.merged.commit]);
+      continue;
+    }
+    const n = await need(name, /Deploy it\?/);
+    assert.match(n.detail, /commits that Vicar did not check/, name);
+    assert.deepEqual(live(), [], name);
+    await pick(n, /all the same/);
+    assert.match((await over(name)).deployed, /service runs/);
+    assert.equal(live().length, 1);
+  }
+});
+
+test('commits of yours that reach the server between the merge and the look at it are asked about', async () => {
+  const { root, live } = repo('between', { remote: true });
+  conduct('Between', root);
+  put(root, '.git/hooks/pre-push', '#!/bin/sh\nexit 1\n');
+  fs.chmodSync(path.join(root, '.git/hooks/pre-push'), 0o755);
+  await say('go');
+  const n = await wait('Between', 'push', (j) => j?.needs.find((x) => x.kind === 'push'));
+  fs.rmSync(path.join(root, '.git/hooks/pre-push'));
+  put(root, 'yours.txt', 'x\n');
+  commitAll(root, 'yours');
+  git(root, 'push', '-q', 'origin', 'main');
+  await pick(n, /Try again/);
+  const d = await need('Between', /Deploy it\?/);
+  assert.match(d.detail, /commits that Vicar did not check/);
+  assert.deepEqual(live(), []);
+  await pick(d, /Not this time/);
+  await over('Between');
+});
+
+test('merged by hand and nothing else: only the way from before the job counts', async () => {
+  const { root, live } = repo('hand-way', { way: null, files: { 'package.json': JSON.stringify({ scripts: { deploy: 'sh live.sh' } }) } });
+  byHand('Hand way', root);
+  // Changed in the first of two commits: the state right before the last one has it already.
+  play.worker = async ({ t, put: write }) => {
+    write('package.json', JSON.stringify({ scripts: { deploy: 'sh live.sh && true' } }));
+    commitAll(t.meta.cwd, 'one');
+    write('b.txt', 'b\n');
+    commitAll(t.meta.cwd, 'two');
+  };
+  await say('go');
+  const n = await need('Hand way', /How is the project deployed/);
+  assert.deepEqual(live(), []);
+  await pick(n, /Not this time/);
+  await over('Hand way');
+
+  const plain = repo('hand-plain');
+  byHand('Hand plain', plain.root);
+  await say('go');
+  assert.match((await over('Hand plain')).deployed, /service runs/);
+  assert.equal(plain.live().length, 1, 'exactly what was checked: no question');
+});
+
+test('"push it, but do not deploy" is no yes to a push that deploys, however often it is said', async () => {
+  const flow = '.github/workflows/site.yml';
+  const { root, there } = repo('push-no', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });
+  const old = there();
+  fs.writeFileSync(path.join(dir, 'gh-runs'), `${flow}\tcompleted\tsuccess\thttps://example.com/9\n`);
+  put(root, 'yours.txt', 'x\n');
+  commitAll(root, 'yours');
+  conduct('Push no', root);
+  await say('go');
+  let n = await wait('Push no', 'push', (j) => j?.needs.find((x) => x.kind === 'push'));
+  assert.match(n.detail, /did not check[\s\S]*sets off a deployment/);
+  const results = [];
+  play.orchestrator = async ({ text, tool }) => /User: .*push/.test(text) && void results.push(await tool('job', { need: (await job('Push no')).needs[0].id, answer: 'Push' }));
+  for (const words of ['push it, but do not deploy', 'push it, but do not deploy', 'push it, but ask me before you deploy']) {
+    const { id } = n;
+    await say(words);
+    n = await wait('Push no', `asked again after "${words}"`, (j) => j.needs.find((x) => x.kind === 'push' && x.id !== id));
+    assert.match(n.detail, /You do not want it deployed/);
+    assert.equal(there(), old, words);
+  }
+  await until(() => results.length === 3);
+  for (const r of results) assert.match(JSON.stringify(r), /Not pushed: the push would deploy it/);
+  // With that in view, a yes without a "but" is one.
+  await pick(n, /^Push$/);
+  assert.equal((await over('Push no')).pushed, 'origin/main');
+  assert.notEqual(there(), old);
+});
+
+test('"push it, but do not deploy" pushes where the push deploys nothing', async () => {
+  const { root, live, there } = repo('push-only', { remote: true });
+  put(root, 'yours.txt', 'x\n');
+  commitAll(root, 'yours');
+  conduct('Push only', root);
+  await say('go');
+  await wait('Push only', 'push', (j) => j?.needs.find((x) => x.kind === 'push'));
+  play.orchestrator = async ({ text, tool }) => /User: push/.test(text) && void (await tool('job', { need: (await job('Push only')).needs[0].id, answer: 'Push' }));
+  await say('push it, but do not deploy');
+  const j = await over('Push only');
+  assert.match(j.deployed, /Not deployed, as you wanted/);
+  assert.equal(there(), j.merged.commit);
+  assert.deepEqual(live(), []);
+});
+
 test('how to see that it runs counts only for the way it was said about', async () => {
   const flow = '.github/workflows/site.yml';
   const { root, live } = repo('ways', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });

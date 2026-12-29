@@ -266,6 +266,7 @@ export class Supervisor extends EventEmitter {
       } else {
         const now = await snapshot(machine, job.cwd);
         own = Boolean(now?.head);
+        if (job.target === undefined) job.base ??= now?.head; // the project before the job
         if (!own) {
           // No repository, or nothing committed yet: right in the folder, one after the other.
           if (job.items.some((i) => i !== item && ['working', 'checking', 'needs_you'].includes(i.state))) return;
@@ -651,7 +652,8 @@ export class Supervisor extends EventEmitter {
     this.note('merge', { job: job.id, branch: copy.branch, into: copy.from, ...(r.merged ? { commit: r.merged.slice(0, 12) } : { why: r.why }) });
     if (r.merged) {
       const { evidence } = item;
-      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item), at: Date.now() };
+      // `before`: the project before the job. Not the state before this merge: you may have merged a part of it by hand already.
+      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, before: job.base ?? copy.base, ...(r.byHand ? { since: copy.base } : {}), root: copy.root, trusted: this.trusted(job, item), at: Date.now() };
       this.jobs.save();
       return this.push(job);
     }
@@ -698,7 +700,7 @@ export class Supervisor extends EventEmitter {
         // A deployment needs no yes of its own when the project always had it and only checked work goes along.
         const doubts = [...others, by && (others.length || !by.ok) ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null, by?.doubt].filter(Boolean).join('\n\n');
         // Your yes is for exactly what you were shown.
-        if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts });
+        if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts, deploys: Boolean(by) });
         if (by && !doubts && by.health === undefined) return this.deployer.askHealth(job);
         if (!this.enabled) return 'Merged, not pushed yet: Ultra is off.';
         if (job.over || job.hold?.push || (by && !doubts && isHeld(job))) return 'Merged, not pushed: something changed meanwhile. Vicar goes on by itself.';
@@ -1029,11 +1031,12 @@ export class Supervisor extends EventEmitter {
    * it may mean any that is open, or the next one: each of them asks you before
    * it deploys. So does a job when you want to be asked first, or when what you
    * say about deploying it is no clear go-ahead (words.js). `way`: it answers
-   * how the project is deployed, so only a "no" speaks against it.
+   * how the project is deployed, so only a "no" speaks against it. Gives 'no'
+   * or 'ask' when you do not want it to simply go live, else null.
    */
   heard(text, { job = null, thread = null, way = false } = {}) {
     const about = job ?? (thread && this.jobs.ofThread(thread)?.job);
-    if (thread && !about) return;
+    if (thread && !about) return null;
     const found = aboutDeploy(text);
     if (!found || (way && found.how !== 'no') || (found.how === 'unclear' && (!about || isDeploying(about)))) {
       if (!found && wantsDeploy(text) && (about || this.jobs.no)) {
@@ -1041,7 +1044,7 @@ export class Supervisor extends EventEmitter {
         else this.jobs.no = null;
         this.jobs.save();
       }
-      return;
+      return null;
     }
     const said = { text: line(String(text).length > 300 ? found.text : text), at: Date.now() };
     const meant = about ? [about] : this.jobs.open().filter((j) => j.source === 'user');
@@ -1053,12 +1056,17 @@ export class Supervisor extends EventEmitter {
     }
     this.jobs.no = about ? null : said;
     this.jobs.save();
+    return found.how === 'unclear' ? null : found.how;
   }
 
   // --- your decisions ------------------------------------------------------------------------
 
-  /** `answer`: the number of an option (0-based), or for a question your own words. False when it is no longer open. */
-  async answer(needId, answer) {
+  /**
+   * `answer`: the number of an option (0-based), or for a question your own words.
+   * `against`: what you said about deploying along with it, as heard() gives it.
+   * False when it is no longer open.
+   */
+  async answer(needId, answer, { against = null } = {}) {
     const found = this.jobs.findNeed(needId);
     if (!found) return false;
     const { job, need } = found;
@@ -1072,7 +1080,7 @@ export class Supervisor extends EventEmitter {
     this.deciding.add(job);
     try {
       await this.looking;
-      await this.decided(job, item, need, pick, words);
+      await this.decided(job, item, need, pick, words, against);
     } catch (err) {
       log.warn(`${job.title}: ${err.message}`);
       if (!job.over) this.jobs.need(job, need); // still open
@@ -1084,7 +1092,7 @@ export class Supervisor extends EventEmitter {
     return true;
   }
 
-  async decided(job, item, need, pick, words) {
+  async decided(job, item, need, pick, words, against) {
     switch (need.kind) {
       case 'merge': {
         if (pick === 1) return this.done(job);
@@ -1102,7 +1110,8 @@ export class Supervisor extends EventEmitter {
         return;
       case 'push':
         if (pick === need.options.length - 1) job.hold = { ...job.hold, push: true };
-        else if (need.data?.doubts) job.grant.push = need.data.doubts;
+        // "Push it, but do not deploy" is no yes to a push that deploys: you are asked again, with that said.
+        else if (need.data?.doubts && !(need.data.deploys && against)) job.grant.push = need.data.doubts;
         await this.finish(job, '');
         return;
       case 'deploy':
