@@ -26,7 +26,7 @@ import { Tidy } from './tidy.js';
 import { Deployer, isHeld } from './deploy.js';
 import { preparePush, pushPrepared, pushTarget } from '../fleet/autopush.js';
 import { quoted } from './prompt.js';
-import { aboutDeploy, wantsDeploy } from './words.js';
+import { aboutDeploy, noToDeploying, wantsDeploy } from './words.js';
 import { describeAsk } from '../fleet/asks.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -1032,13 +1032,15 @@ export class Supervisor extends EventEmitter {
    * it may mean any that is open, or the next one: each of them asks you before
    * it deploys. So does a job when you want to be asked first, or when what you
    * say about deploying it is no clear go-ahead (words.js). `way`: it answers
-   * how the project is deployed, so only a "no" speaks against it. Gives 'no'
+   * how the project is deployed, so only a "no" speaks against it. `answers`: the
+   * questions it answers, each with its answer; a bare "no" is about those. Gives 'no'
    * or 'ask' when you do not want it to simply go live, else null.
    */
-  heard(text, { job = null, thread = null, way = false } = {}) {
+  heard(text, { job = null, thread = null, way = false, answers = null } = {}) {
     const about = job ?? (thread && this.jobs.ofThread(thread)?.job);
     if (thread && !about) return null;
-    const found = aboutDeploy(text);
+    const own = aboutDeploy(text);
+    const found = own ?? noToDeploying(answers);
     if (!found || (way && found.how !== 'no')) {
       if (!found && wantsDeploy(text) && (about || this.jobs.no || this.jobs.unclear.length)) {
         if (about) about.wanted = true;
@@ -1047,7 +1049,7 @@ export class Supervisor extends EventEmitter {
       }
       return null;
     }
-    const said = { text: line(String(text).length > 300 ? found.text : text), at: Date.now() };
+    const said = { text: line(!own || String(text).length > 300 ? found.text : text), at: Date.now() };
     const meant = about ? [about] : this.jobs.open().filter((j) => j.source === 'user');
     if (found.how === 'unclear') {
       // Kept beside `said`, so that it neither replaces a clear word of yours nor
@@ -1106,7 +1108,7 @@ export class Supervisor extends EventEmitter {
     if (!words || (pick < 0 && need.kind !== 'ask' && !need.data?.words)) return false;
     if (!this.jobs.settle(job, need)) return false;
     this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words });
-    if (pick < 0 || need.kind === 'ask') this.heard(words, { job, way: need.kind === 'deploy' });
+    if (pick < 0 || need.kind === 'ask') this.heard(words, { job, way: need.kind === 'deploy', answers: need.kind === 'ask' ? { [need.title]: words } : null });
     if (need.kind === 'deploy') this.understood(job, need, pick, said);
     const item = job.items.find((i) => i.id === need.item);
     this.deciding.add(job);

@@ -221,6 +221,18 @@ export function aboutDeploy(text) {
   }
   return null;
 }
+/**
+ * A "no" that says what it is about only in the question it answers ("Shall I
+ * deploy it?" "No"): { how, text } as above, or null. `answers`: by question.
+ * Always 'unclear', as a "no" to "Any objections to deploying?" means the opposite.
+ */
+export function noToDeploying(answers) {
+  for (const [question, answer] of Object.entries(answers ?? {})) {
+    const a = lower([answer].flat().join(', '));
+    if ((NOT_DEPLOY.test(a) || FORBIDS.test(a)) && mentions(cleaned(question).replace(THINGS, ' '))) return { how: 'unclear', text: `${question} – ${[answer].flat().join(', ')}` };
+  }
+  return null;
+}
 /** Whether you do not want it deployed. */
 export const forbidsDeploy = (text) => aboutDeploy(text)?.how === 'no';
 /** "Das kann jetzt gedeployt werden" asks for it, "es wurde gedeployt" only tells. */

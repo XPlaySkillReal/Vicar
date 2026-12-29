@@ -179,7 +179,7 @@ export class Orchestrator extends EventEmitter {
   say(text, { source = 'text' } = {}) {
     const t = String(text ?? '').trim();
     if (!t && !this.pending.length) return;
-    this.ultra?.heard(t);
+    this.ultra?.heard(t, { answers: this.question && !this.asking ? { [this.question.text]: t } : null });
     // A pending confirmation takes a spoken yes/no first.
     const pending = this.asking;
     const languages = this.answerLanguages();
@@ -290,6 +290,7 @@ export class Orchestrator extends EventEmitter {
     const q = this.question;
     const text = option === null ? tr('Decide yourself') : q?.options[option];
     if (!q || q.id !== id || !text) return false;
+    this.ultra?.heard(text, { answers: { [q.text]: text } });
     this.take(text, 'text');
     return true;
   }

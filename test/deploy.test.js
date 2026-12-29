@@ -23,7 +23,7 @@ const ultraTimes = { tick: 100, soon: 20, settle: 300, poll: 30, retry: 100, sil
 const { waysOf, isHeld, Deployer } = await import('../src/orchestrator/deploy.js');
 const { Supervisor } = await import('../src/orchestrator/supervisor.js');
 const { ToolRunner } = await import('../src/orchestrator/tools.js');
-const { aboutDeploy, forbidden, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/words.js');
+const { aboutDeploy, forbidden, forbidsDeploy, noToDeploying, wantsDeploy } = await import('../src/orchestrator/words.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { parseActions } = await import('../src/fleet/actions.js');
 
@@ -471,6 +471,68 @@ test('every word of yours counts: in a message of its own, a later change, an an
   go();
   assert.match((await over('Asked')).deployed, /Not deployed, as you wanted/);
   assert.equal(live().length, 1);
+});
+
+test('a tapped "do not deploy" counts like a spoken one: on the phone, in the thread and to the orchestrator', async () => {
+  const { root, live } = repo('taps');
+  const tap = async (session, id, option) => assert.equal((await v.api('POST', '/api/questions/answer', { session, id, option })).status, 200);
+  /** A job whose agent asks before it goes on; `by` answers. */
+  const asks = async (title, question, options, by) => {
+    conduct(title, root);
+    const { worker } = play;
+    play.worker = async (o) => {
+      await o.t.ask({ kind: 'question', title: question, questions: [{ question, options: options.map((label) => ({ label })) }] });
+      await worker(o);
+    };
+    await say('go');
+    const { thread } = (await wait(title, 'its agent asks', (j) => j?.items[0].thread && world.get(j.items[0].thread)?.summary().asks.length && j)).items[0];
+    const { id } = world.get(thread).summary().asks[0];
+    await until(async () => JSON.stringify((await boot()).fleet).includes(id));
+    await by(thread, id);
+  };
+  await asks('Tapped', 'It is ready. What about the server?', ['Go on', 'Do not deploy it'], (thread, id) => tap(thread, id, 1));
+  assert.match((await over('Tapped')).deployed, /Not deployed, as you wanted/);
+
+  // A bare "no" gets its meaning from the question, so you are asked.
+  const question = 'Shall it be deployed afterwards?';
+  const byWeb = async (thread, ask) => assert.equal((await v.api('POST', `/api/threads/${encodeURIComponent(thread)}/answer`, { ask, reply: { answers: { [question]: 'No' } } })).status, 200);
+  for (const [title, by] of [['No on the phone', (thread, id) => tap(thread, id, 1)], ['No in the thread', byWeb]]) {
+    await asks(title, question, ['Yes', 'No'], by);
+    const n = await need(title, /Deploy it\?/);
+    assert.match(n.detail, /Shall it be deployed afterwards\? – No/);
+    await pick(n, /Not this time/);
+    await over(title);
+  }
+
+  // The orchestrator's own question, without a job; it makes nothing of the answer.
+  for (const [title, options, quote] of [['Own question', ['Go on', 'Do not deploy'], /“Do not deploy”/], ['Own question, no', ['Yes', 'No'], /afterwards\? – No”/]]) {
+    let go;
+    conduct(title, root);
+    const met = new Promise((resolve) => (go = resolve));
+    play.reviewer = async (o) => (await met, verdict('met')(o));
+    await say('go');
+    await wait(title, 'being checked', (j) => j?.items[0].state === 'checking');
+    const { orchestrator } = play;
+    play.orchestrator = async (o) => {
+      if (/User: ask away/.test(o.text)) assert.equal((await o.tool('ask_user', { question, options, why: 'the server' })).ok, true);
+      else await orchestrator(o);
+    };
+    await say('ask away');
+    const q = await until(async () => (await boot()).orchestrator.question);
+    await tap('orchestrator', q.id, 1);
+    go();
+    const n = await need(title, /Deploy it\?/);
+    assert.match(n.detail, quote);
+    await pick(n, /Not this time/);
+    await over(title);
+  }
+  assert.equal(live().length, 0);
+});
+
+test('a bare no is about the question it answers', () => {
+  for (const [q, a] of [['Shall I deploy it?', 'No'], ['Soll das live gehen?', 'Nein'], ['Deploy now?', ['Not now']], ['Deploy now?', 'Später']]) assert.equal(noToDeploying({ [q]: a })?.how, 'unclear', `${q} ${a}`);
+  for (const [q, a] of [['Shall I deploy it?', 'Yes'], ['Shall I add a test?', 'No'], ['Shall I rename the deploy script?', 'No']]) assert.equal(noToDeploying({ [q]: a }), null, `${q} ${a}`);
+  for (const none of [undefined, null, {}]) assert.equal(noToDeploying(none), null);
 });
 
 const slow = { ...WAY, command: 'sh live.sh; while [ ! -e "../$(basename "$PWD").go" ]; do sleep 0.05; done' };

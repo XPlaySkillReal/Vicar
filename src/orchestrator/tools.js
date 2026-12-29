@@ -390,7 +390,7 @@ const IMPL = {
     return `State: ${status() === 'working' ? 'still working (time is up)' : status()}${now()?.plan ? ', its plan waits for approval (implement_plan)' : ''}\n--- its last entries ---\n${flat(items.map(itemText).filter(Boolean).join('\n').slice(-4000), 4000)}`;
   },
 
-  async answer_thread(input, { fleet }) {
+  async answer_thread(input, { fleet, ultra, turnKind }) {
     const { machine, session: s, thread } = fleet.resolve(input.thread);
     const item = (thread.asks ?? []).find((a) => a.id === input.ask);
     if (!item) {
@@ -398,6 +398,8 @@ const IMPL = {
       throw new Error(`Not answered: that question is no longer open.${now ? ` It asks something else now, tell the user first:\n${now}` : ''}`);
     }
     const reply = replyFrom(item, input);
+    // Your "no", passed on. Without the words themselves: those are the orchestrator's, and may only hold back.
+    if (turnKind === 'user') ultra?.heard('', { thread: s.id, answers: reply.answers });
     await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
