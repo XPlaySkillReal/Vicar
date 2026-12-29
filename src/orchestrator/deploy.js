@@ -132,8 +132,8 @@ function mentioned(text) {
  * and is at `at` (what goes live). A part that could not be looked at is null,
  * never empty: "nothing there" has to be certain.
  */
-async function readPlace(machine, { root, commit, before = UNKNOWN }, { at = 'HEAD', pipelines = [] } = {}) {
-  if (!HASH.test(commit) || !HASH.test(before) || !(at === 'HEAD' || HASH.test(at))) throw new Error('commit is required');
+async function readPlace(machine, { root, commit, before: from = UNKNOWN }, { at = 'HEAD', pipelines = [] } = {}) {
+  if (!HASH.test(commit) || !HASH.test(from) || !(at === 'HEAD' || HASH.test(at))) throw new Error('commit is required');
   const files = [ACTIONS_FILE, 'package.json', ...MAKEFILES, ...TEXTS, ...pipelines];
   const some = (cmd) => `if l=$(${cmd}); then printf '%s' "$l"; else printf '!'; fi; printf '\\036'`;
   const out = await askGit(
@@ -148,7 +148,7 @@ async function readPlace(machine, { root, commit, before = UNKNOWN }, { at = 'HE
       some(`${GIT} rev-list --first-parent -n ${MANY} ${commit}..HEAD`),
       // "-" is not there, "=" with its length and text, "!" anything else.
       `show() { printf '%s\\037' "$2"; if ! l=$(${GIT} ls-tree "$1" -- "$2" 2>/dev/null); then printf '!'; elif [ -z "$l" ]; then printf -- '-'; else case $l in 100*' blob '*) n=$(${GIT} cat-file -s "$1:$2" 2>/dev/null); if [ "\${n:-200001}" -le 200000 ]; then printf '=%s\\037' "$n"; ${GIT} show "$1:$2" 2>/dev/null | tr -d '\\035\\036\\037'; else printf '!'; fi;; *) printf '!';; esac; fi; printf '\\035'; }`,
-      ...[before, at].flatMap((v) => [
+      ...[from, at].flatMap((v) => [
         `if l=$(${GIT} ls-tree --name-only ${v} -- ${LOCKS.join(' ')}); then printf '%s' "$l"; else printf '!'; fi; printf '\\035'`,
         `for f in ${files.map(shQuote).join(' ')}; do show ${v} "$f"; done; printf '\\036'`,
       ]),
