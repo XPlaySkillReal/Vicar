@@ -8,12 +8,14 @@
 //   starting -> running  -> health -> done | failed      a command
 //   pushing  -> pipeline -> health -> done | failed      a push that sets off a pipeline
 //
+// Where a push sets off a pipeline and the project also names a command of its
+// own, the command follows once the pipeline is through (`follow`).
+//
 // Every step is written down before it is done, and the command runs in the
 // host and not in Vicar: when Vicar deploys itself, it is restarted in the
 // middle, finds the job again and goes on looking.
 
-import { isDeploying, tipsOf } from './jobs.js';
-import { forbidsDeploy } from './tools.js';
+import { isDeploying, isHeld, tipsOf } from './jobs.js';
 import { parseActions, ACTIONS_FILE } from '../fleet/actions.js';
 import { GIT, MARK, SAFE_GIT, askGit, lookOnly } from '../fleet/changes.js';
 import { GH, hidden } from '../fleet/publish.js';
@@ -35,8 +37,7 @@ const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
 const TEXTS = ['CLAUDE.md', 'AGENTS.md', 'README.md'];
 const URL_ONLY = /^https?:\/\/[^\s"'<>]+$/;
 
-/** Whether you do not want it deployed. What you wrote counts, also when the orchestrator missed it. */
-export const isHeld = (job) => job.hold?.deploy ?? forbidsDeploy(job.request);
+export { isHeld };
 
 // --- how a project is deployed -------------------------------------------------------
 
@@ -149,15 +150,49 @@ export class Deployer {
     return this.ultra.actions.of(job.machineId, project) ?? {};
   }
 
-  /** Before a push that sets off a deployment: { ok, health }. `ok`: it needs no yes for that. */
-  async byPush(job, machine, { deploys }) {
+  /**
+   * Earlier merges that were kept back (jobs.js) and are in the state at `commit`.
+   * One that is in no history any more, though it went into the same branch, counts too:
+   * the branch was rewritten, and what it brought may still be there.
+   */
+  async keptIn(job, machine, commit) {
+    const { merged } = job;
+    const kept = this.ultra.jobs.keptBeside(job).filter((k) => /^[0-9a-f]{40,64}$/.test(k.merged.commit));
+    if (!kept.length) return [];
+    if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error('commit is required');
+    const inIt = (c, at) => `${GIT} merge-base --is-ancestor ${c} ${at} 2>/dev/null`;
+    const out = await askGit(
+      machine,
+      merged.root,
+      [...lookOnly(merged.root), ...kept.map(({ merged: { commit: c, into } }) => `if ${inIt(c, commit)}${into === merged.into ? ` || ! ${inIt(c, 'HEAD')}` : ''}; then echo ${c}; fi`), 'exit 0'].join('\n'),
+      60_000,
+    );
+    const there = new Set(out.split('\n'));
+    return kept.filter((k) => there.has(k.merged.commit));
+  }
+
+  /**
+   * Before a push that sets off a deployment: { ok, health, carried, doubt, follow, unrun }.
+   * `ok`: it needs no yes for that; `follow`: the project's own command comes after the pipeline;
+   * `unrun`: commands it has as well, but does not name as its way.
+   */
+  async byPush(job, machine, { deploys }, kept) {
     const { merged } = job;
     const place = await readPlace(machine, merged.root, { commit: merged.commit, pipelines: deploys });
     const [before, after] = [place.before, place.after].map((s) => waysOf(s.files, s.locks));
     const known = this.known(job, merged.root);
     // One that this very job brought or changed is not established yet.
     const same = deploys.every((f) => place.before.files[f] === place.after.files[f]) && JSON.stringify(before.ways) === JSON.stringify(after.ways);
-    return { ok: merged.trusted && !isHeld(job) && same && !after.none && !known.noDeploy, health: (same ? before.ways.find((w) => w.health)?.health : undefined) ?? known.health };
+    const doubt = whyKept(kept);
+    const follow = Boolean(before.declared || after.declared || known.deploy);
+    return {
+      ok: merged.trusted && !isHeld(job) && same && !after.none && !known.noDeploy && !doubt,
+      health: follow ? '' : known.health, // the health of a command says nothing before that command ran
+      carried: kept.map((k) => k.id),
+      doubt,
+      follow,
+      unrun: follow ? [] : after.ways.map((w) => w.command),
+    };
   }
 
   /**
@@ -168,7 +203,7 @@ export class Deployer {
     const { ultra } = this;
     const { merged } = job;
     const end = (why = null) => {
-      job.notDeployed = why;
+      job.notDeployed = [why, job.piped].filter(Boolean).join(', ') || null;
       ultra.done(job);
       return `${text} Vicar tells the user with your summary; say nothing more.`;
     };
@@ -184,6 +219,10 @@ export class Deployer {
     // What must not leave this machine does not go live either.
     if (job.hold?.push && job.target !== null) return end(some ? tr('Not deployed, since it is not pushed') : null);
     if (!machine.can?.('run')) return end(some ? tr('Not deployed: Vicar’s app on {machine} is too old for it', { machine: machine.label }) : null);
+    const kept = await this.keptIn(job, machine, place.head);
+    const ran = await this.ran(job, machine);
+    // From here to the start nothing is waited for, or two could begin at once.
+    if (isDeploying(job) || job.over) return text;
     if (this.inWay(job, merged.root)) return `${text} Another deployment of this project runs; Vicar goes on by itself after it. Say nothing more.`;
 
     const way = this.clearWay(job, { before, after, known });
@@ -197,6 +236,7 @@ export class Deployer {
     const doubts = [
       wrong ? tr('The project’s folder is no longer at {branch} with this work in it.', { branch: merged.into }) : null,
       place.since.some((c) => !checked.has(c)) || job.mixed ? tr('It holds commits that Vicar did not check.') : null,
+      whyKept(kept),
       place.open.length ? `${tr('It holds changes that are not committed:')}\n${place.open.join('\n')}` : null,
     ].filter(Boolean).join('\n\n');
     if (doubts && (wrong || job.grant.deploy !== doubts)) {
@@ -205,7 +245,7 @@ export class Deployer {
     }
     if (!ultra.enabled) return `${text} Not deployed yet: Ultra is off.`;
     if (job.over || isHeld(job)) return text;
-    await this.start(job, machine, way);
+    await this.start(job, machine, way, { carried: kept.map((k) => k.id), ran });
     return `${text} It is being deployed now; Vicar tells the user how that ends. Say nothing more.`;
   }
 
@@ -298,11 +338,19 @@ export class Deployer {
 
   // --- while it runs ---
 
-  async start(job, machine, { command, health }) {
+  /** The commands that ran in its thread so far, by their ids: a new one is what was started since, whatever the clock there says. */
+  async ran(job, machine) {
+    const { thread } = this.ultra.fleet.locate(threadOf(job));
+    if (!thread) return [];
+    const { items } = await machine.call('thread.read', { thread: thread.id, limit: 1000 });
+    return items.filter((i) => i.action).map((i) => i.id);
+  }
+
+  async start(job, machine, { command, health }, { carried, ran }) {
     const { ultra } = this;
-    const { thread } = ultra.fleet.locate(tipsOf(job).findLast((i) => i.thread)?.thread ?? '');
+    const { thread } = ultra.fleet.locate(threadOf(job));
     if (!thread) return this.failed(job, tr('Its thread is gone, so there is nothing to run it in.'));
-    const d = { state: 'starting', kind: 'command', command, health, thread: thread.id, boot: this.boot, startedAt: Date.now() };
+    const d = { state: 'starting', kind: 'command', command, health, carried, ran, thread: thread.id, boot: this.boot, startedAt: Date.now() };
     job.deploy = d;
     ultra.jobs.save();
     ultra.note('deploy', { job: job.id, folder: job.merged.root, commit: job.merged.commit.slice(0, 12), command });
@@ -321,8 +369,8 @@ export class Deployer {
   }
 
   /** The push that sets it off is about to happen. */
-  pushing(job, p, health) {
-    job.deploy = { state: 'pushing', kind: 'pipeline', files: p.deploys, commit: p.head, health, boot: this.boot, startedAt: Date.now() };
+  pushing(job, p, { health, carried, follow, unrun }) {
+    job.deploy = { state: 'pushing', kind: 'pipeline', files: p.deploys, commit: p.head, health, carried, follow, unrun, boot: this.boot, startedAt: Date.now() };
     this.ultra.jobs.save();
   }
 
@@ -364,8 +412,8 @@ export class Deployer {
   /** Vicar went down right when the command was handed over: did it begin? Never run it twice. */
   async begun(job, machine) {
     const d = job.deploy;
-    const { items } = await machine.call('thread.read', { thread: d.thread, limit: 200 });
-    const item = items.findLast((i) => i.action && i.detail === d.command && i.at >= d.startedAt - 1000);
+    const { items } = await machine.call('thread.read', { thread: d.thread, limit: 1000 });
+    const item = items.findLast((i) => i.action && i.detail === d.command && !d.ran?.includes(i.id));
     if (item) return this.to(job, { state: 'running', item: item.id });
     if (!this.ultra.active) return;
     job.deploy = null; // it did not
@@ -399,18 +447,31 @@ export class Deployer {
     const files = d.files.filter((f) => f.startsWith('.github/workflows/'));
     const runs = files.length ? await this.runs(machine, job.merged.root, d.commit, files) : null;
     const age = Date.now() - d.startedAt;
+    const unrun = d.follow ? [tr('The project’s own deploy command was not run after it.')] : [];
     if (runs?.length && runs.every((r) => r.status === 'completed')) {
       const bad = runs.filter((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
-      if (bad.length) return this.failed(job, bad.map((r) => `${r.path}: ${r.conclusion} ${r.url}`).join('\n'), 'pipeline');
+      if (bad.length) return this.failed(job, [...bad.map((r) => `${r.path}: ${r.conclusion} ${r.url}`), ...unrun].join('\n'), 'pipeline');
+      if (d.follow) return this.piped(job, files.length === d.files.length);
       this.to(job, { state: 'health', since: null, good: 0 });
     } else if (runs?.length) {
       if (age < this.times.pipeline) return;
-      return this.failed(job, `${tr('The pipeline did not end in time.')}\n${runs.map((r) => r.url).join('\n')}`, 'pipeline');
+      return this.failed(job, `${tr('The pipeline did not end in time.')}\n${[...runs.map((r) => r.url), ...unrun].join('\n')}`, 'pipeline');
     } else {
       if (files.length && age < this.times.appear) return;
+      if (d.follow) return this.piped(job, runs && files.length === d.files.length ? null : false);
       this.to(job, { state: 'health', blind: true, since: null, good: 0 }); // no way to look at it from here
     }
     return this.health(job, machine);
+  }
+
+  /** The pipeline is over, and the project's own command comes next. `through`: true, false when that cannot be seen, null when none ran. */
+  piped(job, through) {
+    if (job.over || !this.ultra.active) return;
+    if (through) this.ultra.jobs.went([job.id, ...(job.deploy.carried ?? [])], 'live');
+    job.piped = through ? tr('the pipeline of the push went through') : through === false ? tr('whether the pipeline of the push went through cannot be seen from here') : null;
+    job.deploy = null; // merged and pushed: next() goes on from there
+    this.ultra.jobs.save();
+    this.later();
   }
 
   /** The newest run of each of these workflows for a commit, or null when gh cannot say. */
@@ -455,8 +516,11 @@ export class Deployer {
     job.deployed = [
       d.blind ? tr('Pushed for deployment, but Vicar cannot see from here whether the pipeline went through') : d.health ? tr('Deployed, the service runs') : d.kind === 'pipeline' ? tr('Deployed, the pipeline went through') : tr('Deployed, the command checked it'),
       d.blind && d.health ? tr('the service answers') : null,
+      d.unrun?.length ? tr('not run besides: {commands}', { commands: d.unrun.join('; ') }) : null,
+      job.piped,
       d.restarted ? tr('Vicar restarted meanwhile and is back') : null,
     ].filter(Boolean).join(', ');
+    ultra.jobs.went([job.id, ...(d.carried ?? [])], 'live');
     ultra.note('deployed', { job: job.id, ok: true, blind: Boolean(d.blind) });
     ultra.done(job);
   }
@@ -486,6 +550,15 @@ export class Deployer {
     this.ultra.note('deployed', { job: job.id, ok: false, why: 'stopped' });
     this.ultra.progress(d.kind === 'pipeline' ? tr('“{title}” is stopped, but its pipeline goes on: that cannot be stopped from here.', { title: job.title }) : tr('“{title}” is stopped in the middle of its deployment. Look whether the service still runs.', { title: job.title }), { spoken: true });
   }
+}
+
+const threadOf = (job) => tipsOf(job).findLast((i) => i.thread)?.thread ?? '';
+
+/** Earlier work that goes live only with your yes, in words for you; '' when there is none. */
+function whyKept(kept) {
+  const why = { open: tr('not everything in it passed its check'), held: tr('you did not want it deployed'), stopped: tr('its job was stopped before it was deployed'), asked: tr('whether to deploy it is still a question to you') };
+  const list = kept.filter((k) => k.why.live).map((k) => `“${k.title}” (${k.merged.commit.slice(0, 8)}): ${why[k.why.live]}`);
+  return list.length ? `${tr('Earlier work that was kept from going live would go along:')}\n${list.join('\n')}` : '';
 }
 
 const tail = (text) => String(text ?? '').trim().slice(-2000);

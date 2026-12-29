@@ -191,8 +191,87 @@ test('defects you accepted, and what lies in the folder unchecked, do not go liv
   assert.deepEqual(live(), []);
   fs.rmSync(path.join(root, 'yours.txt'));
   await pick(n, /Look again/);
+  // The folder is clean now, but the defects of the job before are still in it.
+  const below = await wait('Dirty', 'what is below', (j) => j.needs.find((x) => x.id !== n.id));
+  assert.match(below.detail, /“Open” \(\w{8}\): not everything in it passed/);
+  assert.doesNotMatch(below.detail, /yours\.txt/);
+  assert.deepEqual(live(), []);
+  await pick(below, /all the same/);
   assert.match((await over('Dirty')).deployed, /service runs/);
   assert.equal(live().length, 1);
+  conduct('After', root);
+  await say('go');
+  assert.match((await over('After')).deployed, /service runs/);
+  assert.equal(live().length, 2, 'it is live with your yes: not asked again');
+});
+
+test('work you held back does not go live with the next job, also when its job is gone from the list', async () => {
+  const { root, live } = repo('below');
+  conduct('Held', root);
+  await say('go, but do not deploy it');
+  const { id } = await over('Held');
+  assert.equal((await v.api('DELETE', `/api/jobs/${id}`)).status, 200);
+  await v.stop();
+  await start();
+  conduct('On top', root);
+  await say('go');
+  let n = await need('On top', /Deploy it\?/);
+  assert.match(n.detail, /“Held” \(\w{8}\): you did not want it deployed/);
+  assert.deepEqual(live(), []);
+  await pick(n, /Not this time/);
+  await over('On top');
+  conduct('On top 2', root);
+  await say('go');
+  n = await need('On top 2', /Deploy it\?/);
+  assert.match(n.detail, /“Held”[\s\S]*“On top”/);
+  await pick(n, /all the same/);
+  assert.match((await over('On top 2')).deployed, /service runs/);
+  assert.equal(live().length, 1);
+});
+
+test('held work does not get out with the push of the next job, nor live through its pipeline', async () => {
+  const flow = '.github/workflows/site.yml';
+  const { root, there } = repo('below-push', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });
+  const old = there();
+  const asked = (title) => wait(title, 'push', (j) => j?.needs.find((x) => x.kind === 'push'));
+  conduct('Kept', root, { push: false, deploy: false });
+  await say('go');
+  await over('Kept');
+  conduct('Next', root);
+  await say('go');
+  let n = await asked('Next');
+  assert.match(n.detail, /did not want pushed would go along:\n“Kept”/);
+  assert.match(n.detail, /kept from going live would go along:\n“Kept” .*you did not want it deployed/);
+  assert.equal(there(), old);
+  fs.writeFileSync(path.join(dir, 'gh-runs'), `${flow}\tcompleted\tsuccess\thttps://example.com/4\n`);
+  await pick(n, /^Push$/);
+  const j = await over('Next');
+  assert.match(j.deployed, /pipeline went through/);
+  assert.equal(there(), j.merged.commit);
+});
+
+test('a declared command runs after the pipeline of the push, and only when that went through', async () => {
+  const flow = '.github/workflows/image.yml';
+  const { root, live, there } = repo('both', { remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: docker push example.com/x\n' } });
+  const runs = (...r) => fs.writeFileSync(path.join(dir, 'gh-runs'), `${[flow, ...r].join('\t')}\n`);
+  runs('in_progress', '', 'https://example.com/5');
+  conduct('Both', root);
+  await say('go');
+  const { merged } = await wait('Both', 'pushed', (j) => j?.state === 'deploying' && j.pushed && j);
+  assert.equal(there(), merged.commit);
+  assert.deepEqual(live(), [], 'it waits for the pipeline');
+  runs('completed', 'success', 'https://example.com/5');
+  assert.match((await over('Both')).deployed, /^Deployed, the service runs, the pipeline of the push went through$/);
+  assert.deepEqual(live(), [merged.commit]);
+
+  runs('completed', 'failure', 'https://example.com/6');
+  conduct('Both 2', root);
+  await say('go');
+  const n = await need('Both 2', /deployment failed/);
+  assert.match(n.detail, /image\.yml: failure[\s\S]*own deploy command was not run/);
+  assert.equal(live().length, 1);
+  await pick(n, /Leave it/);
+  await over('Both 2');
 });
 
 test('a deployment that fails is reported, also when only the service does not come up', async () => {
@@ -302,6 +381,11 @@ test('after the merge a job takes no more work: a fix is a new job, and "deploy 
   assert.equal(there(), fix.merged.commit);
   assert.deepEqual(live(), [merged.commit]);
   await pick(n, /Deploy again/);
+  // You said of the fix that it is not to go live yet, and this button did not name it.
+  const along = await wait('Broken', 'along', (j) => j.needs.find((x) => x.id !== n.id));
+  assert.match(along.detail, /“Fix” \(\w{8}\): you did not want it deployed/);
+  assert.deepEqual(live(), [merged.commit]);
+  await pick(along, /all the same/);
   assert.match((await over('Broken')).deployed, /service runs/);
   assert.deepEqual(live(), [merged.commit, fix.merged.commit]);
 });
@@ -378,7 +462,7 @@ test('cut off together with the host: the service has to answer, and what is not
     const out = { needs: [], done: 0, ran: 0 };
     const machine = { status: 'online', call: async (m) => (m === 'thread.item' ? items.item : m === 'thread.read' ? { items: items.list ?? [] } : void (out.ran += 1)), exec };
     const j = { title: 'X', merged: { root: '/srv/x' }, over: null, deploy: { kind: 'command', command: 'c', startedAt: 1000, boot: 'before', ...d } };
-    const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, jobs: { save() {}, need: (_j, n) => out.needs.push(n.title) } };
+    const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, jobs: { save() {}, went() {}, need: (_j, n) => out.needs.push(n.title) } };
     const deployer = new Deployer({ ultra, times: { healthGap: 0, health: 0, deployPoll: 60_000 } });
     for (let i = 0; i < 4 && !j.over && j.deploy && !out.needs.length; i++) await deployer.go(j);
     deployer.stop();
@@ -392,6 +476,11 @@ test('cut off together with the host: the service has to answer, and what is not
   // Noted, but Vicar went down before it knew whether the command began.
   const begun = await look({ state: 'starting', health: 'h' }, { items: { item: { status: 'done' }, list: [{ id: 'x', action: true, detail: 'c', at: 1001 }] } });
   assert.deepEqual([begun.done, begun.ran], [1, 0]);
+  // The clock of the other machine is behind; an earlier run of the same command is not this one.
+  const late = { id: 'new', action: true, detail: 'c', at: 1 };
+  const behind = await look({ state: 'starting', health: 'h', ran: ['old'] }, { items: { item: { status: 'done' }, list: [{ ...late, id: 'old' }, late] } });
+  assert.deepEqual([behind.done, behind.ran, behind.job.deploy.item], [1, 0, 'new']);
+  assert.equal((await look({ state: 'starting', health: 'h', ran: ['old'] }, { items: { list: [{ ...late, id: 'old', at: 9e15 }] } })).job.deploy, null);
   const not = await look({ state: 'starting', health: 'h' });
   assert.deepEqual([not.job.deploy, not.ran], [null, 0]);
 });

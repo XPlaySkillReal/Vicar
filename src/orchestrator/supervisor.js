@@ -639,7 +639,7 @@ export class Supervisor extends EventEmitter {
     this.note('merge', { job: job.id, branch: copy.branch, into: copy.from, ...(r.merged ? { commit: r.merged.slice(0, 12) } : { why: r.why }) });
     if (r.merged) {
       const { evidence } = item;
-      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item) };
+      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item), at: Date.now() };
       this.jobs.save();
       return this.push(job);
     }
@@ -673,28 +673,33 @@ export class Supervisor extends EventEmitter {
           this.note('private', { job: job.id, findings: p.findings });
           return ask(tr('“{title}” is merged into {branch}, but not pushed: something looks private.', names), p.findings.join('\n'), [tr('Look again')]);
         }
-        const by = p.deploys.length ? await this.deployer.byPush(job, machine, p) : null;
+        // Earlier merges you kept back are below this one and would go along.
+        const kept = await this.deployer.keptIn(job, machine, p.head);
+        const unwanted = kept.filter((k) => k.why.push);
+        const by = p.deploys.length ? await this.deployer.byPush(job, machine, p, kept) : null;
         const others = [
           p.unchecked.length ? `${tr('Commits that Vicar did not check would go along:')}\n${p.unchecked.slice(0, 20).join('\n')}` : null,
           p.unread.length ? `${tr('Not looked into for private data:')}\n${p.unread.join('\n')}` : null,
           job.target && job.target !== p.key ? tr('The address it is pushed to changed since the job began.') : null,
+          unwanted.length ? `${tr('Earlier work that you did not want pushed would go along:')}\n${unwanted.map((k) => `“${k.title}” (${k.merged.commit.slice(0, 8)})`).join('\n')}` : null,
         ].filter(Boolean);
         // A deployment needs no yes of its own when the project always had it and only checked work goes along.
-        const doubts = [...others, by && (others.length || !by.ok) ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null].filter(Boolean).join('\n\n');
+        const doubts = [...others, by && (others.length || !by.ok) ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null, by?.doubt].filter(Boolean).join('\n\n');
         // Your yes is for exactly what you were shown.
         if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts });
         if (by && !doubts && by.health === undefined) return this.deployer.askHealth(job, { push: true });
         if (!this.enabled) return 'Merged, not pushed yet: Ultra is off.';
         if (job.over || job.hold?.push || (by && !doubts && isHeld(job))) return 'Merged, not pushed: something changed meanwhile. Vicar goes on by itself.';
         job.mixed = p.unchecked.length > 0;
-        if (by) this.deployer.pushing(job, p, by.health);
+        if (by) this.deployer.pushing(job, p, by);
         await pushPrepared(machine, merged.root, p);
+        if (unwanted.length) this.jobs.went(unwanted.map((k) => k.id), 'out');
         this.note('push', { job: job.id, to: `${p.remote}/${p.branch}`, commit: p.head.slice(0, 12) });
       }
       if (p.state === 'none') went = 'Merged. The project has no remote.';
       else job.pushed = `${p.remote}/${p.branch}`;
       // Somebody pushed it along with something of theirs: what that set off is followed as well.
-      if (p.state === 'pushed' && p.deploys.length) this.deployer.pushing(job, { ...p, head: p.there }, (await this.deployer.byPush(job, machine, p)).health);
+      if (p.state === 'pushed' && p.deploys.length) this.deployer.pushing(job, { ...p, head: p.there }, await this.deployer.byPush(job, machine, p, await this.deployer.keptIn(job, machine, p.there)));
       if (job.deploy?.state === 'pushing') this.deployer.pushed(job);
     } catch (err) {
       if (job.deploy?.state === 'pushing') job.deploy = null;

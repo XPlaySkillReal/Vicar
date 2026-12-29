@@ -12,6 +12,7 @@
 import { EventEmitter } from 'node:events';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
+import { forbidsDeploy } from './tools.js';
 
 const KEEP = 60; // jobs that are over
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -20,12 +21,31 @@ const id = (kind) => `${kind}_${randomToken(6)}`;
 export const line = (text, max = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const texts = (list, n, max) => (Array.isArray(list) ? list : []).map((t) => line(t, max)).filter(Boolean).slice(0, n);
 
+/** Whether you do not want it deployed. What you wrote counts, also when the orchestrator missed it. */
+export const isHeld = (job) => job.hold?.deploy ?? forbidsDeploy(job.request);
+
+/**
+ * Why merged work was kept back, until it went live or out all the same:
+ * { live: 'open' | 'held' | 'stopped' | 'asked' | null, push }. The next job in the
+ * project is merged on top of it and would take it along.
+ */
+export function keptBack(job) {
+  const { merged } = job;
+  if (!merged || merged.live) return { live: null, push: false };
+  const asked = !job.over && job.needs?.some((n) => n.data?.choices?.some((c) => c.do === 'grant')); // you have not decided yet
+  return {
+    live: !merged.trusted ? 'open' : isHeld(job) ? 'held' : job.over === 'stopped' ? 'stopped' : asked ? 'asked' : null,
+    push: Boolean(job.hold?.push) && !job.pushed && !merged.out,
+  };
+}
+
 export class Jobs extends EventEmitter {
   constructor(file = paths.jobs) {
     super();
     this.file = file;
     const saved = readKept(file, {}, isObject);
     this.items = Array.isArray(saved.jobs) ? saved.jobs : [];
+    this.back = Array.isArray(saved.back) ? saved.back : []; // what is left of jobs that are gone from the list, but whose merged work was kept back
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
     this.touched = saved.touched ?? {}; // thread -> when you last wrote there
     this.looked = saved.looked ?? {}; // thread -> the end of the turn that was looked at
@@ -38,11 +58,36 @@ export class Jobs extends EventEmitter {
     const over = this.items.filter((j) => j.over);
     if (over.length > KEEP) {
       const drop = new Set(over.sort((a, b) => a.updatedAt - b.updatedAt).slice(0, over.length - KEEP));
-      this.items = this.items.filter((j) => !drop.has(j));
+      this.drop(drop);
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, back: this.back, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
     this.emit('change');
+  }
+
+  /** Out of the list. That its merged work must not go live by itself outlasts it. */
+  drop(jobs) {
+    for (const j of jobs) {
+      const { live, push } = keptBack(j);
+      if (live || push) this.back.push({ id: j.id, title: j.title, machineId: j.machineId, merged: j.merged, hold: { push, deploy: isHeld(j) }, over: j.over });
+    }
+    this.items = this.items.filter((j) => !jobs.has(j));
+  }
+
+  /** Other merges in this job's project that were kept back: [{ id, title, merged, why: { live, push } }]. */
+  keptBeside(job) {
+    return [...this.back, ...this.items]
+      .filter((j) => j !== job && j.machineId === job.machineId && j.merged?.root === job.merged.root)
+      .map((j) => ({ id: j.id, title: j.title, merged: j.merged, why: keptBack(j) }))
+      // An open question holds up what is merged on top of it, not the other way round.
+      .filter(({ why, merged }) => why.push || (why.live && (why.live !== 'asked' || merged.at < job.merged.at)));
+  }
+
+  /** The work of these jobs went live, or (`out`) to the server: it is not kept back any more. */
+  went(ids, how) {
+    for (const j of [...this.back, ...this.items]) if (j.merged && ids.includes(j.id)) j.merged[how] = true;
+    this.back = this.back.filter((j) => Object.values(keptBack(j)).some(Boolean));
+    this.save();
   }
 
   open() {
@@ -176,7 +221,7 @@ export class Jobs extends EventEmitter {
   dismiss(ref) {
     const job = this.get(ref);
     if (!job?.over) return false;
-    this.items = this.items.filter((j) => j !== job);
+    this.drop(new Set([job]));
     this.save();
     return true;
   }
