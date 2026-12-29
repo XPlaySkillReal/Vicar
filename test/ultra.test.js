@@ -22,7 +22,8 @@ function repo(name, { check = true } = {}) {
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, 'base.txt'), 'base\n');
   fs.writeFileSync(path.join(root, 'check.sh'), '[ ! -e broken ]\n');
-  if (check) fs.writeFileSync(path.join(root, '.vicar.json'), JSON.stringify({ actions: [{ name: 'Tests', command: CHECK, check: true }] }));
+  // Not deployed: what comes after the merge is in deploy.test.js.
+  fs.writeFileSync(path.join(root, '.vicar.json'), JSON.stringify({ deploy: false, actions: check ? [{ name: 'Tests', command: CHECK, check: true }] : [] }));
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'add', '.');
   git(root, 'commit', '-qm', 'first');

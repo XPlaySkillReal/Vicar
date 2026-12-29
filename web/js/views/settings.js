@@ -510,7 +510,7 @@ class SettingsModal {
       ),
       loading ? h('p.hint', tr('Checking which agents are installed…')) : usable.length ? null : h('div.callout.warn', tr('No coding agent found there. Install one (Claude Code, Codex, Antigravity or OpenCode) and sign in.')),
       h('label.switch', h('input', { type: 'checkbox', checked: Boolean(o.ultra), onchange: (ev) => save({ ultra: ev.target.checked }) }), tr('Ultra: carries jobs through to a checked result by itself')),
-      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. What passed is merged and pushed without asking, after a look for private data. You are asked before a deployment and for whatever cannot be undone. This uses clearly more of your agents’ limits.')),
+      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. What passed is merged, pushed and deployed without asking, after a look for private data and only the way the project has for it. You are asked where no way is clear and for whatever cannot be undone. “Do not deploy” in your request is enough to prevent it. This uses clearly more of your agents’ limits.')),
       h(
         'div.field',
         h('label', { for: 'or-tidy' }, tr('Ultra deletes finished sessions')),
