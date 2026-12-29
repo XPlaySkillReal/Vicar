@@ -502,7 +502,7 @@ const IMPL = {
       if (Object.keys(input).length) throw new Error('Say in run what to do then.');
       return plans.list().map((p) => `${p.id} | ${plans.when(p)} | ${p.command}${p.who ? ` ${p.who}` : ''}: ${p.what.slice(0, 100)}`).join('\n') || 'No plans.';
     }
-    const p = plans.add({ ...checkPlan(input, ctx), ...(ctx.from ? { from: ctx.from } : {}), ...(ctx.follow ? { follow: true } : {}) });
+    const p = plans.add({ ...(ctx.plan ?? checkPlan(input, ctx)), ...(ctx.from ? { from: ctx.from } : {}), ...(ctx.follow ? { follow: true } : {}) });
     return `Planned (${p.id}): ${plans.when(p)}.`;
   },
 
@@ -736,10 +736,11 @@ export class ToolRunner {
 
   async run(name, input, hooks = {}) {
     let args;
+    let plan = null; // as it will run: with the machine and the thread it means
     try {
       if (!Object.hasOwn(IMPL, name)) throw new Error(`Unknown tool ${name}`);
       args = checkInput(name, input);
-      if (name === 'automate' && args.run && args.cancel === undefined) checkPlan(args, this.ctx);
+      if (name === 'automate' && args.run && args.cancel === undefined) plan = checkPlan(args, this.ctx);
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
@@ -753,6 +754,8 @@ export class ToolRunner {
       turn.reachesJob = (id) => scope.reachesJob(id, about);
       turn.mayRetry = (i) => this.mayRetry(i, turn, about);
     }
+    // Judged is what will run, not what was written: a plan may name its machine only in a condition.
+    const call = plan ? { ...args, run: plan.run } : args;
     const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
     // `approved`: a plan, whose command you agreed to when it was made.
     let verdict = hooks.approved ? null : decide(name, args, turn);
@@ -760,7 +763,7 @@ export class ToolRunner {
     if (verdict === 'confirm' && scope) {
       // In doubt, and when it cannot be found out, you are asked.
       if (name === 'delete_thread') turn.disposable = await this.isDisposable(args.thread, turn, about).catch(() => false);
-      else if (turn.kind === 'event') follows = await scope.follows(name, args, about).catch(() => null);
+      else if (turn.kind === 'event') follows = await scope.follows(name, call, about).catch(() => null);
       turn.follows = Boolean(follows);
       verdict = this.ctx.ultra.enabled ? decide(name, args, turn) : 'confirm';
     }
@@ -768,6 +771,8 @@ export class ToolRunner {
     // Counted before it runs: of several calls at once none goes beyond the limit.
     const spent = verdict === null && follows && !yours ? scope.spend(follows) : null;
     if (verdict === null && follows && !yours && !spent) verdict = 'confirm';
+    // On the machine that was looked at, also when another one connects meanwhile.
+    if (verdict === null && follows && name === 'start_thread') args.machine = follows.machineId;
     if (verdict?.refuse) {
       note('refused', verdict.refuse);
       return { ok: false, text: verdict.refuse };
@@ -795,10 +800,10 @@ export class ToolRunner {
     }
     const from = !scope || hooks.approved ? null : yours || confirmed === 'yes' ? { by: 'user' } : scope.handOn(about);
     try {
-      const out = await IMPL[name](args, { ...this.ctx, unasked, from, follow: hooks.follow || (unasked && Boolean(turn.follows)), turnKind: turn.kind, turnText: hooks.turnText ?? '', signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
+      const out = await IMPL[name](args, { ...this.ctx, unasked, plan: follows && unasked ? plan : null, from, follow: hooks.follow || (unasked && Boolean(turn.follows)), turnKind: turn.kind, turnText: hooks.turnText ?? '', signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
-      if (scope && sent && !hooks.approved && yours) scope.opened(scope.givenOut(name, args));
+      if (scope && sent && !hooks.approved && yours) scope.opened(scope.givenOut(name, call));
       if (!sent) spent?.back();
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };
     } catch (err) {

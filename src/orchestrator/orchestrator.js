@@ -567,6 +567,8 @@ export class Orchestrator extends EventEmitter {
     const scope = this.ultra?.enabled ? this.ultra.scope : null;
     // Planned without asking you: that holds only while Ultra is on.
     if (plan.follow && !scope) return { ok: false, text: 'Not done: it was planned without asking the user, and Ultra is off now.' };
+    // Looked at again: folders, links, modes and "hands off" may have changed since.
+    if (plan.follow && !(await scope.follows(tool, args, [plan.from], { planned: true }).catch(() => null))) return { ok: false, text: 'Not done: it was planned without asking the user, and what it is about is no longer plainly part of what they asked for. Ask them.' };
     const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, follow: plan.follow, onStarted: (id) => (session = id) });
     // "NOT sent": a cold cache or an unclear task; the agent has nothing to do.
     if (!res.ok || res.sent === false) return { ok: false, text: res.text, session };

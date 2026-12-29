@@ -164,20 +164,23 @@ export class Scope {
 
   /**
    * The project this call belongs to when it only follows through on what you
-   * asked for; null when you have to be asked.
+   * asked for; null when you have to be asked. The arguments of a plan as
+   * checkPlan (tools.js) worked them out. `planned`: it was allowed when it was
+   * planned and runs now, so it needs no step and no request of yours any more.
    */
-  async follows(tool, args, about) {
+  async follows(tool, args, about, { planned = false } = {}) {
     if (tool === 'automate') {
       // Once, without looking at addresses: the same as doing it now.
       if (args.every !== undefined || args.reach !== undefined || !['send_message', 'start_thread'].includes(args.run?.do)) return null;
       return this.follows(args.run.do, args.run.args ?? {}, about);
     }
-    const open = this.open(about);
+    const open = planned ? this.projects(about) : this.open(about);
     if (!open.length || isRisky(`${args.title ?? ''}\n${args.prompt ?? ''}`)) return null;
     const { fleet, jobs, settings, worktrees } = this.ultra;
     if (tool === 'start_thread') {
       const machine = this.machine(args.machine);
-      if (!machine || (args.mode || settings.get().sessions?.mode) === 'full') return null;
+      // One that is away cannot be looked at.
+      if (machine?.status !== 'online' || (args.mode || settings.get().sessions?.mode) === 'full') return null;
       const cwd = this.full(machine, args.folder);
       if (!cwd) return null;
       // Where it really is: a link in the project may lead out of it.

@@ -251,6 +251,52 @@ test('a wake of yours goes on by itself; one planned in an event turn does no mo
   play.orchestrator = null;
 });
 
+test('a plan is judged by the machine it will run on, and once more when it runs', async () => {
+  const root = repo('machines');
+  const a = await finished(root, 'Here');
+  // Known, but away: the same path may be something else there.
+  const far = { id: 'far', label: 'far', kind: 'ssh', status: 'offline', info: {}, home: '/home/me', threads: new Map(), exec: async () => `${root}\n`, agents: async () => [], call: async () => assert.fail('nothing runs there'), publicState: () => ({ id: 'far', label: 'far', status: far.status }), stop() {} };
+  o.fleet.machines.set('far', far);
+  const { plans } = o.runner.ctx;
+  const args = { folder: root, agent: 'claude', title: 'Planned', prompt: 'Run the tests' };
+  const plan = (conditions, more) => event('automate', { ...conditions, run: { do: 'start_thread', args: { ...args, ...more } } }, of(a));
+  const count = plans.items.length;
+  try {
+    for (const status of ['offline', 'online']) {
+      far.status = status;
+      assert.equal(await asks(plan({ online: 'far' })), 'asked', `named only in the condition, ${status}`);
+      assert.equal(await asks(plan({ in: '1h' }, { machine: 'far' })), 'asked', status);
+      assert.equal(await asks(event('start_thread', { ...args, machine: 'far' }, of(a))), 'asked', status);
+    }
+    assert.equal(plans.items.length, count);
+    far.status = 'offline';
+    // Your own request for there opens the project there, not here.
+    o.ultra.jobs.asked = [];
+    assert.equal(await asks(user('automate', { online: 'far', run: { do: 'start_thread', args } })), 'done');
+    plans.remove(plans.items.at(-1).id);
+    assert.deepEqual(o.ultra.jobs.asked.map((x) => x.machineId), ['far']);
+    await user('send_message', { thread: a, prompt: 'go on' });
+
+    assert.equal(await asks(plan({ online: 'local' })), 'done', 'the machine it is about');
+    const p = plans.items.at(-1);
+    plans.remove(p.id);
+    assert.deepEqual([p.run.args.machine, p.follow], ['local', true]);
+    // Its folder leads elsewhere by the time it runs.
+    const { size } = world.host.threads;
+    fs.renameSync(root, `${root}-moved`);
+    fs.symlinkSync(repo('machines-other'), root);
+    assert.match((await o.runPlan(p)).text, /no longer plainly part/);
+    assert.equal(world.host.threads.size, size);
+    fs.rmSync(root);
+    fs.renameSync(`${root}-moved`, root);
+    o.ultra.jobs.asked = []; // it was allowed when it was planned
+    assert.equal((await o.runPlan(p)).ok, true);
+    assert.equal(world.host.threads.size, size + 1);
+  } finally {
+    o.fleet.machines.delete('far');
+  }
+});
+
 test('of the decisions about a job only "try again" is the orchestrator\'s, and only twice', async () => {
   const { ultra } = o;
   const root = repo('retry');

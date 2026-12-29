@@ -108,7 +108,7 @@ Ultra (*Settings → Orchestrator*, off by default, asks for the password when s
 - **Following through** (`src/orchestrator/scope.js`): in a turn that an event or a planned wake started, the orchestrator may write to a thread, start one, put one aside, or plan one of these for once, without a question. Only under all of these conditions:
   - You had it give out work in that project, in a turn of yours, within the last day (or a job of yours is open there). That is good for 10 steps; your next request there starts anew. What agents write never opens a project, and starts none of the count anew.
   - Every event of the turn is about that project. A wake that you asked for counts as your words; one planned in an event turn can do no more than that turn could.
-  - The folder really is in the project (links are followed), the thread does not run with *Full access*, and you did not say "hands off" for it.
+  - The folder really is in the project (links are followed) on the machine it will run on, which has to be connected; a plan is looked at when it is made and again when it runs. The thread does not run with *Full access*, and you did not say "hands off" for it.
   - The task names nothing like deploying, publishing, pushing, deleting data, credentials, money, messages to others, or going on without a review. This search goes by words, so it can miss a paraphrase; therefore every such task also carries rules for the agent that forbid these things.
 
   Everything else asks as before: commands, repeating plans, looking at an address, stopping an agent outside of the job, answering an agent outside of a job.
