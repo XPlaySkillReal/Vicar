@@ -166,8 +166,9 @@ export function threadLimits(machineId, agent) {
   const short = week ? [week] : read.slice(0, read.length > 3 ? 2 : 3);
   return h(
     'details.det-block.det-limits',
-    { open: !folded, ontoggle: (ev) => (folded = !ev.currentTarget.open) },
-    h('summary', agentBadge(agent), h('span', agentName(agent)), week ? h('span.faint.when-folded', week.w.label) : null, h('span.grow'), h('span.when-folded.num', { title: tr('used') }, short.map((r) => h(`span.limit-value${r.tone}`, `${r.used}%`))), icon('chevron')),
+    { open: !folded, ontoggle: (ev) => ev.currentTarget.isConnected && (folded = !ev.currentTarget.open) },
+    // Noted with the click: 'toggle' comes later, and drawn again before it, the block would fold again.
+    h('summary', { onclick: (ev) => (folded = ev.currentTarget.parentElement.open) }, agentBadge(agent), h('span', agentName(agent)), week ? h('span.faint.when-folded', week.w.label) : null, h('span.grow'), h('span.when-folded.num', { title: tr('used') }, short.map((r) => h(`span.limit-value${r.tone}`, `${r.used}%`))), icon('chevron')),
     h(
       'div.det-limit-rows',
       read.map(({ w, used, even, pace, ahead, tone }) => {
