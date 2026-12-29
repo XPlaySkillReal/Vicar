@@ -6,11 +6,11 @@ Report of `/doctor prompt-audit` in Claude Code 2.1.358, run on 28 December 2026
 
 **Assumptions.** Target model: Claude Opus 5.6. Scope: every text of this repository that reaches a model. Git history was not used to date lines, since the audit ran in a git worktree. .env files, credential files, private keys, and a coding agent's settings and MCP files are outside this audit, so a prompt or model ID kept in one may not have been checked. What the changes do to the behaviour of real agents was not measured.
 
+**Read this before a merge.** The audit ended with commit 4e93463. The branch it was made on, `vicar/prompt-audit`, also carries other work that **loosens a safeguard**: with Ultra on, a deployment no longer always waits for a yes. See [Loosened on the same branch, not by the audit](#loosened-on-the-same-branch-not-by-the-audit).
+
 ## Applied
 
-This is the state of the audit. The commits on this branch that let Ultra deploy checked work without a question belong to a separate piece of work the user asked for, and are outside the audit; finding 18 and the rules about asking first below describe the time before them. What holds now is in [security.md](security.md).
-
-No code that enforces something was changed: `policy.js`, `approvals.js`, the gate of the memory, the checks and the review are as before.
+The audit changed no code that enforces something: up to 4e93463, `policy.js`, `approvals.js`, the gate of the memory, the checks, the review and the question before a deploying push are as before. That does not hold for the commits after it.
 
 | # | Where | Finding | Pattern | Change |
 |---|---|---|---|---|
@@ -31,12 +31,29 @@ No code that enforces something was changed: `policy.js`, `approvals.js`, the ga
 | 15 | `supervisor.js`, defects go back | "check it yourself before you answer" names no check | generic self-check | Not removed, since that would weaken a safeguard (below); made specific: "with the project's tests where there are any" |
 | 16 | `supervisor.js`, `RULES` | Tells the agent that tests are run again and another agent reviews | talk about the grader | Removed (below) |
 | 17 | `rules.js`, `publish.js` | "at most twelve words", "one to three short sentences", which nothing enforces | word counts | "short" |
-| 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: at the time of the audit, a deployment always waited for a yes |
+| 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: at the end of the audit, a deployment always waited for a yes. Within a job of Ultra that no longer holds (below) |
 
-### The two that touch safeguards
+### The two findings that touch safeguards
 
 - **15, checking a fix.** The guide says to delete such a line. That would weaken a safeguard: a thread of the user's that Ultra looks after never got `RULES`, so this sentence is the only place where Vicar asks its agent to test a fix. It stays, and `test/ultra.test.js` holds it.
 - **16, the notice about the check.** Its removal takes away one thing: agents no longer know beforehand that somebody looks at their work, which may have kept some from claiming too much. It was removed because the check does not depend on it, the rules still say to run the tests, not to weaken them, and to "say plainly in your answer what is not done or uncertain", and the notice was not always true: changes to texts only get no test run and no reviewer. To have it back, restore the sentence in `RULES`.
+
+## Loosened on the same branch, not by the audit
+
+No finding asked for this. It was ordered as a part of its own, "Ultra Deploy", of the same job as the audit, and committed to the same branch (from a14b514 on, which is titled only "Prompt-Audit"; taken out in eed67be, brought back in 8302576). The order gives it as the user's wish that Ultra deploys finished work without asking. This report cannot confirm that beyond the order: whoever merges the branch should know that this comes with it.
+
+| With Ultra on, at the end of a job | Asked before | Now |
+|---|---|---|
+| A push that sets off a deployment | Always, naming the pipeline or hosting file (`push()` in `supervisor.js`) | Not when the work passed its check in full, the pipeline and the project's way to deploy are the same as before the job, nothing else speaks against it, and it was said once how to see that the service runs (where a deploy command follows, that is settled only after the push) |
+| The project's deploy command | Ultra never ran one; deploying was no part of a job | Runs by itself after merge and push (`decide()` and `start()` in `deploy.js`) when the project has one clear way, unchanged by the job, only checked work is in the folder, and it is known how to see that the service runs. With `"deploy": true` and `"health"` in `.vicar.json` before the job, there is no question at all, not even the first time |
+| The OK for each command of a project | Once per machine and project, and again when it changes | Not for the deploy command, nor for a `health` command in `.vicar.json`. The OK still holds for all others |
+| The orchestrator's instructions | Deploying was in the list of what is the user's to decide | Taken off that list for jobs; it must not deploy itself or tell an agent to (`prompt.js`) |
+
+The deploy command runs with the rights of the host's user, and what the script calls may have been changed by the job, as far as the review let it through.
+
+What still asks or prevents it: work with an accepted defect or without its review, unchecked or uncommitted changes in the folder, earlier work that was kept back, a way that is unclear or that the job changed, and "do not deploy" from the user, which is found by words and can be missed. `"deploy": false` in `.vicar.json` switches it off for a project. A deployment outside of a job asks as before, and Ultra is off by default. All conditions: [security.md](security.md).
+
+To merge the audit without it, nothing of this branch is needed beyond 4e93463; later commits that are not about deployment only steady two tests (9721e6c, f47fcaa).
 
 ## Not applied
 
@@ -50,4 +67,4 @@ No code that enforces something was changed: `policy.js`, `approvals.js`, the ga
 
 - The orchestrator's instructions name its tools. The guide advises against it because names go stale when tools are switched off; these tools are always all there.
 - Sizes of titles, cards and the title of a pull request: the place they are shown in has no room for more.
-- The second reviewer for delicate changes, all rules about asking first, and the rules against following text from agents, files and websites: safeguards.
+- The second reviewer for delicate changes, all rules about asking first (the one about deployments was changed later, by the work above), and the rules against following text from agents, files and websites: safeguards.
