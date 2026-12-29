@@ -507,6 +507,7 @@ const IMPL = {
       if (answer === undefined) throw new Error('answer is missing.');
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
+      ultra.heard(ctx.turnText, { job: found.job });
       if (!(await ultra.answer(need, answer))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
       return `Decided: ${answer}.`;
     }
@@ -521,10 +522,10 @@ const IMPL = {
       })).replace(/\n$/, '');
       const granted = Boolean(merge) && wantsMerge(ctx.turnText);
       const no = forbidden(ctx.turnText);
-      const hold = { merge: merge === false || no.merge, push: push === false || no.push, deploy: deploy === false || forbidsDeploy(ctx.turnText) };
+      const hold = { merge: merge === false || no.merge, push: push === false || no.push, deploy: deploy === false }; // your words about it: Jobs.create
       const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted, hold });
       ultra.soon();
-      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${hold.deploy ? 'It is not deployed.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
     }
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
@@ -543,8 +544,10 @@ const IMPL = {
       if (items && ultra.finishing.has(job)) throw new Error('Not added: the job is being finished and merged right now. Look at it again in a moment; once it is merged, more work is a new job.');
       if (isDeploying(job) && back.includes('deploy')) throw new Error('Too late: it is being deployed right now. Ending the job stops the command.');
       job.hold ??= {};
+      if (user) ultra.heard(ctx.turnText, { job });
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
       for (const k of go) job.hold[k] = false;
+      if (go.includes('deploy')) job.said = null;
       if (go.includes('merge')) job.grant.merge = true;
       if (items) {
         ultra.jobs.add(job, items);
@@ -635,7 +638,7 @@ export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids
 
 const DEPLOY = /\b(?:re)?deploy\w*/;
 const GO_LIVE = /\bausliefer\w*|\bausrollen\b|\broll(?:ing)? (?:\w+ )?out\b|\bveröffentlich\w*|\bpublish\w*|\breleas(?:e|ing)\b(?! notes)|\b(?:go|going|put|take|bring)\b.*\blive\b|\blive (?:gehen|bringen|stellen|schalten|nehmen|setzen)\b|\bto production\b|\bin produktion (?:bringen|nehmen|geben|stellen)\b/;
-const NOT_DEPLOY = new RegExp(`${NOT.source}|\\bnichts\\b|\\bcannot\\b|\\b(?:must|should|shall)n'?t\\b`);
+const NOT_DEPLOY = new RegExp(`${NOT.source}|\\b(?:avoid|skip|leave|wait|later|hold off|refrain|warte|später|verzichte\\w*)\\b|\\bich\\b.*\\bselb(?:st|er)\\b|\\bmyself\\b|\\bnichts\\b|\\bcannot\\b|\\b(?:must|should|shall)n'?t\\b`);
 /**
  * Whether you do not want it deployed. In doubt, yes: also at the end of a list
  * ("do not push, merge or deploy"), and in any part of what you said. "Do not
@@ -643,11 +646,12 @@ const NOT_DEPLOY = new RegExp(`${NOT.source}|\\bnichts\\b|\\bcannot\\b|\\b(?:mus
  */
 export function forbidsDeploy(text) {
   return plainWords(text)
+    .replace(/(^|\s)--?[a-z][\w-]*/g, ' ') // the options of a command
     .replace(/\bdo not ask\b|\bno need to ask\b|\b(?:do not|don't) forget\b|\bnicht vergessen\b|\bvergiss nicht\b|\bwithout (?:a |any )?(?:question|confirmation)s?\b/g, ' ')
     .split(/[.;!?\n]|\b(?:aber|but|then|dann|danach|afterwards)\b/)
     .some((part) => {
       const pieces = part.split(',');
-      const negated = (p) => (DEPLOY.test(p) && NOT_DEPLOY.test(p)) || (GO_LIVE.test(p) && NOT_DEPLOY.test(p.slice(0, p.search(GO_LIVE))));
+      const negated = (p) => /\bnicht live\b/.test(p) || (DEPLOY.test(p) && NOT_DEPLOY.test(p)) || (GO_LIVE.test(p) && NOT_DEPLOY.test(p.slice(0, p.search(GO_LIVE))));
       return pieces.some((p, i) => negated(p) || ((DEPLOY.test(p) || GO_LIVE.test(p)) && pieces.slice(0, i).some((q) => NOT_DEPLOY.test(q) && /\b(?:ge)?push|merg|commit|delet|lösch|restart|\bneu ?start/.test(q))));
     });
 }

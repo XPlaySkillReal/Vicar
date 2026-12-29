@@ -1066,6 +1066,8 @@ export async function createApp({ ultraTimes = {} } = {}) {
     return [k, b[k]];
   }));
 
+  /** Every text in an answer, however deep. */
+  const wordsIn = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(wordsIn) : []);
   r.on('POST', '/api/threads', async (ctx) => {
     const b = ctx.body ?? {};
     const { cwd = '', text = '', ...rest } = texts(b, ['machine', 'cwd', 'agent', 'title', 'model', 'effort', 'mode', 'text']);
@@ -1094,12 +1096,17 @@ export async function createApp({ ultraTimes = {} } = {}) {
     const said = String(body.text ?? '');
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
     ultra.touch(ctx.params.id);
+    ultra.heard(said, { thread: ctx.params.id });
     await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
     return machine.call('thread.send', { thread: thread.id, text, show: said, files: placed.map(({ id, name, type }) => ({ id, name, type })), steer: body.steer === true, source: 'user' });
   }));
-  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => ultra.touch(ctx.params.id) ?? machine.call('thread.answer', { thread: thread.id, ask: String(body.ask ?? ''), reply: body.reply })));
+  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => {
+    ultra.touch(ctx.params.id);
+    ultra.heard(wordsIn(body.reply).join('\n'), { thread: ctx.params.id });
+    return machine.call('thread.answer', { thread: thread.id, ask: String(body.ask ?? ''), reply: body.reply });
+  }));
   r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body }) => {
     const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };

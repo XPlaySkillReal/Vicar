@@ -15,6 +15,7 @@
 // machine and project. A changed one asks again.
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { shFolder } from '../shell.js';
 import { tr } from '../../web/js/i18n.js';
@@ -68,6 +69,46 @@ export function parseActions(text) {
   });
 }
 
+/** Whether a command shows as what it runs as. */
+export const isPlain = (command) => typeof command === 'string' && command.trim() !== '' && !UNSEEN.test(command);
+
+/**
+ * What a .vicar.json says about deploying: { none, ways: [{ command, health }], unclear }.
+ * `text` is undefined when there is no such file, null when it cannot be read.
+ * `unclear` says why nothing here may be relied on: what cannot be understood
+ * is never taken for "says nothing". "deploy": false counts whatever else is wrong.
+ */
+export function parseDeploy(text) {
+  const say = (more) => ({ none: false, ways: [], unclear: null, ...more });
+  const unclear = (what) => say({ unclear: tr('{file}: {what}', { file: ACTIONS_FILE, what }) });
+  if (text === undefined) return say();
+  if (text === null) return unclear(tr('it cannot be read'));
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const odd = (o) => Object.keys(o).find((k) => k !== 'deploy' && /^\s*deploy\s*$/i.test(k));
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch (err) {
+    return unclear(err.message);
+  }
+  if (!isObject(v)) return unclear(tr('it is not what Vicar expects'));
+  if (v.deploy === false) return say({ none: true });
+  if (v.deploy !== undefined || odd(v)) return unclear(tr('“deploy” has to be false there, or stand in an action'));
+  if (v.actions === undefined) return say();
+  if (!Array.isArray(v.actions)) return unclear(tr('it is not what Vicar expects'));
+  let actions;
+  try {
+    actions = parseActions(text);
+  } catch (err) {
+    return say({ unclear: err.message });
+  }
+  for (const a of v.actions) {
+    const health = a.health === undefined || (a.deploy === true && typeof a.health === 'string' && a.health.trim());
+    if (![undefined, true, false].includes(a.deploy) || odd(a) || !health) return unclear(tr('the deployment of “{name}” cannot be understood', { name: a.name }));
+  }
+  return say({ ways: actions.filter((a) => a.deploy).map(({ command, health }) => ({ command, health })) });
+}
+
 const checkHints = (dir) =>
   [
     `cd ${shFolder(dir)} || exit 3`,
@@ -102,7 +143,19 @@ export function suggestChecks(text) {
 export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
+    const there = fs.existsSync(file);
     this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, health?, noDeploy?: what you said about deploying it (orchestrator/deploy.js)
+    // It was damaged: what you said about deploying is lost, and that must not read as "nothing said".
+    if (there && !fs.existsSync(file)) {
+      this.allowed = [{ lost: true }];
+      writeFileAtomic(file, JSON.stringify(this.allowed));
+    }
+  }
+
+  /** Whether something you said about deploying this project may be lost. */
+  unsure(machineId, project) {
+    const said = this.of(machineId, project);
+    return this.allowed.some((a) => a.lost) && !said?.deploy && !said?.noDeploy;
   }
 
   of(machineId, project) {

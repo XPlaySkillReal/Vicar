@@ -258,6 +258,15 @@ test('what looks private, and what does not', () => {
   assert.deepEqual(c.lines, [{ file: 'x', text: '++ b/fake' }, { file: 'y', text: 'one side' }, { file: 'y', text: 'both' }]);
 });
 
+test('a pipeline that cannot be read whole counts as one that deploys', async () => {
+  const { root } = repo('long-flow');
+  commit(root, '.github/workflows/long.yml', `on: push\njobs:\n${'#\n'.repeat(31_000)}  a:\n    steps:\n      - run: npm test\n`);
+  commit(root, '.github/workflows/test.yml', 'on: push\njobs:\n  a:\n    steps:\n      - run: npm test\n');
+  const machine = { exec: async (script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' }) };
+  const p = await preparePush(machine, root);
+  assert.deepEqual([p.state, p.fresh, p.deploys], ['ready', true, ['.github/workflows/long.yml']]);
+});
+
 test('a pipeline counts only when this push starts it and it puts something online', () => {
   const f = '.github/workflows/x.yml';
   const run = 'jobs:\n  a:\n    steps:\n      - run: npm run deploy\n';

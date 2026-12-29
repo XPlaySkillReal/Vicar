@@ -179,6 +179,7 @@ export class Orchestrator extends EventEmitter {
   say(text, { source = 'text' } = {}) {
     const t = String(text ?? '').trim();
     if (!t && !this.pending.length) return;
+    this.ultra?.heard(t);
     // A pending confirmation takes a spoken yes/no first.
     const pending = this.asking;
     const languages = this.answerLanguages();

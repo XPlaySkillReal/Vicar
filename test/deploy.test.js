@@ -291,6 +291,84 @@ test('a deployment that fails is reported, also when only the service does not c
   assert.equal(live().length, 2, 'looking again deploys nothing');
 });
 
+test('a broken .vicar.json leads to a question, not to another way; "deploy": false counts all the same', async () => {
+  const files = { 'package.json': JSON.stringify({ scripts: { deploy: 'sh live.sh' } }) };
+  const broken = repo('broken', { way: null, files: { ...files, '.vicar.json': '{"deploy": "false"}' } });
+  conduct('Unreadable', broken.root);
+  await say('go');
+  const n = await need('Unreadable', /How is the project deployed/);
+  assert.match(n.detail, /\.vicar\.json: /);
+  await pick(n, /Not this time/);
+  await over('Unreadable');
+  const link = repo('link', { way: null, files });
+  fs.symlinkSync('package.json', path.join(link.root, '.vicar.json'));
+  git(link.root, 'add', '-A');
+  git(link.root, 'commit', '-qm', 'link');
+  conduct('Linked', link.root);
+  await say('go');
+  const l = await need('Linked', /How is the project deployed/);
+  assert.match(l.detail, /\.vicar\.json: it cannot be read/);
+  await pick(l, /Not this time/);
+  await over('Linked');
+  const off = repo('switched-off', { way: null, files: { ...files, '.vicar.json': '{"deploy": false, "actions": [{"name": "x", "command": "sh live.sh", "deploy": "yes"}]}' } });
+  conduct('Switched off', off.root);
+  await say('go');
+  await over('Switched off');
+  assert.deepEqual([broken.live(), link.live(), off.live()], [[], [], []]);
+});
+
+test('every word of yours counts: in a message of its own, a later change, an answer, a thread', async () => {
+  const { root, live } = repo('words');
+  let go;
+  const hold = (title) => {
+    conduct(title, root);
+    const until_ = new Promise((resolve) => (go = resolve));
+    play.reviewer = async (o) => (await until_, verdict('met')(o));
+    return say('go').then(() => wait(title, 'being checked', (j) => j?.items[0].state === 'checking' && j));
+  };
+  // The orchestrator does nothing with it; it may mean this job, so you are asked.
+  await hold('Alone');
+  await say('and please do not deploy that');
+  go();
+  let n = await need('Alone', /Deploy it\?/);
+  assert.match(n.detail, /You said meanwhile: “and please do not deploy that”/);
+  await pick(n, /Not this time/);
+  await over('Alone');
+  // It took up nothing from it either: the next job asks as well. Then it is settled.
+  conduct('Next one', root);
+  await say('go');
+  n = await need('Next one', /Deploy it\?/);
+  assert.match(n.detail, /You said meanwhile/);
+  await pick(n, /all the same/);
+  assert.match((await over('Next one')).deployed, /service runs/);
+  assert.equal(live().length, 1);
+  // A change of the job, whose words the orchestrator did not pass on.
+  const { id } = await hold('Changed later');
+  play.orchestrator = async ({ text, tool }) => /User: note/.test(text) && void (await tool('job', { id, assumptions: ['blue'] }));
+  await say('note that it is blue, and do not deploy it');
+  await wait('Changed later', 'noted', (j) => j.assumptions.length);
+  go();
+  assert.match((await over('Changed later')).deployed, /Not deployed, as you wanted/);
+  // Written to its agent.
+  const { items } = await hold('In its thread');
+  assert.equal((await v.api('POST', `/api/threads/${encodeURIComponent(items[0].thread)}/send`, { text: 'nice, but do not deploy it' })).status, 200);
+  go();
+  assert.match((await over('In its thread')).deployed, /Not deployed, as you wanted/);
+  // The answer to a question about it.
+  const asked = await hold('Asked');
+  play.orchestrator = async ({ text, tool }) => {
+    if (/User: put/.test(text)) await tool('ask_user', { question: 'Which colour?', why: 'the paint', job: asked.id });
+    if (/User: blue/.test(text)) await tool('job', { need: (await job('Asked')).needs[0].id, answer: 'blue' });
+  };
+  await say('put the question');
+  await wait('Asked', 'question', (j) => j.needs.find((x) => x.kind === 'ask'));
+  await say('blue, and do not deploy it');
+  await wait('Asked', 'answered', (j) => !j.needs.length);
+  go();
+  assert.match((await over('Asked')).deployed, /Not deployed, as you wanted/);
+  assert.equal(live().length, 1);
+});
+
 const slow = { ...WAY, command: 'sh live.sh; while [ ! -e "../$(basename "$PWD").go" ]; do sleep 0.05; done' };
 
 test('deploying Vicar restarts it in the middle: the command goes on, and Vicar reports when it is back', async () => {
@@ -305,6 +383,37 @@ test('deploying Vicar restarts it in the middle: the command goes on, and Vicar 
   assert.match((await over('Itself')).deployed, /service runs, Vicar restarted meanwhile and is back/);
   assert.equal(live().length, 1, 'not deployed twice');
   assert.ok(await told(/Deployed, the service runs, Vicar restarted meanwhile/));
+});
+
+test('its thread deleted in the middle: reported as failed, and other jobs go on', async () => {
+  const { root, live } = repo('deleted', { way: slow });
+  conduct('Deleted', root);
+  await say('go');
+  await until(() => live().length === 1, 12_000);
+  const { items } = await wait('Deleted', 'deploying', (j) => j.state === 'deploying' && j);
+  assert.equal((await v.api('DELETE', `/api/threads/${encodeURIComponent(items[0].thread)}`)).status, 200);
+  const n = await need('Deleted', /deployment failed/);
+  assert.match(n.detail, /is not known[\s\S]*thread it ran in is gone/);
+  fs.writeFileSync(`${root}.go`, '');
+  conduct('After it', root);
+  await say('go');
+  assert.match((await over('After it')).deployed, /service runs/);
+  await pick(n, /Leave it/);
+  assert.match((await over('Deleted')).deployed, /state of the service is not known/);
+});
+
+test('a project that cannot be looked at before the deployment is a question', async () => {
+  const { root, live } = repo('unread');
+  conduct('Unread', root, { merge: false });
+  await say('go');
+  const m = await wait('Unread', 'merge', (j) => j?.needs.find((x) => x.kind === 'merge'));
+  // Merged, and then a git that cannot say what is in the folder.
+  put(root, '.git/hooks/post-merge', '#!/bin/sh\nprintf broken > .git/index\n');
+  fs.chmodSync(path.join(root, '.git/hooks/post-merge'), 0o755);
+  await pick(m, /^Merge$/);
+  const n = await wait('Unread', 'asks', (j) => j.needs[0]);
+  assert.deepEqual(live(), []);
+  assert.match(n.title, /Deploy it\?|How is/);
 });
 
 test('switched off in the middle, the deployment is still followed and reported; none begins', async () => {
@@ -423,6 +532,29 @@ test('pushed along with something else, its pipeline is followed all the same', 
   assert.match((await over('Along')).deployed, /the pipeline went through/);
 });
 
+// The last one with the server: from here on Vicar trusts nothing it knew before.
+test('what Vicar knew about deployments was damaged: it asks', async () => {
+  const { root, live } = repo('damaged');
+  const data = process.env.VICAR_DATA_DIR;
+  await v.stop();
+  for (const f of ['jobs.json', 'actions.json']) fs.writeFileSync(path.join(data, f), '{ damaged');
+  await start();
+  await v.stop(); // it is still known after another start
+  await start();
+  conduct('Damaged', root);
+  await say('go');
+  await pick(await need('Damaged', /How is the project deployed/), /^Deploy with/);
+  const n = await need('Damaged', /Deploy it\?/);
+  assert.match(n.detail, /list of jobs was damaged/);
+  assert.deepEqual(live(), []);
+  await pick(n, /all the same/);
+  await over('Damaged');
+  conduct('Damaged 2', root);
+  await say('go');
+  assert.match((await over('Damaged 2')).deployed, /service runs/);
+  assert.equal(live().length, 2);
+});
+
 // --- the parts ------------------------------------------------------------------------
 
 test('what counts as the way of a project', () => {
@@ -443,9 +575,26 @@ test('what counts as the way of a project', () => {
   assert.deepEqual(parseActions(JSON.stringify({ actions: [{ ...WAY, check: true, onCopy: true }] })), [{ ...WAY, onCopy: false }]);
 });
 
+test('a deployment that cannot be understood is unclear: never the next best way, and never against "deploy": false', () => {
+  const others = { 'package.json': JSON.stringify({ scripts: { deploy: 'x' } }), Makefile: 'deploy:\n\tx\n' };
+  const at = (text) => waysOf({ ...others, '.vicar.json': text });
+  const act = (...actions) => JSON.stringify({ actions });
+  const bad = [null, '', '{', '[]', 'null', '"x"', '{"actions": {}}', '{"actions": null}', '{"deploy": "false"}', '{"deploy": null}', '{"deploy": true}', '{"Deploy": false}',
+    act(null), act({ name: 'x' }), act({ ...WAY, deploy: 'true' }), act({ ...WAY, deploy: 1 }), act({ ...WAY, health: 5 }), act({ ...WAY, health: '' }), act({ name: 'a', command: 'b', health: 'c' }), act({ name: 'a', command: 'b', Deploy: true }), act(WAY, { name: 'Tests' }), act(WAY, WAY), act({ ...WAY, command: 'a\u202eb' })];
+  for (const text of bad) {
+    const w = at(text);
+    assert.deepEqual([w.ways, w.none, typeof w.unclear], [[], false, 'string'], String(text));
+  }
+  for (const text of ['{"deploy": false}', '{"deploy": false, "actions": 5}', JSON.stringify({ deploy: false, actions: [null, WAY] })]) assert.deepEqual([at(text).none, at(text).ways], [true, []], text);
+  assert.equal(at(act({ name: 'Tests', command: 'x', check: true })).ways.length, 2, 'one that says nothing about it leaves the others');
+  for (const files of [{ 'package.json': '{' }, { 'package.json': null }, { 'package.json': '[]' }, { 'package.json': '{"scripts": 1}' }, { 'package.json': '{"scripts": {"deploy": 1}}' }, { ...others, GNUmakefile: null }]) assert.ok(waysOf(files).unclear, JSON.stringify(files));
+  assert.ok(waysOf(others, null).unclear, 'which package manager is unknown');
+  assert.equal(waysOf({ 'package.json': others['package.json'] }, ['yarn.lock', 'pnpm-lock.yaml']).ways.length, 2);
+});
+
 test('what is said about deploying', () => {
-  for (const t of ['do not deploy', 'fix it, but don’t deploy it', 'Bitte noch nicht deployen', 'Do not push, merge or deploy', 'do not push, merge, or deploy', 'Nichts pushen, deployen oder löschen', 'kein Deployment', 'nicht live bringen', 'without deploying', 'deploy das bitte nicht']) assert.equal(forbidsDeploy(t), true, t);
-  for (const t of ['fix it', 'deploy it without asking', 'do not ask before you deploy', 'do not push the tests, then deploy', 'Der Live-Chart geht nicht, reparier das', 'the publish button does not work', '', undefined]) assert.equal(forbidsDeploy(t), false, String(t));
+  for (const t of ['do not deploy', 'fix it, but don’t deploy it', 'Bitte noch nicht deployen', 'Do not push, merge or deploy', 'do not push, merge, or deploy', 'Nichts pushen, deployen oder löschen', 'kein Deployment', 'nicht live bringen', 'without deploying', 'deploy das bitte nicht', 'noch nicht live', 'hold off on deploying', 'I deploy it myself', 'das Deployen mache ich selbst', 'deploy it later']) assert.equal(forbidsDeploy(t), true, t);
+  for (const t of ['fix it', 'deploy it without asking', 'do not ask before you deploy', 'do not push the tests, then deploy', 'Der Live-Chart geht nicht, reparier das', 'the publish button does not work', 'npm run deploy --no-verify', '', undefined]) assert.equal(forbidsDeploy(t), false, String(t));
   assert.deepEqual(['deploy it', 'bitte deployen', 'did you deploy it?', 'do not deploy'].map(wantsDeploy), [true, true, false, false]);
   assert.equal(isHeld({ hold: { merge: false }, request: 'nicht deployen' }), true, 'a job from before this version');
   assert.equal(isHeld({ hold: { deploy: false }, request: 'nicht deployen' }), false, 'you said otherwise later');
@@ -457,30 +606,97 @@ test('outside of a job, and with Ultra off, a deployment asks as before', () => 
   assert.ok(decide('finish_job', { job: 'j_1', deploy: 'x' }, { kind: 'user', ultra: false }).refuse);
 });
 
-test('cut off together with the host: the service has to answer, and what is not certain is said', async () => {
-  const look = async (d, { items = {}, exec = async () => '' } = {}) => {
-    const out = { needs: [], done: 0, ran: 0 };
-    const machine = { status: 'online', call: async (m) => (m === 'thread.item' ? items.item : m === 'thread.read' ? { items: items.list ?? [] } : void (out.ran += 1)), exec };
-    const j = { title: 'X', merged: { root: '/srv/x' }, over: null, deploy: { kind: 'command', command: 'c', startedAt: 1000, boot: 'before', ...d } };
-    const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, jobs: { save() {}, went() {}, need: (_j, n) => out.needs.push(n.title) } };
-    const deployer = new Deployer({ ultra, times: { healthGap: 0, health: 0, deployPoll: 60_000 } });
-    for (let i = 0; i < 4 && !j.over && j.deploy && !out.needs.length; i++) await deployer.go(j);
-    deployer.stop();
-    return { ...out, job: j };
+/** Look at a deployment in the state `d` until it has an end, with a machine that answers as told. */
+async function look(d, { items = {}, exec = async () => '', times = {}, status = 'online', gone = false, rounds = 6 } = {}) {
+  const out = { needs: [], done: 0, ran: 0 };
+  const call = async (m) => {
+    if (gone) throw Object.assign(new Error('This thread is gone'), { code: 'not_found' });
+    if (items.error) throw items.error;
+    return m === 'thread.item' ? (items.item ?? null) : m === 'thread.read' ? { items: items.list ?? [] } : void (out.ran += 1);
   };
+  const machine = status && { status, label: 'box', call, exec };
+  const j = { title: 'X', items: [], merged: { root: '/srv/x', commit: 'a'.repeat(40), into: 'main' }, over: null, deploy: { kind: 'command', command: 'c', startedAt: 1000, boot: 'before', ...d } };
+  const ultra = { active: true, enabled: true, finishing: new Set(), look() {}, note() {}, progress() {}, done: () => ((j.over = 'done'), (out.done += 1)), fleet: { get: () => machine }, jobs: { items: [j], open: () => (j.over ? [] : [j]), save() {}, went() {}, need: (_j, n) => out.needs.push(n) } };
+  const deployer = new Deployer({ ultra, times: { healthGap: 0, health: 0, deployPoll: 60_000, ...times } });
+  for (let i = 0; i < rounds && !j.over && j.deploy && !out.needs.length; i++) await deployer.go(j);
+  deployer.stop();
+  return { ...out, job: j, state: j.deploy?.state, blocks: deployer.busy() };
+}
+const labels = (r) => r.needs[0]?.options;
+
+test('cut off together with the host: the service has to answer, and what is not certain is said', async () => {
   const cut = { status: 'stopped' };
-  assert.match((await look({ state: 'running', health: 'h' }, { items: { item: cut } })).job.deployed, /Vicar restarted/);
-  assert.equal((await look({ state: 'running', health: '' }, { items: { item: cut } })).needs.length, 1, 'nobody can say');
-  assert.equal((await look({ state: 'running', health: 'h' }, { items: { item: cut }, exec: async () => assert.fail('down') })).needs.length, 1);
-  assert.equal((await look({ state: 'running', health: 'h' }, { items: { item: { status: 'stopped', code: 143 } } })).needs.length, 1, 'you stopped it');
-  // Noted, but Vicar went down before it knew whether the command began.
-  const begun = await look({ state: 'starting', health: 'h' }, { items: { item: { status: 'done' }, list: [{ id: 'x', action: true, detail: 'c', at: 1001 }] } });
-  assert.deepEqual([begun.done, begun.ran], [1, 0]);
+  // It answers, but that may be the old one, also when Vicar itself restarted meanwhile.
+  const answers = await look({ state: 'running', health: 'h' }, { items: { item: cut } });
+  assert.deepEqual([answers.state, answers.done, answers.blocks], ['unknown', 0, false]);
+  assert.match(answers.needs[0].detail, /not known[\s\S]*service answers, but whether the new version runs is not certain/);
+  assert.equal((await look({ state: 'running', health: '' }, { items: { item: cut } })).state, 'unknown', 'nobody can say');
+  assert.equal((await look({ state: 'running', health: 'h' }, { items: { item: cut }, exec: async () => assert.fail('down') })).state, 'failed');
+  assert.equal((await look({ state: 'running', health: 'h' }, { items: { item: { status: 'stopped', code: 143 } } })).state, 'failed', 'you stopped it');
+});
+
+test('handed over without an answer: it is found again, and never run twice by itself', async () => {
+  const done = { status: 'done' };
+  const begun = await look({ state: 'starting', health: 'h' }, { items: { item: done, list: [{ id: 'x', action: true, detail: 'c', at: 1001 }] } });
+  assert.deepEqual([begun.done, begun.ran, begun.state], [1, 0, 'done']);
   // The clock of the other machine is behind; an earlier run of the same command is not this one.
   const late = { id: 'new', action: true, detail: 'c', at: 1 };
-  const behind = await look({ state: 'starting', health: 'h', ran: ['old'] }, { items: { item: { status: 'done' }, list: [{ ...late, id: 'old' }, late] } });
+  const behind = await look({ state: 'starting', health: 'h', ran: ['old'] }, { items: { item: done, list: [{ ...late, id: 'old' }, late] } });
   assert.deepEqual([behind.done, behind.ran, behind.job.deploy.item], [1, 0, 'new']);
-  assert.equal((await look({ state: 'starting', health: 'h', ran: ['old'] }, { items: { list: [{ ...late, id: 'old', at: 9e15 }] } })).job.deploy, null);
-  const not = await look({ state: 'starting', health: 'h' });
-  assert.deepEqual([not.job.deploy, not.ran], [null, 0]);
+  for (const list of [[], [{ ...late, id: 'old', at: 9e15 }]]) {
+    const not = await look({ state: 'starting', health: 'h', ran: ['old'], error: 'Too many commands' }, { items: { list } });
+    assert.deepEqual([not.state, not.ran, not.blocks], ['failed', 0, false]);
+    assert.match(not.needs[0].detail, /did not begin[\s\S]*Too many commands/);
+    assert.ok(labels(not).includes('Deploy again'));
+  }
+});
+
+test('each state of a deployment has an end, whatever goes wrong with looking, and blocks nothing then', async () => {
+  const ends = (r, state, why) => {
+    assert.deepEqual([r.state, r.blocks, r.done, r.needs.length], [state, false, 0, 1], why);
+    assert.match(r.needs[0].title, /deployment failed/);
+    if (state === 'unknown') assert.match(r.needs[0].detail, /^Whether the service runs, and in which version, is not known/);
+  };
+  const flow = '.github/workflows/x.yml';
+  const pipe = { kind: 'pipeline', files: [flow], commit: 'a'.repeat(40) };
+  const short = { deploy: 0, pipeline: 0, health: 0, appear: 0 };
+  const error = new Error('no answer');
+  // Its thread is deleted: at once, not at the end of the time.
+  for (const state of ['starting', 'running']) ends(await look({ state, startedAt: Date.now() }, { gone: true, rounds: 1 }), 'unknown', `${state}, gone`);
+  // Looking fails; the machine is offline or not there any more.
+  for (const [state, more] of [['starting', {}], ['running', {}], ['health', { health: 'h' }], ['pushing', pipe], ['pipeline', pipe]])
+    for (const how of [{ status: 'offline' }, { status: null }, ...(['starting', 'running'].includes(state) ? [{ items: { error } }] : [])]) {
+      const r = await look({ state, ...more }, { ...how, times: short });
+      ends(r, 'unknown', `${state}, ${JSON.stringify(how)}`);
+      assert.ok(labels(r).includes('Look again'));
+      const early = await look({ state, ...more, startedAt: Date.now() }, { ...how, times: { deploy: 60_000, pipeline: 60_000, health: 60_000 } });
+      assert.deepEqual([early.state, early.needs.length, early.blocks], [state, 0, true], 'not before its time');
+    }
+  // Back after a long time away: the machine gets a moment to connect first.
+  assert.equal((await look({ state: 'running' }, { status: 'offline', times: { deploy: 60_000, lost: 30_000 } })).needs.length, 0);
+  ends(await look({ state: 'pushing', ...pipe }, { exec: async () => { throw error; }, times: short }), 'unknown', 'nobody can say whether the push arrived');
+  ends(await look({ state: 'running' }, { items: { item: null } }), 'unknown', 'no record');
+  ends(await look({ state: 'running' }, { items: { item: { status: 'odd' } } }), 'unknown', 'a state nobody knows');
+  ends(await look({ state: 'running' }, { items: { item: { status: 'running' } }, times: short }), 'unknown', 'too long');
+});
+
+test('a pipeline went through only when all of it was seen to', async () => {
+  const flows = ['.github/workflows/a.yml', '.github/workflows/b.yml'];
+  const row = (f, status, conclusion) => `${f}\t${status}\t${conclusion}\thttps://example.com/1`;
+  const at = (files, out, more = {}, times = { appear: 0 }) => look({ kind: 'pipeline', state: 'pipeline', files, commit: 'a'.repeat(40), startedAt: Date.now(), health: '', ...more }, { exec: async () => out(), times, rounds: 3 });
+  const good = () => flows.map((f) => row(f, 'completed', 'success')).join('\n');
+  assert.equal((await at(flows, good)).state, 'done');
+  assert.equal((await at(flows, () => row(flows[0], 'completed', 'success'), {}, { appear: 60_000 })).state, 'pipeline', 'the other one may still show up');
+  // Not seen, or nothing ran: said so, never "deployed".
+  for (const [files, out] of [[flows, () => { throw new Error('no gh'); }], [[flows[0], 'vercel.json'], good], [flows, () => ''], [flows, () => flows.map((f) => row(f, 'completed', 'skipped')).join('\n')]]) {
+    const r = await at(files, out);
+    assert.deepEqual([r.state, r.blocks], ['unknown', false]);
+    assert.match(r.job.deployed, /cannot see from here/);
+  }
+  // gh fails in the middle: the pipeline that was seen still runs.
+  assert.equal((await at(flows, () => { throw new Error('no gh'); }, { seen: true })).state, 'pipeline');
+  assert.equal((await at(flows, () => { throw new Error('no gh'); }, { seen: true, startedAt: 1000 })).state, 'unknown');
+  // The project's own command after it: not by itself when the outcome is unseen.
+  const follow = await at(flows, () => { throw new Error('no gh'); }, { follow: true });
+  assert.deepEqual([follow.job.deploy, follow.job.unseen], [null, true]);
 });
