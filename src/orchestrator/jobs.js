@@ -4,8 +4,10 @@
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
 //           request, grant: { merge, push }, hold: { merge, push }, merged, pushed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
-//   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
-//         state: waiting | working | checking | passed | needs_you | stopped
+//   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, awaits, evidence }
+//         state: waiting | working | checking | passed | gave_up | stopped
+//         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
+//         awaits: { until } while it is "checking" and every reviewer is at its usage limit
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
 
@@ -203,11 +205,17 @@ export function criteriaOf(job, item) {
   return [...new Set(job.items.filter((i) => i.kind === 'work').length === 1 ? [...job.criteria, ...own] : own.length ? own : job.criteria)];
 }
 
-/** One word for the whole: working | checking | needs_you | ready | done | stopped */
+/** For the orchestrator. */
+export const describeState = (i) => (i.state === 'gave_up' ? 'stopped with open defects, rests until the user wants to go on' : i.state === 'checking' && i.awaits ? 'waits for a reviewer, goes on by itself after a usage limit resets' : i.state);
+
+/** One word for the whole: working | checking | needs_you | gave_up | ready | done | stopped */
 export function stateOf(job) {
   if (job.over) return job.over;
   if (job.needs.length) return 'needs_you';
-  const tips = job.items.filter((i) => i.state !== 'stopped');
+  // What rests with defects holds up what builds on it; the rest goes on.
+  const rests = (i) => chainOf(job, i).some((c) => c.state === 'gave_up');
+  const tips = job.items.filter((i) => i.state !== 'stopped' && !rests(i));
+  if (tips.every((i) => i.state === 'passed') && job.items.some(rests)) return 'gave_up';
   if (tips.length && tips.every((i) => i.state === 'passed')) return 'ready';
   return tips.some((i) => i.state === 'working' || i.state === 'waiting') ? 'working' : 'checking';
 }
@@ -229,7 +237,7 @@ export const publicJob = (job) => ({
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
   needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),
-  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
+  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, awaits: i.awaits?.until ?? null, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
 });
 
 const publicEvidence = (e) => ({ ok: e.ok, level: e.level, files: e.files, checks: e.checks, reviewers: e.reviewers, criteria: e.criteria, findings: e.findings.map((f) => f.text), notes: e.notes, accepted: Boolean(e.accepted), at: e.at });

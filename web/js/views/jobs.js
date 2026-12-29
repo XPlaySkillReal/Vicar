@@ -1,14 +1,14 @@
 // The jobs of Ultra: what is being done for you, how far it is, what was
 // checked, and the decisions that wait for you.
 
-import { h, icon } from '../dom.js';
+import { clockTime, h, icon } from '../dom.js';
 import { del, post } from '../api.js';
 import { agentName, findThread } from '../store.js';
 import { toastError } from '../toast.js';
 import { tr } from '../i18n.js';
 
-const STATES = { working: 'at work', checking: 'being checked', needs_you: 'needs you', ready: 'checked', done: 'done', stopped: 'stopped' };
-const ITEM = { waiting: 'waits', working: 'at work', asks: 'needs you', checking: 'being checked', passed: 'checked', stopped: 'left out' };
+const STATES = { working: 'at work', checking: 'being checked', needs_you: 'needs you', gave_up: 'open defects', ready: 'checked', done: 'done', stopped: 'stopped' };
+const ITEM = { waiting: 'waits', working: 'at work', asks: 'needs you', checking: 'being checked', passed: 'checked', gave_up: 'stopped with open defects', stopped: 'left out' };
 const VERDICT = { met: 'met', partly: 'partly met', missing: 'missing' };
 
 const opened = new Set(); // cards whose details you unfolded; survives redraws
@@ -18,7 +18,7 @@ export const openJobs = (ultra) => ultra.jobs.filter((j) => j.state !== 'done' &
 export function jobCard(job, { open, send }) {
   const over = job.state === 'done' || job.state === 'stopped';
   const done = job.items.filter((i) => i.state === 'passed').length;
-  const tone = job.paused ? '' : job.state === 'needs_you' ? '.amber' : job.state === 'done' ? '' : '.blue';
+  const tone = job.paused ? '' : job.state === 'needs_you' || job.state === 'gave_up' ? '.amber' : job.state === 'done' ? '' : '.blue';
   return h(
     `section.card.job-card${over ? '.over' : ''}`,
     { 'aria-label': job.title },
@@ -32,6 +32,7 @@ export function jobCard(job, { open, send }) {
         : h('button.icon-btn', { type: 'button', title: tr('Stop this job'), 'aria-label': tr('Stop this job'), onclick: () => confirm(tr('Stop “{title}”? What was done so far stays.', { title: job.title })) && post(`/api/jobs/${job.id}/stop`).catch(toastError) }, icon('stop')),
     ),
     over ? null : job.items.map((i) => itemRow(i, open)),
+    job.paused || over || !job.items.some((i) => i.state === 'gave_up') ? null : restBox(job),
     job.paused ? null : job.needs.map((n) => needBox(n, send)),
     details(job, open, over),
   );
@@ -39,7 +40,7 @@ export function jobCard(job, { open, send }) {
 
 function itemRow(i, open) {
   const mark = i.state === 'passed' ? icon('check') : i.state === 'working' || i.state === 'checking' ? h('span.spin') : h('span.dot');
-  const text = [tr(ITEM[i.state] ?? i.state), i.rounds && i.state !== 'passed' ? tr('sent back {n}×', { n: i.rounds }) : null].filter(Boolean).join(' · ');
+  const text = [i.awaits && i.state === 'checking' ? tr('waits for a reviewer, usage limit until {when}', { when: clockTime(i.awaits) }) : tr(ITEM[i.state] ?? i.state), i.rounds && i.state !== 'passed' ? tr('sent back {n}×', { n: i.rounds }) : null].filter(Boolean).join(' · ');
   return h('button.agent-row', { type: 'button', disabled: !i.thread || !findThread(i.thread), onclick: () => open(i.thread) }, mark, h('span.agent-text', h('span.agent-title', i.title), h('span.agent-last', text)), icon('chevron'));
 }
 
@@ -50,6 +51,16 @@ function needBox(n, send) {
     h('div.ask-title', n.title),
     n.detail ? (n.kind === 'ask' ? h('p.faint', n.detail) : h('pre.out', n.detail)) : null,
     h('div.card-acts', n.options.map((o, i) => h(`button.btn${i === 0 ? '.primary' : ''}`, { type: 'button', onclick: () => answer(i) }, o)), n.kind === 'ask' ? h('span.faint.card-hint', tr('Or answer in your own words.')) : null),
+  );
+}
+
+/** What rests with open defects. No question: it stays until you want something of it. */
+function restBox(job) {
+  const act = (action) => () => post(`/api/jobs/${job.id}/defects`, { action }).catch(toastError);
+  return h(
+    'div.job-need',
+    job.items.filter((i) => i.state === 'gave_up').map((i) => [h('div.ask-title', i.title), h('pre.out', (i.evidence?.findings ?? []).join('\n\n'))]),
+    h('div.card-acts', h('button.btn', { type: 'button', onclick: act('again') }, tr('Try again with a fresh agent')), h('button.btn', { type: 'button', onclick: act('accept') }, tr('Accept it as it is'))),
   );
 }
 
@@ -76,7 +87,7 @@ function proof(i) {
   const facts = [
     e.accepted ? tr('You accepted it with open defects.') : null,
     e.files === null ? null : tr('{n} files changed', { n: e.files }),
-    e.checks.length ? e.checks.map((c) => `${c.name} ${c.ok ? '✓' : '✗'}`).join(', ') : tr('without a test run'),
+    e.checks.length ? e.checks.map((c) => `${c.name} ${c.ok ? '✓' : '✗'}${c.flaky ? ` (${tr('only when run again')})` : ''}`).join(', ') : tr('without a test run'),
     e.reviewers.length ? tr('reviewed by {names}', { names: e.reviewers.map((r) => agentName(r.agent)).join(', ') }) : tr('not reviewed independently'),
     e.notes.includes('pushed') ? tr('Careful: the agent pushed its branch, although it was told not to.') : null,
   ];

@@ -14,7 +14,7 @@ import { attachmentIds, withAttachments } from '../attachments.js';
 import { agentLabel } from './agents.js';
 import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
-import { stateOf } from './jobs.js';
+import { describeState, stateOf } from './jobs.js';
 import { routineGit } from './approvals.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
@@ -178,6 +178,12 @@ export function checkPlan(input, { plans, fleet }) {
   return { ...when, run: { do: run.do, args }, command: run.do, what: String(args.prompt ?? args.command ?? args.title ?? ''), ...(who ? { who } : {}), ...(target ? { target } : {}) };
 }
 
+const RESTS = 'Not done: Vicar stopped this part of the job because it still has defects after every attempt. The user knows. Only they can have it go on; leave it alone.';
+/** What was given up goes on only in a turn of the user's. */
+const notResting = (ctx, session) => {
+  if (ctx.turnKind !== 'user' && ctx.ultra?.resting(session)) throw new Error(RESTS);
+};
+
 const flat = (t, n) => {
   const s = String(t ?? '').replace(/\n{3,}/g, '\n\n').trim();
   return s.length > n ? `${s.slice(0, n)} …` : s;
@@ -261,6 +267,7 @@ const IMPL = {
 
   async send_message(args, ctx) {
     const { machine, session: s, thread } = ctx.fleet.resolve(args.thread);
+    notResting(ctx, s.id);
     const cold = args.anyway || args.now ? null : coldThread(thread, s);
     if (cold) return notSent(cold);
     const deliver = async (words) => {
@@ -269,6 +276,7 @@ const IMPL = {
       // Before the message: the agent may be done by the time the call returns.
       const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt });
       try {
+        ctx.ultra?.wrote(s.id);
         const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
         if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
         if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
@@ -400,8 +408,10 @@ const IMPL = {
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
 
-  async implement_plan({ thread, new_thread }, { fleet, tasks }) {
+  async implement_plan({ thread, new_thread }, ctx) {
+    const { fleet, tasks } = ctx;
     const { machine, session: s, thread: t } = fleet.resolve(thread);
+    notResting(ctx, s.id);
     const { items } = await machine.call('thread.read', { thread: t.id, limit: 200 });
     const plan = items.findLast((i) => i.type === 'plan' && i.state === 'open');
     if (!plan) throw new Error('This thread has no open plan.');
@@ -501,7 +511,7 @@ const IMPL = {
   async job(input, ctx) {
     const { ultra, fleet } = ctx;
     const user = ctx.turnKind === 'user';
-    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, need, answer, stop } = input;
+    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, need, answer, defects, stop } = input;
     if (need !== undefined) {
       if (!user) throw new Error('Only the user can decide that, in a message of theirs.');
       if (answer === undefined) throw new Error('answer is missing.');
@@ -532,6 +542,13 @@ const IMPL = {
       if (!user) throw new Error('Only the user can end a job. Ask them with ask_user and the id of the job.');
       return (await ultra.stopJob(id)) ? `Job "${job.title}" is stopped. What its agents did is still there.` : 'It is over already.';
     }
+    if (defects) {
+      if (!user) throw new Error(RESTS);
+      if (!(defects === 'accept' ? wantsAsIs : wantsAgain)(ctx.turnText)) throw new Error('Not done: the user did not say that in this message. Tell them what is open; they can say so, or choose it on the card of the job.');
+      const n = await ultra.pickUp(id, { accept: defects === 'accept' });
+      if (!n) throw new Error('Nothing in this job rests with defects.');
+      return defects === 'accept' ? 'Accepted with its defects.' : 'A fresh agent goes on with it. Vicar checks it as before.';
+    }
     if (goal || criteria || folder || ref || title) throw new Error('Goal and criteria of a job stay as they are. Add items, or stop it and make a new one when the user wants something else.');
     // Holding back is always fine; letting go again takes the user's own words.
     const back = [merge === false ? 'merge' : null, push === false ? 'push' : null].filter(Boolean);
@@ -543,6 +560,8 @@ const IMPL = {
       for (const k of go) job.hold[k] = false;
       if (go.includes('merge')) job.grant.merge = true;
       if (items) {
+        // New items must not become more rounds for what was given up.
+        if (!user && job.items.some((i) => i.state === 'gave_up')) throw new Error(RESTS);
         ultra.jobs.add(job, items);
         job.asked = false;
       }
@@ -551,7 +570,7 @@ const IMPL = {
       ultra.soon();
       return 'Noted.';
     }
-    return [`${job.id} "${job.title}": ${stateOf(job)}`, `Goal: ${job.goal}`, `Criteria: ${job.criteria.join('; ')}`, ...job.items.map((i) => `${i.id} "${i.title}" ${i.state}, thread ${i.thread ?? 'none yet'}, sent back ${i.rounds} times${i.evidence?.findings?.length ? `\n  found: ${i.evidence.findings.map((f) => flat(f.text, 500)).join(' | ')}` : ''}`), ...job.needs.map((n) => `The user has to decide (${n.id}): ${n.title}`)].join('\n');
+    return [`${job.id} "${job.title}": ${stateOf(job)}`, `Goal: ${job.goal}`, `Criteria: ${job.criteria.join('; ')}`, ...job.items.map((i) => `${i.id} "${i.title}" ${describeState(i)}, thread ${i.thread ?? 'none yet'}, sent back ${i.rounds} times${i.evidence?.findings?.length ? `\n  found: ${i.evidence.findings.map((f) => flat(f.text, 500)).join(' | ')}` : ''}`), ...job.needs.map((n) => `The user has to decide (${n.id}): ${n.title}`)].join('\n');
   },
 
   async verify_job({ job: id }, { ultra }) {
@@ -609,6 +628,8 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
 
 const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/;
 const PUSH = /\b(?:ge)?push(?:e|en|es|ed|ing|st|t)?\b/;
+const AGAIN = /\b(?:again|retry|another (?:try|go|attempt)|once more|go on|continue|resume|keep (?:going|trying)|yes|noch ?mals?|noch ?einmal|noch einen versuch|erneut|weiter\w*|fortsetzen|ja)\b/;
+const AS_IS = /\b(?:accept\w*|as it is|good enough|akzeptier\w*|annehmen|nimm (?:es|das|ihn|sie)|so wie (?:es|er|sie) ist|gut genug|reicht (?:mir )?so|passt so)\b/;
 const NOT = /\b(?:not|don'?t|never|without|no|nicht|kein\w*|ohne|nie|niemals)\b/;
 /** "without asking" forbids nothing. */
 const plainWords = (text) =>
@@ -625,6 +646,9 @@ const asksFor = (re, text) => {
   return re.test(t) && !NOT.test(t) && (!t.includes('?') || /^\W*(?:\w+\W+){0,3}(?:kannst|könntest|würdest|can|could|would) (?:du|you)\b/.test(t));
 };
 export const wantsPush = (text) => asksFor(PUSH, text);
+/** Whether these words of the user want work that rests with defects to go on, or taken as it is. */
+export const wantsAgain = (text) => asksFor(AGAIN, text);
+export const wantsAsIs = (text) => asksFor(AS_IS, text);
 export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids(PUSH, text) });
 
 /** Whether these words of the user ask for a merge, whatever Vicar thinks of the result. */

@@ -256,6 +256,7 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
       notifier.send({ kind: 'attention', key: `n:${id}`, title: tr('Vicar needs a decision'), body: [head, more].filter(Boolean).join('\n'), actions: options.length <= 3 ? options.map((o, option) => ({ label: o.slice(0, 40), answer: { session: 'ultra', option, id } })) : [] });
     },
     settled: ({ id }) => notifier.clear(`n:${id}`),
+    jobGaveUp: (job, item, text) => notifier.send({ kind: 'tasks', key: `j:${job.id}:${item.id}`, title: tr('“{title}” stopped with open defects', { title: item.title }), body: plain(text).slice(0, 300) }),
     jobDone: (job, text) => notifier.send({ kind: 'tasks', key: `j:${job.id}`, title: tr('“{title}” is done.', { title: job.title }), body: plain(headline(text)) }),
   };
 }

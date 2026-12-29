@@ -10,6 +10,12 @@
 //
 //   waiting -> working -> checking -> passed        an item
 //                ^___________|  what the check found goes back to its agent
+//                             \-> gave_up  after MAX_ROUNDS rounds and one last
+//                                          attempt: it rests, unmerged, until
+//                                          you say so (pickUp)
+//
+// Nobody free to review is no round and no question: the item rests as
+// "checking" with `awaits` and is checked once a usage limit has reset.
 //
 // What was checked it merges and pushes by itself. Before that it looks for
 // private data, for commits nobody checked and for a deployment the push would
@@ -19,7 +25,7 @@
 // for as long as it takes; whatever does not depend on it goes on.
 
 import { EventEmitter } from 'node:events';
-import { chainOf, criteriaOf, line, publicJob, stateOf, tipsOf } from './jobs.js';
+import { chainOf, criteriaOf, describeState, line, publicJob, stateOf, tipsOf } from './jobs.js';
 import { askedOfYou, judge, pathsOf, reallyInside } from './approvals.js';
 import { snapshot } from './verify.js';
 import { Tidy } from './tidy.js';
@@ -28,6 +34,7 @@ import { quoted } from './prompt.js';
 import { describeAsk } from '../fleet/asks.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
+import { zonedNow } from '../../web/js/clock.js';
 
 const log = logger('ultra');
 const TIMES = {
@@ -44,7 +51,7 @@ const TIMES = {
   patience: 30 * 60_000, // for the orchestrator to look at something, then it goes on without it
 };
 const AT_ONCE = 3;
-const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 3; // that defects go back; after them one last attempt with another way, then it rests
 const MAX_RETRIES = 2;
 const MAX_WAKES = 3;
 const FULL = 90; // percent of a usage limit after which nothing new starts
@@ -58,6 +65,8 @@ const RULES = `Rules for this work:
 - Do not weaken, skip or delete tests to make them pass.
 - Run the project's tests before you say that you are done.
 - Say plainly in your answer what is not done or uncertain.`;
+
+const listed = (evidence) => quoted((evidence?.findings ?? []).map((f, i) => `${i + 1}. ${f.text}`).join('\n'));
 
 export class Supervisor extends EventEmitter {
   /**
@@ -184,13 +193,13 @@ export class Supervisor extends EventEmitter {
   }
 
   set(job, item, patch) {
-    Object.assign(item, patch);
+    Object.assign(item, patch.state && patch.state !== 'checking' ? { awaits: null } : {}, patch);
     job.updatedAt = Date.now();
     this.jobs.save();
   }
 
   async stepItem(job, item) {
-    if (item.state === 'stopped' || this.needs(job, item)) return;
+    if (item.state === 'stopped' || item.state === 'gave_up' || this.needs(job, item)) return;
     if (this.yours(job, item)) return;
     if (item.state === 'waiting') return this.start(job, item);
     const machine = this.fleet.get(job.machineId);
@@ -199,7 +208,7 @@ export class Supervisor extends EventEmitter {
     if (!thread) return void this.jobs.need(job, { kind: 'gone', item: item.id, title: tr('The thread of “{title}” is gone. What now?', { title: item.title }), options: [tr('Start it again'), tr('Stop the job')] });
     if (thread.status === 'waiting') return this.asks(job, item, machine, thread);
     if (thread.status === 'working') {
-      if (item.state !== 'working') this.set(job, item, { state: 'working', evidence: null, rethink: null });
+      if (item.state !== 'working') this.set(job, item, { state: 'working', evidence: null });
       this.checks.get(`${job.id} ${item.id}`)?.abort();
       return this.watch(job, item, machine, thread);
     }
@@ -210,12 +219,10 @@ export class Supervisor extends EventEmitter {
     // It went on after it was checked, faster than Vicar looked.
     if (item.state === 'passed' && item.doneAt !== undefined && thread.doneAt !== item.doneAt) return this.set(job, item, { state: 'checking', evidence: null });
     if (item.state !== 'checking' || item.checkAt > Date.now() || job.needs.some((n) => n.kind === 'checks')) return;
-    if (item.rethink) {
-      // The orchestrator looks at what is wrong again and again. Did it nothing about it, you decide.
-      if (job.wakes.some((w) => w.key === `rethink:${item.id}`)) return;
-      const same = (thread.doneAt ?? null) === item.rethink.doneAt;
-      this.set(job, item, { rethink: null });
-      if (same) return this.askRounds(job, item);
+    if (item.awaits) {
+      const busy = await this.verifier.busy(item);
+      if (busy && busy.until !== item.awaits.until) this.set(job, item, { awaits: busy });
+      if (busy) return;
     }
     if (!item.found) return this.check(job, item);
     // What a check found while you were in that thread, if it still is as it was.
@@ -232,7 +239,7 @@ export class Supervisor extends EventEmitter {
   // --- starting ---------------------------------------------------------------------
 
   atWork() {
-    return this.jobs.open().filter((j) => j.source === 'user').flatMap((j) => j.items.filter((i) => (i.state === 'working' || i.state === 'checking') && !this.needs(j, i))).length + this.starting.size;
+    return this.jobs.open().filter((j) => j.source === 'user').flatMap((j) => j.items.filter((i) => (i.state === 'working' || i.state === 'checking') && !i.awaits && !this.needs(j, i))).length + this.starting.size;
   }
 
   async start(job, item) {
@@ -281,7 +288,7 @@ export class Supervisor extends EventEmitter {
     }
   }
 
-  promptFor(job, item, findings = null) {
+  promptFor(job, item, findings = null, { last = false } = {}) {
     const criteria = item.kind === 'work' && item.criteria.length ? item.criteria : criteriaOf(job, item);
     const parts = [
       item.prompt,
@@ -290,6 +297,7 @@ export class Supervisor extends EventEmitter {
       criteria.length ? `It is done when:\n${criteria.map((c) => `- ${c}`).join('\n')}` : null,
       job.notes.length ? `Decided by the user meanwhile: ${job.notes.join('; ')}` : null,
       findings ? `Another agent already worked on this here; its work is in this folder. A check found that this is still wrong:\n${findings}\nLook for the cause yourself instead of repeating what was tried.` : null,
+      last ? 'Sending it back several times did not put it right, so this is the last attempt. Do not patch what is there once more: find out why those attempts failed, then take a different approach, and undo what was built on the wrong one.' : null,
       RULES,
     ];
     return parts.filter(Boolean).join('\n\n');
@@ -445,6 +453,14 @@ export class Supervisor extends EventEmitter {
       if (moves >= 3) this.jobs.need(job, { kind: 'review', item: item.id, title: tr('“{title}” could not be checked. What now?', { title: item.title }), detail: tr('Its files keep changing during the check.'), options: [tr('Try again'), tr('Go on without an independent review'), tr('Stop the job')] });
       return;
     }
+    if (r.busy) {
+      // Nobody's fault: no round, no question. Said once, looked at again with every tick.
+      const told = Boolean(item.awaits);
+      this.set(job, item, { awaits: r.busy, troubles: 0 });
+      if (!told) this.progress(tr('“{title}”: every reviewer is at its usage limit. It is checked by itself after the reset ({when}).', { title: item.title, when: this.clock(r.busy.until) }));
+      return;
+    }
+    if (item.awaits) this.set(job, item, { awaits: null });
     if (r.wait) {
       const { project, commands, suggested } = r.wait;
       return void this.jobs.need(job, {
@@ -457,7 +473,8 @@ export class Supervisor extends EventEmitter {
       });
     }
     const { thread } = this.fleet.locate(item.thread);
-    this.note('check', { job: job.id, item: item.title, ok: r.ok, level: r.level, findings: r.findings.map((f) => f.key) });
+    this.note('check', { job: job.id, item: item.title, ok: r.ok, level: r.level, findings: r.findings.map((f) => f.key), notes: r.notes.filter((n) => n.startsWith('flaky:')) });
+    for (const n of r.notes) if (n.startsWith('flaky:')) this.progress(tr('“{title}”: the check {name} failed once and passed when it was run again. It is unreliable; the work did not go back for it.', { title: item.title, name: n.slice(6) }));
     if (r.ok) {
       job.asked = false;
       this.set(job, item, { state: 'passed', evidence: r, troubles: 0, moves: 0, doneAt: thread?.doneAt });
@@ -469,36 +486,89 @@ export class Supervisor extends EventEmitter {
     }
     if (this.yours(job, item)) return this.set(job, item, { found: r });
     // It goes back to its agent. The same thing again, or a cold cache: somebody new looks at it.
+    // The rounds are kept with the item and only you begin them anew (pickUp), so
+    // neither a restart nor whatever the orchestrator tries makes more of them.
+    if (item.rounds > MAX_ROUNDS) return this.giveUp(job, item, r, thread);
     const rounds = item.rounds + 1;
+    const final = rounds > MAX_ROUNDS;
     const again = r.findings.some((f) => item.last?.includes(f.key));
     const last = r.findings.map((f) => f.key);
-    if (rounds > MAX_ROUNDS) {
-      this.set(job, item, { evidence: r, last });
-      if (job.source === 'user' && !item.rethought && this.orchestrator?.canReport()) {
-        this.set(job, item, { rethought: true, rethink: { doneAt: thread?.doneAt ?? null } });
-        this.jobs.wake(job, `rethink:${item.id}`, `[Vicar event] The work on "${item.title}" (thread ${item.thread}) still has defects after ${MAX_ROUNDS} rounds:\n${quoted(r.findings.map((f, i) => `${i + 1}. ${f.text}`).join('\n').slice(0, 6000))}\nFind out why it does not come right: read the thread, look at the task and the criteria. Then send_message to it with another way, once. If that needs a decision only the user can make, ask_user with job ${job.id}. If you do nothing, the user is asked what to do.`, tr('{title}: still not right, looking for another way', { title: item.title }));
-        return;
-      }
-      return this.askRounds(job, item);
-    }
     const cold = thread?.cache?.until <= Date.now() && thread.context?.used > 20_000;
-    const findings = quoted(r.findings.map((f, i) => `${i + 1}. ${f.text}`).join('\n'));
-    this.set(job, item, { rounds, last, evidence: r, troubles: 0 });
-    this.progress(tr('“{title}”: the check found {n} defects, it goes back (round {round}).', { title: item.title, n: r.findings.length, round: rounds }));
-    if (again || cold) return this.fresh(job, item, findings);
-    await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms, and check the fix yourself before you answer, with the project's tests where there are any. If a point is wrong, prove it. The rules from the beginning still hold.`);
+    const findings = listed(r);
+    const patch = { rounds, last, troubles: 0 };
+    if (final || again || cold) await this.fresh(job, item, findings, { last: final, patch });
+    else await this.send(job, item, `An independent check of your work found that it is not done yet:\n${findings}\n\nFix the causes, not the symptoms, and check the fix yourself before you answer, with the project's tests where there are any. If a point is wrong, prove it. The rules from the beginning still hold.`, patch);
+    if (final) this.progress(tr('“{title}”: still defects after {n} rounds. A fresh agent tries once more, another way.', { title: item.title, n: MAX_ROUNDS }));
+    else this.progress(tr('“{title}”: the check found {n} defects, it goes back (round {round}).', { title: item.title, n: r.findings.length, round: rounds }));
   }
 
-  askRounds(job, item) {
-    this.jobs.need(job, { kind: 'rounds', item: item.id, title: tr('“{title}” still has defects after {n} rounds. What now?', { title: item.title, n: MAX_ROUNDS }), detail: (item.evidence?.findings ?? []).map((f) => f.text).join('\n\n'), options: [tr('Try again'), tr('Accept it as it is'), tr('Stop the job')] });
+  /** Enough tried. It rests as it is, unmerged, and you hear of it once. */
+  giveUp(job, item, r, thread) {
+    this.set(job, item, { state: 'gave_up', evidence: r, doneAt: thread?.doneAt });
+    this.note('gave_up', { job: job.id, item: item.title, rounds: item.rounds, findings: r.findings.map((f) => f.key) });
+    this.emit('gave_up', {
+      job,
+      item,
+      text: [
+        tr('“{title}” still has defects after {n} rounds. I stopped it; nothing of it is merged.', { title: item.title, n: item.rounds }),
+        r.findings.map((f) => `- ${line(f.text, 300)}`).join('\n'),
+        tr('Its work is kept. Say “try it again” when it should go on.'),
+      ].join('\n\n'),
+    });
+  }
+
+  /** You decide about what rests with defects: new rounds with a fresh agent, or good enough. Gives how many items that was for. */
+  async pickUp(ref, { accept = false } = {}) {
+    const job = this.jobs.get(ref);
+    if (!this.enabled || !job || job.over || this.deciding.has(job)) return 0;
+    this.deciding.add(job);
+    try {
+      await this.looking;
+      const items = job.items.filter((i) => i.state === 'gave_up');
+      this.note('decided', { job: job.id, need: 'gave_up', answer: accept ? 'accept' : 'again', items: items.map((i) => i.title) });
+      for (const item of items) {
+        if (accept) await this.accept(job, item);
+        else await this.fresh(job, item, listed(item.evidence), { patch: { rounds: 0, last: null } });
+      }
+      return items.length;
+    } finally {
+      this.deciding.delete(job);
+      this.soon();
+    }
+  }
+
+  /** The item that rests with defects in this thread. */
+  resting(session) {
+    const found = this.enabled ? this.jobs.ofThread(session) : null;
+    return found?.item.state === 'gave_up' ? found : null;
+  }
+
+  /** You wrote to a thread whose item rests, or had it written: its answer is checked, without new rounds. */
+  wrote(session) {
+    const found = this.resting(session);
+    if (!found) return;
+    const { job, item } = found;
+    // One of your own threads is looked at anew, like after any turn of yours.
+    if (job.source === 'thread') return this.jobs.end(job, 'stopped');
+    const { thread } = this.fleet.locate(session);
+    this.seen.delete(session);
+    this.set(job, item, { state: 'working', evidence: null, mark: thread?.doneAt ?? null });
+  }
+
+  /** A moment on your clock: "16:40", with the day when it is not today. */
+  clock(ms) {
+    const zone = this.settings.get().ui?.zone;
+    const at = zonedNow(zone, new Date(ms));
+    const time = `${String(Math.floor(at.minutes / 60)).padStart(2, '0')}:${String(at.minutes % 60).padStart(2, '0')}`;
+    return at.day === zonedNow(zone).day ? time : `${at.day} ${time}`;
   }
 
   /** A new agent takes over in the same folder. */
-  async fresh(job, item, findings) {
+  async fresh(job, item, findings, { last = false, patch = {} } = {}) {
     const { machine, thread } = this.fleet.locate(item.thread);
     const cwd = thread?.cwd ?? item.cwd ?? job.cwd;
-    const id = await this.runner.startForJob({ agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings) });
-    this.set(job, item, { state: 'working', evidence: null, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
+    const id = await this.runner.startForJob({ agent: item.agent ?? thread?.agent ?? 'default', folder: cwd, machine: job.machineId, title: item.title, prompt: this.promptFor(job, item, findings, { last }) });
+    this.set(job, item, { ...patch, state: 'working', evidence: null, thread: id, threads: [...item.threads, id], cwd, mark: null, retries: 0, retryAt: null });
     if (thread && job.source === 'user') machine.call('thread.update', { thread: thread.id, settled: true }).catch(() => {});
   }
 
@@ -708,6 +778,7 @@ export class Supervisor extends EventEmitter {
       e.accepted ? tr('You accepted it with open defects.') : null,
       e.files === null ? null : tr('{n} files changed', { n: e.files }),
       e.checks.length ? tr('Checks passed: {names}', { names: e.checks.map((c) => c.name).join(', ') }) : tr('Checked without a test run'),
+      e.checks.some((c) => c.flaky) ? tr('Failed once, passed when run again: {names}', { names: e.checks.filter((c) => c.flaky).map((c) => c.name).join(', ') }) : null,
       e.reviewers.length ? tr('Reviewed independently, {n} criteria met', { n: e.criteria.length }) : e.level === 'light' ? null : tr('Not reviewed independently'),
       e.notes.includes('pushed') ? tr('Careful: the agent pushed its branch, although it was told not to.') : null,
     ].filter(Boolean).join(' · ');
@@ -1032,8 +1103,8 @@ export class Supervisor extends EventEmitter {
         for (const n of job.needs.filter((x) => x.kind === 'checks')) this.jobs.settle(job, n);
         return this.jobs.save();
       }
-      case 'rounds':
-        if (pick === 0) return this.set(job, item, { rounds: 0, last: null }), this.fresh(job, item, quoted((item.evidence?.findings ?? []).map((f) => f.text).join('\n')));
+      case 'rounds': // asked by an older Vicar
+        if (pick === 0) return this.fresh(job, item, listed(item.evidence), { patch: { rounds: 0, last: null } });
         if (pick === 1) return this.accept(job, item);
         return void (await this.stopJob(job.id));
       case 'review':
@@ -1097,7 +1168,7 @@ export class Supervisor extends EventEmitter {
     if (!this.enabled) return [];
     const out = [];
     for (const job of this.jobs.open()) {
-      out.push(`- ${job.id} | ${job.source === 'thread' ? 'check of a thread' : 'job'} "${job.title}" | ${stateOf(job)} | ${job.items.map((i) => `${i.id} "${i.title}" ${i.state}${i.thread ? ` (thread ${i.thread})` : ''}`).join('; ')}`);
+      out.push(`- ${job.id} | ${job.source === 'thread' ? 'check of a thread' : 'job'} "${job.title}" | ${stateOf(job)} | ${job.items.map((i) => `${i.id} "${i.title}" ${describeState(i)}${i.thread ? ` (thread ${i.thread})` : ''}`).join('; ')}`);
       for (const n of job.needs) out.push(`  The user has to decide (need ${n.id} of ${job.id}): ${n.title} [${n.options.join(' / ')}]`);
     }
     return out.length ? ['Jobs of Ultra:', ...out] : [];

@@ -375,6 +375,12 @@ test('Ultra: the switch, a job with its decision, on a wide and a narrow page', 
     assert.equal(await b.ev(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.job-card, .job-card .btn, .composer .toggle-chip')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; })`), true, `fits ${w}`);
   }
   assert.match(await b.ev(`document.querySelector('.job-card').innerText`), /test\/export\.test\.js:12/);
+  // One part rests with open defects, another waits for a reviewer: said on the card, with two ways on and no question.
+  const [done] = job.items;
+  const rests = { ...job, state: 'gave_up', needs: [], items: [{ ...done, state: 'gave_up', rounds: 4, evidence: { ...done.evidence, ok: false, findings: ['src/export.js:3 loses the last row'] } }, { ...done, id: 'i2', title: 'Import', state: 'checking', rounds: 0, awaits: Date.now() + 3600_000, evidence: null }] };
+  await b.ev(`import('/js/store.js').then((m) => m.set('ultra', { on: true, kept: [], off: [], jobs: [${JSON.stringify(rests)}] }))`);
+  await until(() => b.ev(`document.querySelectorAll('.job-need .btn').length === 2 && /loses the last row/.test(document.querySelector('.job-need').innerText)`));
+  assert.match(await b.ev(`document.querySelector('.job-card').innerText`), /stopped with open defects[\s\S]*waits for a reviewer, usage limit until/);
   await b.ev(`[...document.querySelectorAll('.toggle-chip')].find((c) => c.textContent === 'Ultra').click()`);
   await until(() => b.ev(`!document.querySelector('.job-card')`));
 });
