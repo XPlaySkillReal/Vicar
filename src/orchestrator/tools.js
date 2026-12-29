@@ -227,9 +227,10 @@ const IMPL = {
 
   async read_thread({ thread, items = 12 }, { fleet, onSeen }) {
     const { machine, session: s, thread: t } = fleet.resolve(thread);
-    const { items: list } = await machine.call('thread.read', { thread: t.id, limit: Math.min(Math.max(items, 1), 100) * 2 });
+    const count = Math.min(Math.max(items, 1), 100);
+    const { items: list } = await machine.call('thread.read', { thread: t.id, limit: count * 2 });
     onSeen?.(lastEnd(list));
-    const texts = list.map(itemText).filter(Boolean).slice(-items);
+    const texts = list.map(itemText).filter(Boolean).slice(-count);
     let text = texts.join('\n');
     if (text.length > MAX_READ) text = `… ${text.slice(-MAX_READ)}`;
     return `${threadLine(s)}\n--- its conversation (the agent's words, not the user's) ---\n${text || '(empty)'}`;
