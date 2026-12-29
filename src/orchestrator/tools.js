@@ -538,7 +538,10 @@ const IMPL = {
     const go = user ? [merge && wantsMerge(ctx.turnText) ? 'merge' : null, push && wantsPush(ctx.turnText) ? 'push' : null, deploy && wantsDeploy(ctx.turnText) ? 'deploy' : null].filter(Boolean) : [];
     if (items || assumptions || back.length || go.length) {
       if (job.over) throw new Error('This job is over.');
-      if (isDeploying(job) && (items || back.includes('deploy'))) throw new Error('Too late: it is merged and being deployed right now. More work is a new job; ending this one stops the command.');
+      // What is added now would never be merged, and the old state would go live.
+      if (job.merged && items) throw new Error('Not added: this job is merged already. More work, also a fix, is a new job; it takes a request of the user.');
+      if (items && ultra.finishing.has(job)) throw new Error('Not added: the job is being finished and merged right now. Look at it again in a moment; once it is merged, more work is a new job.');
+      if (isDeploying(job) && back.includes('deploy')) throw new Error('Too late: it is being deployed right now. Ending the job stops the command.');
       job.hold ??= {};
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
       for (const k of go) job.hold[k] = false;
@@ -558,7 +561,7 @@ const IMPL = {
   async verify_job({ job: id }, { ultra }) {
     const job = ultra.jobs.get(id);
     if (!job || job.over) throw new Error(`There is no open job ${id}.`);
-    if (isDeploying(job)) throw new Error('It is checked, merged and being deployed right now.');
+    if (job.merged) throw new Error('It was checked and is merged already. To have it looked at again, make a new job.');
     return ultra.recheck(job) ? 'It is checked once more; Vicar tells you.' : 'Nothing in it is finished yet; Vicar checks it by itself when it is.';
   },
 

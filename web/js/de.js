@@ -1529,6 +1529,7 @@ export default {
   "“{title}” is merged. Deploy it?": "„{title}“ ist gemergt. Deployen?",
   "Deploy it all the same": "Trotzdem deployen",
   "Not this time": "Diesmal nicht",
+  "Not merged: what is on the branch {branch}": "Nicht gemergt: was auf dem Branch {branch} liegt",
   "“{title}” is merged. How is the project deployed?": "„{title}“ ist gemergt. Wie wird das Projekt deployt?",
   "“{title}” is merged. How is the project deployed? Vicar found no way of its own in it.": "„{title}“ ist gemergt. Wie wird das Projekt deployt? Vicar hat darin keinen eigenen Weg gefunden.",
   "Vicar remembers the answer for this project. Another way: say the exact command.": "Vicar merkt sich die Antwort für dieses Projekt. Ein anderer Weg: Nenne den genauen Befehl.",

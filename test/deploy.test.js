@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$1" = api ] && cat "${dir}
 const ultraTimes = { tick: 100, soon: 20, settle: 300, poll: 30, retry: 100, silence: 300, tidy: 60_000, deployPoll: 50, health: 700, healthGap: 60, appear: 60_000 };
 
 const { waysOf, isHeld, Deployer } = await import('../src/orchestrator/deploy.js');
-const { forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/tools.js');
+const { ToolRunner, forbidsDeploy, wantsDeploy } = await import('../src/orchestrator/tools.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { parseActions } = await import('../src/fleet/actions.js');
 
@@ -274,6 +274,69 @@ test('a push that sets off a pipeline follows the same rule', async () => {
   assert.equal(there(), before);
   await pick(push, /Leave it unpushed/);
   await over('Pipeline 3');
+});
+
+test('after the merge a job takes no more work: a fix is a new job, and "deploy again" takes it along', async () => {
+  const { root, live, there } = repo('fixed', { way: { ...WAY, command: 'sh live.sh; test -e Fix.txt' }, remote: true });
+  conduct('Broken', root);
+  await say('go');
+  const n = await need('Broken', /deployment failed/);
+  const { id, merged } = await job('Broken');
+  const got = [];
+  play.orchestrator = async ({ text, tool }) => {
+    if (!/User: repair/.test(text)) return;
+    // Added while it is being merged, it would be lost as well.
+    const tools = new ToolRunner({ fleet: {}, ultra: { enabled: true, finishing: { has: () => true }, jobs: { get: () => ({ id: 'j', hold: {}, grant: {} }) } } });
+    assert.match((await tools.run('job', { id: 'j', items: [{ title: 'x', prompt: 'x', criteria: ['x'] }] }, { turnKind: 'user' })).text, /being finished and merged right now/);
+    got.push(await tool('job', { id, items: [{ title: 'More', prompt: 'x', criteria: ['x'] }] }), await tool('verify_job', { job: id }));
+  };
+  await say('repair it');
+  await until(() => got.length === 2);
+  assert.deepEqual(got.map((r) => r.ok), [false, false]);
+  assert.match(got[0].text, /merged already.*new job/);
+  assert.equal((await job('Broken')).items.length, 1);
+  // The fix is merged and pushed by a job of its own, so the server is ahead of the first one.
+  conduct('Fix', root);
+  await say('go, but do not deploy yet');
+  const fix = await over('Fix');
+  assert.equal(there(), fix.merged.commit);
+  assert.deepEqual(live(), [merged.commit]);
+  await pick(n, /Deploy again/);
+  assert.match((await over('Broken')).deployed, /service runs/);
+  assert.deepEqual(live(), [merged.commit, fix.merged.commit]);
+});
+
+test('what others pushed after it does not hold up a decision about a deployment', async () => {
+  const { root, live, there } = repo('ahead', { way: null, remote: true });
+  for (const [title, answer] of [['Ahead', /Not this time/], ['Ahead 2', /is not deployed/]]) {
+    conduct(title, root);
+    await say('go');
+    const n = await need(title, /How is the project deployed/);
+    put(root, `${title} later.txt`, 'x\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'later');
+    git(root, 'push', '-q', 'origin', 'main');
+    await pick(n, answer);
+    const j = await over(title);
+    assert.equal(j.pushed, 'origin/main');
+    assert.notEqual(there(), j.merged.commit);
+  }
+  assert.deepEqual(live(), []);
+});
+
+test('pushed along with something else, its pipeline is followed all the same', async () => {
+  const flow = '.github/workflows/site.yml';
+  const { root } = repo('along', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });
+  conduct('Along', root);
+  await say('go');
+  const n = await need('Along', /see after a deployment/);
+  fs.writeFileSync(path.join(dir, 'gh-runs'), `${flow}\tcompleted\tsuccess\thttps://example.com/3\n`);
+  put(root, 'yours.txt', 'x\n');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'yours');
+  git(root, 'push', '-q', 'origin', 'main');
+  await pick(n, /pipeline’s result is enough/);
+  assert.match((await over('Along')).deployed, /the pipeline went through/);
 });
 
 // --- the parts ------------------------------------------------------------------------
