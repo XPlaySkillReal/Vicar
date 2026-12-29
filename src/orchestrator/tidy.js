@@ -24,8 +24,8 @@ const READ = 1000; // items of a thread
 export const lastSign = (t, touched = 0) => Math.max(t.created ?? 0, t.lastTurnAt ?? 0, t.doneAt ?? 0, t.seenAt ?? 0, touched);
 
 /** Whether the thread itself has nothing open. */
-export const isFinished = (t, now = Date.now()) =>
-  t.status === 'idle' && t.lastState === 'done' && !t.asks?.length && !t.queue?.length && !t.runs?.length && !t.agents?.length && !t.plan && !t.proposed && !(t.limitedUntil > now) && !(t.cache?.until > now);
+export const isFinished = (t, now = Date.now(), { warm = false } = {}) =>
+  t.status === 'idle' && t.lastState === 'done' && !t.asks?.length && !t.queue?.length && !t.runs?.length && !t.agents?.length && !t.plan && !t.proposed && !(t.limitedUntil > now) && (warm || !(t.cache?.until > now));
 
 export class Tidy {
   /**
@@ -48,15 +48,27 @@ export class Tidy {
     const { ultra } = this;
     const { jobs } = ultra;
     const { machine, thread: t } = ultra.fleet.locate(session);
-    if (!machine || !t || t.role || !this.wait || !ultra.enabled || !jobs.tidySince) return false;
+    if (!t || !this.wait || !jobs.tidySince) return false;
     // What was there before counts from when this began, so nothing goes at once.
     if (now - Math.max(lastSign(t, jobs.touched[session]), jobs.tidySince) < this.wait) return false;
-    if (!isFinished(t, now) || jobs.off.has(session) || ultra.watched(session)) return false;
+    return this.unneeded(session, { now });
+  }
+
+  /**
+   * Finished, and nothing refers to it. `warm`: also right after its last turn.
+   * `asked`: you said it should go, so it does not matter whether you read it.
+   */
+  unneeded(session, { now = Date.now(), warm = false, asked = false } = {}) {
+    const { ultra } = this;
+    const { jobs } = ultra;
+    const { machine, thread: t } = ultra.fleet.locate(session);
+    if (!machine || !t || t.role || !ultra.enabled) return false;
+    if (!isFinished(t, now, { warm }) || jobs.off.has(session) || (!asked && ultra.watched(session))) return false;
     if (jobs.open().some((j) => j.items.some((i) => i.thread === session || i.threads?.includes(session)))) return false;
     // A result you were told about needs no reading in the thread.
     const tasks = (ultra.tasks?.items ?? []).filter((x) => x.sessionId === session);
     if (tasks.some((x) => ['sent', 'working', 'blocked', 'queued', 'running'].includes(x.state))) return false;
-    if (t.unread && !tasks.length && !jobs.madeFor(session)) return false;
+    if (!asked && t.unread && !tasks.length && !jobs.madeFor(session)) return false;
     if ([...machine.threads.values()].some((x) => x.parent === t.id && x.status !== 'idle')) return false;
     if (this.planned().has(session)) return false;
     return !(t.copy?.path && this.wanted(machine.id, t.copy.path));
@@ -94,10 +106,20 @@ export class Tidy {
    * process ended while it rested. One that still runs after hours has
    * something in the background.
    */
-  async atRest(session) {
+  async atRest(session, { warm = false } = {}) {
     const { machine, thread } = this.ultra.fleet.locate(session);
     const now = (await machine.call('hello')).threads.find((t) => t.id === thread?.id);
-    return Boolean(now) && !now.running && isFinished(now) && now.doneAt === thread.doneAt;
+    return Boolean(now) && (warm || !now.running) && isFinished(now, Date.now(), { warm }) && now.doneAt === thread.doneAt;
+  }
+
+  /**
+   * Whether the orchestrator may delete it now without asking you. `asked`: in
+   * a turn of yours. Else only when you let sessions be deleted at all.
+   */
+  async disposable(session, { asked = false } = {}) {
+    if (!asked && !this.wait) return false;
+    const free = () => this.unneeded(session, { warm: true, asked });
+    return free() && (await this.kept(session)) && (await this.atRest(session, { warm: true })) && free();
   }
 
   /** One round. Gives the names of what is gone. */

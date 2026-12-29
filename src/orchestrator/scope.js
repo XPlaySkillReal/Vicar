@@ -1,0 +1,203 @@
+// With Ultra on, the orchestrator may follow through on what you asked for in
+// turns you did not start: an agent finished, or something planned is due.
+// What you asked for is decided here, by code, since the words in such a turn
+// may be an agent's:
+//
+//   - Only a turn of yours opens a project: you had it give out work there.
+//     That lasts a day (as long as a job of yours is open there), and for STEPS
+//     steps nobody asked you about; your next request there starts anew.
+//   - Every event of the turn has to be about that project, so the words of an
+//     agent elsewhere open nothing. What you planned yourself counts as yours.
+//   - Never with full access, never in a thread you said "hands off" for, and
+//     not when the task names something that is yours to decide (RISKY).
+//
+// Everything else asks you, as without Ultra.
+
+import path from 'node:path';
+import { inside } from '../fleet/worktrees.js';
+import { shFolder } from '../shell.js';
+
+const DAY = 24 * 3_600_000;
+export const STEPS = 10;
+export const RETRIES = 2; // of one kind of trouble in a job, until you decide something about it
+const KEEP = 50;
+
+// Words of code work ("remove the unused import") are none of these; the rules below go along in any case.
+const LOST = String.raw`(?:data\w*|tables?|branch\w*|repo\w*|folders?|director\w*|backups?|users?|accounts?|worktrees?|changes|commits?|history|threads?|sessions?|everything|all|daten\w*|tabellen?|ordner|änderungen|sitzung\w*|alles)`;
+const RISKS = [
+  String.raw`(?:re)?deploy\w*|ausliefer\w*|ausroll\w*|roll(?:ing|ed)? (?:it |this )?out|(?:go|going|take|bring|put)(?: it| this)? live|to production|in produktion`,
+  String.raw`publish\w*|veröffentlich\w*|(?:make|create|cut|draft) (?:a |the )?(?:new )?release|pull requests?`,
+  String.raw`push(?:e[ns]?|ing)?|gepusht|merge (?:it |this |them )?(?:in)?to|reset --hard|git clean|--force\S*|--no-verify|rm -\w+|rewrite (?:the )?history|sudo|ssh|scp`,
+  String.raw`(?:delet|remov|wip|purg|eras)(?:e|ing) (?:[\w-]+ ){0,3}${LOST}|(?:drop|truncate|discard|clear)(?:ping|ing)? (?:[\w-]+ ){0,3}${LOST}|${LOST} (?:[\wäöüß-]+ ){0,3}(?:löschen|verwerfen)|(?:lösche?|verwirf|verwerfe) (?:[\wäöüß-]+ ){0,3}${LOST}`,
+  String.raw`passwor[dt]\w*|passwd|credentials?|zugangsdaten|api[ -]?keys?|private keys?|secrets?|access tokens?|\.env`,
+  String.raw`purchas\w*|buy(?:ing)?|kaufen?|pay(?:ing)? (?:for|the)|bezahl\w*`,
+  String.raw`(?:send|write|forward|post|schick\w*|sende\w*) (?:[\wäöüß-]+ ){0,4}(?:messages?|e-?mails?|mails?|notifications?|nachricht\w*)|e-?mail (?:it|them|him|her|the)|tweet`,
+  String.raw`(?:without|skip\w*|ohne) (?:an? |the |any )?(?:independent |eine )?(?:reviews?|checks?|tests?|prüfung)`,
+].join('|');
+const RISKY = new RegExp(String.raw`(?<![\w-])(?:${RISKS})(?![\w-])`, 'i');
+/** "Do not push or deploy" forbids: only the word right after the "not", and a list of such words that goes on with "or". */
+const NO = String.raw`(?:commit|push|merge|deploy|publish)`;
+const FORBIDS = new RegExp(String.raw`(?<![\w-])(?:do not|don't|never|must not) ${NO}(?:(?:, ${NO})*,? or ${NO})?(?![\w-])(?! (?:only|until|unless|before))`, 'gi');
+
+/** Whether a task names something that stays yours to decide. In doubt, yes: then you are asked. */
+export const isRisky = (text) => RISKY.test(String(text ?? '').replace(/\s+/g, ' ').replace(/’/g, "'").replace(FORBIDS, ' '));
+
+/** Goes along with every task given without asking you. */
+export const FOLLOW_RULES = `This task follows from work the user asked for; they did not confirm this message itself. So, unless the user told you otherwise in this thread: stay in this project. Do not push, publish or deploy, do not delete data or throw away work that is not committed, do not spend money, use credentials or send messages to anybody. If the task seems to need that, stop and say so in your answer.`;
+
+export class Scope {
+  /** @param {import('./supervisor.js').Supervisor} ultra */
+  constructor(ultra) {
+    this.ultra = ultra;
+  }
+
+  // A project is worked out when it is needed: right after a start, only the folder is known.
+  rootOf({ machineId, cwd }) {
+    const { worktrees, fleet } = this.ultra;
+    const root = worktrees.of(machineId, cwd)?.root ?? fleet.projectOf(machineId, cwd);
+    return root && root !== '/' && root !== fleet.get(machineId)?.home ? root : null;
+  }
+
+  // --- what you asked for ---------------------------------------------------------
+
+  /** You had it give out work in these places. */
+  opened(places) {
+    const { jobs } = this.ultra;
+    for (const p of places) {
+      const root = this.rootOf(p);
+      if (!root) continue;
+      jobs.asked = jobs.asked.filter((a) => a.machineId !== p.machineId || this.rootOf(a) !== root);
+      jobs.asked.push({ machineId: p.machineId, cwd: p.cwd, at: Date.now(), left: STEPS });
+    }
+    jobs.asked = jobs.asked.slice(-KEEP);
+    if (places.length) jobs.save();
+  }
+
+  entry({ machineId, root }) {
+    const { jobs } = this.ultra;
+    const a = jobs.asked.find((x) => x.machineId === machineId && this.rootOf(x) === root);
+    if (!a || a.left <= 0) return null;
+    const working = jobs.open().some((j) => j.source === 'user' && j.machineId === machineId && this.rootOf(j) === root);
+    return working || Date.now() - a.at < DAY ? a : null;
+  }
+
+  /** One step there without asking you; `back` when nothing came of it. Null when none is left. */
+  spend(project) {
+    const a = this.entry(project);
+    if (!a) return null;
+    const count = (n) => ((a.left += n), this.ultra.jobs.save());
+    count(-1);
+    return { back: () => count(1) };
+  }
+
+  /** The places a call of yours gives out work in. Looking, stopping and saying no open nothing. */
+  givenOut(tool, args) {
+    if (tool === 'automate') return this.givenOut(args.run?.do, args.run?.args ?? {});
+    const gives = ['send_message', 'start_thread', 'implement_plan'].includes(tool) || (tool === 'answer_thread' && args.decision !== 'deny') || (tool === 'job' && (args.items || args.goal));
+    return gives ? this.placesOf(tool, args) : [];
+  }
+
+  /** Where a call works: the thread's folder, or the one it names. */
+  placesOf(tool, args = {}) {
+    const { fleet, jobs } = this.ultra;
+    if (tool === 'automate') return args.run ? this.placesOf(args.run.do, args.run.args) : [];
+    if (tool === 'job' && args.id) {
+      const job = jobs.get(args.id);
+      return job ? [{ machineId: job.machineId, cwd: job.cwd }] : [];
+    }
+    try {
+      if (args.thread) {
+        const { session: s } = fleet.resolve(args.thread);
+        return [{ machineId: s.machineId, cwd: s.cwd }];
+      }
+    } catch {
+      return [];
+    }
+    const machine = args.folder && this.machine(args.machine);
+    const cwd = machine && this.full(machine, args.folder);
+    return cwd ? [{ machineId: machine.id, cwd }] : [];
+  }
+
+  machine(ref) {
+    const { fleet } = this.ultra;
+    if (ref) return fleet.findMachine(ref);
+    const online = fleet.list().filter((m) => m.status === 'online');
+    return online.length === 1 ? online[0] : null;
+  }
+
+  full(machine, folder) {
+    const at = path.posix.normalize(String(folder).trim().replace(/^~(?=\/|$)/, machine.home ?? '~')).replace(/(.)\/$/, '$1');
+    return at.startsWith('/') ? at : null;
+  }
+
+  // --- what a turn is about -------------------------------------------------------
+  //
+  // `about` has one entry per event of the turn: { session } an agent said
+  // something, { by: 'user' } you planned it, { places } planned or run for
+  // these, null for anything else, which opens nothing.
+
+  /** Whether all of it was planned by you: then the turn carries out your own words. */
+  byUser(about) {
+    return Boolean(about?.length) && about.every((a) => a?.by === 'user');
+  }
+
+  /** The projects every event of this turn is about. */
+  projects(about) {
+    if (!about?.length || about.some((a) => !a)) return [];
+    const { fleet, jobs } = this.ultra;
+    const known = () => [...fleet.sessions(), ...jobs.items];
+    const lists = about.map((a) => (a.by === 'user' ? known() : a.session ? fleet.sessions().filter((s) => s.id === a.session) : (a.places ?? [])).map((p) => ({ machineId: p.machineId, root: this.rootOf(p) })).filter((p) => p.root));
+    const same = (p) => (q) => q.machineId === p.machineId && q.root === p.root;
+    return lists[0].filter((p, i, all) => all.findIndex(same(p)) === i && lists.every((l) => l.some(same(p))));
+  }
+
+  /** What a plan made in this turn may be about later: { by: 'user' } or { places }. */
+  handOn(about) {
+    return this.byUser(about) ? { by: 'user' } : { places: this.projects(about).map(({ machineId, root }) => ({ machineId, cwd: root })) };
+  }
+
+  /** The projects where this turn may go on by itself. */
+  open(about) {
+    const list = this.projects(about);
+    return this.byUser(about) ? list : list.filter((p) => this.entry(p));
+  }
+
+  /**
+   * The project this call belongs to when it only follows through on what you
+   * asked for; null when you have to be asked.
+   */
+  async follows(tool, args, about) {
+    if (tool === 'automate') {
+      // Once, without looking at addresses: the same as doing it now.
+      if (args.every !== undefined || args.reach !== undefined || !['send_message', 'start_thread'].includes(args.run?.do)) return null;
+      return this.follows(args.run.do, args.run.args ?? {}, about);
+    }
+    const open = this.open(about);
+    if (!open.length || isRisky(`${args.title ?? ''}\n${args.prompt ?? ''}`)) return null;
+    const { fleet, jobs, settings, worktrees } = this.ultra;
+    if (tool === 'start_thread') {
+      const machine = this.machine(args.machine);
+      if (!machine || (args.mode || settings.get().sessions?.mode) === 'full') return null;
+      const cwd = this.full(machine, args.folder);
+      if (!cwd) return null;
+      // Where it really is: a link in the project may lead out of it.
+      const real = (await machine.exec(`cd ${shFolder(cwd)} 2>/dev/null || exit 3; pwd -P`)).replace(/\n$/, '');
+      return open.find((p) => p.machineId === machine.id && (inside(real, p.root) || worktrees.of(machine.id, real)?.root === p.root)) ?? null;
+    }
+    const { session, thread } = fleet.resolve(args.thread);
+    if (jobs.off.has(session.id) || (tool === 'send_message' && (thread.mode === 'full' || args.anyway))) return null;
+    const root = this.rootOf(session);
+    return open.find((p) => p.machineId === session.machineId && p.root === root) ?? null;
+  }
+
+  /** Whether something planned may go on with this job. An agent's own event may not, unless it is one of the job (supervisor.js, context). */
+  reachesJob(id, about) {
+    const job = this.ultra.jobs.get(id);
+    return Boolean(job) && !job.over && Boolean(about?.length) && about.every((a) => a && !a.session) && this.has(about, job);
+  }
+
+  has(about, job) {
+    const root = this.rootOf(job);
+    return this.projects(about).some((p) => p.machineId === job.machineId && p.root === root);
+  }
+}

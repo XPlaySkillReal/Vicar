@@ -13,6 +13,10 @@
 // plans carried out. Everything else asks you as before, only that the
 // question waits for you instead of running out. In a turn of yours it also
 // does git's everyday work without asking (`turn.routine`), and stops an agent.
+// In an event turn it may follow through in a project you gave it work in
+// (`turn.follows`, scope.js), and choose "Try again" for a job. Whichever turn
+// it is, a session that is finished, with nothing in it that would be lost, is
+// deleted without asking (`turn.disposable`, tidy.js).
 //
 // `null`: runs. 'confirm': Vicar asks you first. { refuse }: does not run, and
 // the agent is told why.
@@ -57,6 +61,9 @@ const ULTRA = new Set(['job', 'verify_job', 'finish_job']);
 const mine = (input, job) => job.mine(input.thread);
 const IN_JOB = { send_message: mine, implement_plan: mine, interrupt_thread: mine, settle_thread: mine, answer_thread: (input, job) => job.mayAnswer(input) };
 
+/** What may follow from work you asked for, without asking you again. */
+const FOLLOWS = new Set(['send_message', 'start_thread', 'settle_thread', 'automate']);
+
 /**
  * @param {object} turn
  * @param {string} [turn.kind]  none: outside any turn, treated like an event
@@ -64,15 +71,24 @@ const IN_JOB = { send_message: mine, implement_plan: mine, interrupt_thread: min
  * @param {boolean} [turn.ultra]  whether Ultra is on
  * @param {(input: object) => boolean} [turn.routine]  whether a command is everyday work in a project of yours
  * @param {{ id: string, mine: Function, mayAnswer: Function }} [turn.job]  the job of Ultra this event turn is about
+ * @param {boolean} [turn.follows]  whether this very call only follows through on what you asked for
+ * @param {boolean} [turn.disposable]  whether the thread to delete is finished and nothing is lost with it
+ * @param {(input: object) => boolean} [turn.mayRetry]  whether the answer to a decision about a job is only to try again
+ * @param {(job: string) => boolean} [turn.reachesJob]  whether something planned is about the project of that job
  * @param {(session: string) => boolean} [turn.reports]  whether the event is about that session
  */
 export function decide(tool, input, turn) {
   if (ULTRA.has(tool)) {
     if (!turn.ultra) return { refuse: 'Not done: Ultra is off. Only the user can switch it on.' };
     if (yours(turn)) return null;
-    return turn.job && input[tool === 'job' ? 'id' : 'job'] === turn.job.id ? null : { refuse: turn.job ? `Not done: this turn is about job ${turn.job.id} only.` : NOT_ASKED };
+    if (tool === 'job' && input.need !== undefined) return turn.mayRetry?.(input) ? null : { refuse: 'Not done: that is for the user to decide, in a message of theirs. In a turn like this you can only choose to try again, where the snapshot says so.' };
+    const id = input[tool === 'job' ? 'id' : 'job'];
+    if (!turn.job && id && turn.reachesJob?.(id)) return null;
+    return turn.job && id === turn.job.id ? null : { refuse: turn.job ? `Not done: this turn is about job ${turn.job.id} only.` : NOT_ASKED };
   }
   if (turn.ultra && turn.kind === 'user' && (tool === 'interrupt_thread' || (tool === 'run_command' && turn.routine?.(input)))) return null;
   if (turn.job && IN_JOB[tool]?.(input, turn.job)) return null;
+  if (turn.ultra && turn.disposable && tool === 'delete_thread') return null;
+  if (turn.ultra && turn.follows && turn.kind === 'event' && FOLLOWS.has(tool)) return null;
   return POLICY[tool]?.(input, turn) ?? null;
 }

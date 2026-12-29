@@ -33,6 +33,9 @@ const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long 
 // What waits for your answer once it has asked you something.
 const GIVES_WORK = new Set(['send_message', 'start_thread', 'implement_plan', 'run_command', 'answer_thread', 'automate']);
 
+/** What a part of an event turn is about, for what the turn may do (scope.js). */
+const aboutOf = (p) => p.from ?? (p.session ? { session: p.session } : null);
+
 /** Events it could not be told when they came, before what it gets now. */
 function withLate(late, content) {
   if (!late.length) return content;
@@ -320,10 +323,11 @@ export class Orchestrator extends EventEmitter {
    * `said()`: what is spoken in place of the orchestrator's report, which is then only shown.
    * `session`: the one it is about, which may get its next task in that turn.
    * `job`: a job of Ultra it is about. It gets a turn of its own, since that turn may act for the job.
+   * `from`: in place of a session, whose words it is or which places it is about (scope.js).
    * `quiet`: its answer is not spoken and no phone rings. `settled(ok)`: whether the agent got to see it.
    */
-  notify(text, { valid = null, label = null, urgent = false, said = null, session = null, job = null, quiet = false, settled = null } = {}) {
-    const part = { text, valid, label, urgent, said, session, job, quiet, settled };
+  notify(text, { valid = null, label = null, urgent = false, said = null, session = null, from = null, job = null, quiet = false, settled = null } = {}) {
+    const part = { text, valid, label, urgent, said, session, from, job, quiet, settled };
     const last = this.queue.at(-1);
     if (last?.kind === 'event' && last.parts[0].job === job) last.parts.push(part);
     else this.queue.push({ kind: 'event', parts: [part] });
@@ -491,7 +495,10 @@ export class Orchestrator extends EventEmitter {
     // Not in a turn for a job: that one may act for it, and is not spoken.
     const late = item.job ? [] : this.takeUnheard();
     // Words of these agents are in the turn too: it is not about one thread alone.
-    if (item.kind === 'event') item.sessions = [...(item.sessions ?? []), ...late.map((p) => p.session).filter(Boolean)];
+    if (item.kind === 'event') {
+      item.sessions = [...(item.sessions ?? []), ...late.map((p) => p.session).filter(Boolean)];
+      item.about = [...(item.parts ?? []), ...late].map(aboutOf);
+    }
     try {
       this.brainStarting = !this.brain.state;
       if (this.brainStarting) this.emitState();
@@ -552,16 +559,21 @@ export class Orchestrator extends EventEmitter {
       return { ok: true, text: '' };
     }
     if (tool === 'wake') {
-      this.notify(`[Vicar event] You planned this for now: ${text}`, { label: tr('Planned for now: {what}', { what: text }) });
+      this.notify(`[Vicar event] You planned this for now: ${text}`, { label: tr('Planned for now: {what}', { what: text }), from: plan.from ?? null });
       if (!this.canReport()) this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
     let session = null;
-    const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, onStarted: (id) => (session = id) });
+    const scope = this.ultra?.enabled ? this.ultra.scope : null;
+    // Planned without asking you: that holds only while Ultra is on.
+    if (plan.follow && !scope) return { ok: false, text: 'Not done: it was planned without asking the user, and Ultra is off now.' };
+    const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, follow: plan.follow, onStarted: (id) => (session = id) });
     // "NOT sent": a cold cache or an unclear task; the agent has nothing to do.
     if (!res.ok || res.sent === false) return { ok: false, text: res.text, session };
+    const places = scope?.placesOf(tool, args) ?? [];
+    if (plan.from?.by === 'user') scope?.opened(scope.givenOut(tool, args)); // what you asked for begins now
     const what = tr('Planned for now: {what}', { what: `${tr(tool)}: ${plan.what.slice(0, 200)}` });
-    if (tool === 'run_command') this.notify(`[Vicar event] A command you planned runs now: ${plan.what.slice(0, 300)}\n${quoted(res.text.slice(-1500))}\nTell the user how it went.`, { label: what });
+    if (tool === 'run_command') this.notify(`[Vicar event] A command you planned runs now: ${plan.what.slice(0, 300)}\n${quoted(res.text.slice(-1500))}\nTell the user how it went.`, { label: what, from: { places } });
     else this.addEntry({ role: 'event', text: what });
     return { ok: true, text: res.text, session };
   }
@@ -569,6 +581,7 @@ export class Orchestrator extends EventEmitter {
   /** A plan did not work, or never got to run. */
   planTrouble(plan, text) {
     this.notify(`[Vicar event] Your plan "${plan.command}: ${plan.what.slice(0, 300)}"${plan.who ? ` (${plan.who})` : ''} did not work out:\n${quoted(text.slice(0, 1500))}\nTell the user and suggest what to do.`, {
+      from: { places: this.ultra?.scope?.placesOf(plan.run.do, plan.run.args) ?? [] },
       label: tr('A plan did not work out: {what}', { what: `${plan.what.slice(0, 120)}. ${text.slice(0, 300)}` }),
     });
   }
@@ -604,7 +617,7 @@ export class Orchestrator extends EventEmitter {
     const id = 't_' + randomToken(6);
     emit({ type: 'tool_start', id, name, input: args });
     let seen = null;
-    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, turnText: turn?.item.kind === 'user' ? turn.item.text : '', sessions: turn?.item.sessions, job: turn?.item.job, signal: turn?.abort.signal, onSeen: (end) => (seen = end) });
+    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, turnText: turn?.item.kind === 'user' ? turn.item.text : '', sessions: turn?.item.sessions, about: turn?.item.about, job: turn?.item.job, signal: turn?.abort.signal, onSeen: (end) => (seen = end) });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     if (turn && res.sent === false) turn.unsent = true;
     // It has seen how that turn ended: a "finished" event about it can go.

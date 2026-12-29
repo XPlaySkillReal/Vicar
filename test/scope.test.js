@@ -1,0 +1,296 @@
+// What the orchestrator may do with Ultra on without a new question: delete
+// finished sessions, and follow through on what you asked for. With the whole
+// server, a real host and real repositories; the agents are fake ones.
+
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { cleanUp, dir, fakeWorld, startVicar, until } from './app-helpers.js';
+
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_SYSTEM: '/dev/null' });
+fs.writeFileSync(path.join(dir, 'gitconfig'), '[user]\nname = Test\nemail = test@example.com\n');
+// Nobody else is to work here: nothing is adopted, checked or tidied meanwhile.
+const ultraTimes = { tick: 200, soon: 20, settle: 3_600_000 };
+
+const { decide } = await import('../src/orchestrator/policy.js');
+const { STEPS, isRisky } = await import('../src/orchestrator/scope.js');
+const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
+let o; // the server's own
+const { start } = Orchestrator.prototype;
+Orchestrator.prototype.start = function (...a) {
+  o = this;
+  return start.apply(this, a);
+};
+
+const world = await fakeWorld();
+let v;
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+function repo(name) {
+  const root = path.join(fs.realpathSync(dir), name);
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, 'base.txt'), 'base\n');
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'add', '.');
+  git(root, 'commit', '-qm', 'first');
+  return root;
+}
+
+const play = {};
+const { Driver } = world.agents.get('claude');
+Driver.prototype.send = async function send({ text }) {
+  const t = this.thread;
+  t.session('s1');
+  if (t.meta.role) await play.orchestrator?.({ text, tool: (name, args) => world.host.callTool(t, name, args) });
+  else if (/write (\S+)/.test(text)) fs.writeFileSync(path.join(t.meta.cwd, /write (\S+)/.exec(text)[1]), 'x\n');
+  t.item({ id: `m-${Math.random()}`, type: 'text', text: 'ok' });
+  await t.turnEnded();
+};
+
+const asked = [];
+const has = (id) => world.host.threads.has(id.replace('local/', ''));
+const set = (orchestrator) => v.api('PUT', '/api/settings', { orchestrator });
+const boot = async () => (await v.api('GET', '/api/bootstrap')).body;
+const told = async (re) => (await boot()).transcript.some((e) => e.role === 'event' && re.test(e.text));
+/** A call in a turn of yours, and in one that these events started. */
+const user = (tool, args) => o.runner.run(tool, args, { turnKind: 'user', turnText: 'go' });
+const event = (tool, args, about) => o.runner.run(tool, args, { turnKind: 'event', about, sessions: about.map((a) => a?.session).filter(Boolean) });
+const of = (session) => [{ session }];
+const MINE = [{ by: 'user' }];
+/** Runs it and says whether you were asked. */
+async function asks(run) {
+  const res = await run;
+  return /^The user declined/.test(res.text) ? 'asked' : res.ok ? 'done' : res.text;
+}
+/** A thread that finished its turn. */
+async function finished(cwd, title, text = 'hello', more = {}) {
+  const res = await user('start_thread', { agent: 'claude', folder: cwd, title, prompt: text, ...more });
+  assert.equal(res.ok, true, res.text);
+  const id = /\(thread (\S+)\)/.exec(res.text)[1];
+  await until(() => world.get(id).summary().doneAt && o.fleet.locate(id).thread?.lastState === 'done' && !o.tasks.items.some((t) => t.sessionId === id && ['sent', 'working'].includes(t.state)));
+  return id;
+}
+
+before(async () => {
+  v = await startVicar(world, { brain: true, ultraTimes });
+  await v.signIn();
+  await v.api('PUT', '/api/settings', { orchestrator: { agent: 'claude', ultra: true }, sessions: { agent: 'claude' }, notifications: { announceDone: false } });
+  o.runner.ctx.confirm = async (a) => (asked.push(a), false);
+});
+after(async () => {
+  await v.stop();
+  await cleanUp(world);
+});
+
+test('what a task names that stays yours; code work and what it forbids are none', () => {
+  for (const t of ['Run the tests and fix what fails', 'Remove the unused import, delete the dead function', 'Fix the e-mail validation', 'Write the docs. Do not push or deploy.', 'Do not commit, push, or deploy', 'There are no tests yet, add some']) assert.equal(isRisky(t), false, t);
+  for (const t of ['deploy it', 'git push --force', 'use --force', 'Do not wait, deploy', 'do not push and deploy', 'do not push until it is green', 'delete all user data', 'drop the users table', 'rm -rf build', 'send the customer an e-mail', 'buy a domain', 'read the API key', 'merge into main', 'skip the review', 'go on without an independent review', 'lösche die alten Daten', 'publish\nit']) assert.equal(isRisky(t), true, t);
+});
+
+test('the rules by themselves: Ultra off changes nothing, whatever else is said about the turn', () => {
+  const all = { follows: true, disposable: true, mayRetry: () => true, reachesJob: () => true };
+  for (const kind of ['user', 'event']) {
+    assert.equal(decide('delete_thread', {}, { kind, ...all }), 'confirm');
+    assert.equal(decide('delete_thread', {}, { kind, ultra: true, ...all }), null);
+    assert.equal(decide('delete_thread', {}, { kind, ultra: true }), 'confirm');
+    assert.equal(decide('run_command', {}, { kind, ultra: true, ...all }), 'confirm');
+  }
+  for (const [tool, input] of [['send_message', {}], ['start_thread', {}], ['settle_thread', {}], ['automate', { run: { do: 'start_thread', args: {} } }]]) {
+    assert.equal(decide(tool, input, { kind: 'event', ...all }), 'confirm', tool);
+    assert.equal(decide(tool, input, { kind: 'event', ultra: true, ...all }), null, tool);
+    assert.equal(decide(tool, input, { ultra: true, ...all }), 'confirm', `${tool} outside any turn`);
+  }
+  for (const tool of ['answer_thread', 'implement_plan', 'interrupt_thread']) assert.equal(decide(tool, {}, { kind: 'event', ultra: true, ...all }), 'confirm', tool);
+  assert.ok(decide('job', { need: 'n', answer: 'Try again' }, { kind: 'event', ...all }).refuse);
+  assert.equal(decide('job', { need: 'n', answer: 'Try again' }, { kind: 'event', ultra: true, ...all }), null);
+  assert.ok(decide('job', { need: 'n', answer: 'x' }, { kind: 'event', ultra: true, mayRetry: () => false }).refuse);
+  assert.ok(decide('job', { goal: 'x' }, { kind: 'event', ultra: true, ...all }).refuse, 'no new job');
+  assert.ok(decide('forget', {}, { kind: 'event', ultra: true, ...all }).refuse);
+});
+
+test('a finished session is deleted without a question and told about; work that could be lost asks', async () => {
+  const root = repo('sessions');
+  const talk = await finished(root, 'Only talk');
+  assert.equal(await asks(user('delete_thread', { thread: talk })), 'done');
+  assert.equal(has(talk), false);
+  await until(() => told(/Deleted without asking, since it was finished: .*Only talk/));
+
+  const copy = await finished(root, 'Unmerged', 'write new.txt', { worktree: true });
+  const { cwd } = world.get(copy).meta;
+  assert.equal(await asks(user('delete_thread', { thread: copy })), 'asked', 'not committed');
+  assert.match(asked.at(-1).detail, /not finished, or because not everything/);
+  git(cwd, 'add', '.');
+  git(cwd, 'commit', '-qm', 'new');
+  assert.equal(await asks(user('delete_thread', { thread: copy })), 'asked', 'not merged');
+  assert.deepEqual([has(copy), fs.existsSync(cwd)], [true, true]);
+  git(root, 'merge', '-q', world.get(copy).meta.copy.branch);
+  assert.equal(await asks(user('delete_thread', { thread: copy })), 'done', 'merged');
+  assert.deepEqual([has(copy), fs.existsSync(cwd)], [false, false]);
+
+  // Hands off, and Ultra off.
+  const kept = await finished(root, 'Kept');
+  await v.api('POST', `/api/threads/${encodeURIComponent(kept)}/ultra`, { off: true });
+  assert.equal(await asks(user('delete_thread', { thread: kept })), 'asked');
+  await v.api('POST', `/api/threads/${encodeURIComponent(kept)}/ultra`, { off: false });
+  await set({ ultra: false });
+  assert.equal(await asks(user('delete_thread', { thread: kept })), 'asked');
+  assert.doesNotMatch(asked.at(-1).detail, /not finished, or/);
+  assert.equal(has(kept), true);
+  await set({ ultra: true });
+});
+
+test('an event goes on with what you asked for in its project, and with nothing else', async () => {
+  const root = repo('shop');
+  const other = repo('elsewhere');
+  const a = await finished(root, 'First');
+  const b = await finished(root, 'Second');
+  const far = await finished(other, 'Far');
+  const go = (tool, args, about = of(a)) => asks(event(tool, args, about));
+  const begin = (more) => ['start_thread', { agent: 'claude', folder: root, title: 'Next', prompt: 'Run the tests', ...more }];
+
+  assert.equal(await go('send_message', { thread: b, prompt: 'Now the docs' }), 'done');
+  assert.match(world.got(b).at(-1) ?? [...world.get(b).items.values()].map((i) => i.text).join('\n'), /Now the docs/);
+  const res = await event(...begin(), of(a));
+  assert.equal(res.ok, true, res.text);
+  assert.equal(await go('automate', { in: '2h', run: { do: 'start_thread', args: begin()[1] } }), 'done');
+  assert.equal(await go('settle_thread', { thread: b }), 'done');
+
+  const before = world.host.threads.size;
+  fs.symlinkSync(other, path.join(root, 'link'));
+  for (const [name, call] of Object.entries({
+    'another project': begin({ folder: other }),
+    'a thread elsewhere': ['send_message', { thread: far, prompt: 'x' }],
+    'out through a link': begin({ folder: path.join(root, 'link') }),
+    'out through ..': begin({ folder: `${root}/../elsewhere` }),
+    'full access': begin({ mode: 'full' }),
+    deploying: begin({ prompt: 'Deploy it' }),
+    'force push': ['send_message', { thread: b, prompt: 'git push --force' }],
+    'no review': ['send_message', { thread: b, prompt: 'Go on without an independent review' }],
+    credentials: begin({ prompt: 'Put the API key in' }),
+    money: begin({ prompt: 'Buy the domain' }),
+    'a message': begin({ prompt: 'Send the customer an e-mail' }),
+    'a command': ['run_command', { folder: root, command: 'ls' }],
+    'again and again': ['automate', { every: '6h', run: { do: 'start_thread', args: begin()[1] } }],
+    'a planned command': ['automate', { in: '1h', run: { do: 'run_command', args: { folder: root, command: 'ls' } } }],
+  })) assert.equal(await go(...call), 'asked', name);
+  assert.equal(await go(...begin(), [...of(a), ...of(far)]), 'asked', 'two projects in one turn');
+  assert.equal(await go(...begin(), [...of(a), null]), 'asked', 'an event about nothing known');
+  assert.equal(await go(...begin(), []), 'asked');
+  assert.equal(world.host.threads.size, before);
+
+  // Deleting: only there, and only what is over.
+  assert.equal(await go('delete_thread', { thread: far }), 'asked');
+  const gone = await finished(root, 'Gone');
+  assert.equal(await go('delete_thread', { thread: gone }), 'done');
+  assert.equal(has(gone), false);
+  await set({ tidyHours: 0 });
+  assert.equal(await go('delete_thread', { thread: a }), 'asked', 'you want none deleted by itself');
+  await set({ tidyHours: 24 });
+});
+
+test('the limit: so many steps, then your next request; never without one, never with Ultra off', async () => {
+  const root = repo('limit');
+  // Yours, but nothing you had the orchestrator do.
+  const own = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'claude', title: 'Own', text: 'hello' })).body.thread;
+  await until(() => o.fleet.locate(own).thread?.lastState === 'done');
+  const settle = (settled) => asks(event('settle_thread', { thread: own, settled }, of(own)));
+  assert.equal(await settle(true), 'asked');
+  await user('send_message', { thread: own, prompt: 'go on' });
+  const all = await Promise.all(Array.from({ length: STEPS + 2 }, () => event('settle_thread', { thread: own }, of(own))));
+  assert.equal(all.filter((r) => r.ok).length, STEPS, 'also when they come at once');
+  await user('send_message', { thread: own, prompt: 'go on' });
+  assert.equal(await settle(false), 'done', 'a new request, a new count');
+  await set({ ultra: false });
+  assert.equal(await settle(true), 'asked');
+  await set({ ultra: true });
+  assert.equal(await settle(true), 'asked', 'switching it off ends what was open');
+});
+
+test('a wake of yours goes on by itself; one planned in an event turn does no more than that turn', async () => {
+  const root = repo('later');
+  const other = repo('later-other');
+  const a = await finished(root, 'Begin');
+  await finished(other, 'Other');
+  const results = [];
+  const texts = [];
+  play.orchestrator = async ({ text, tool }) => {
+    if (!/You planned this for now: (look|steered)/.test(text)) return;
+    texts.push(text);
+    for (const folder of [root, other]) results.push(await tool('start_thread', { agent: 'claude', folder, title: 'Woken', prompt: 'Run the tests' }));
+  };
+  const plan = async (run, text) => {
+    const res = await run('automate', { in: '3h', run: { do: 'wake', text } });
+    assert.equal(res.ok, true, res.text);
+    const p = o.runner.ctx.plans.items.at(-1);
+    o.runner.ctx.plans.remove(p.id);
+    return p;
+  };
+  const n = asked.length;
+  await o.runPlan(await plan(user, 'look'));
+  await until(() => results.length === 2);
+  assert.deepEqual([results.map((r) => r.ok), asked.length], [[true, true], n]);
+  // Its rules go with the task; what you see of it is the task.
+  const woken = [...world.host.threads.values()].filter((t) => t.meta.title === 'Woken');
+  assert.equal(woken.length, 2);
+  assert.match([...woken[0].items.values()].find((i) => i.type === 'user').text, /Do not push, publish or deploy/);
+
+  await o.runPlan(await plan((tool, args) => event(tool, args, of(a)), 'steered'));
+  await until(() => results.length === 4);
+  assert.deepEqual(results.slice(2).map((r) => r.ok), [true, false]);
+  assert.equal(asked.length, n + 1);
+
+  // Planned without asking you, it does not run once Ultra is off.
+  const res = await event('automate', { in: '2h', run: { do: 'send_message', args: { thread: a, prompt: 'x', anyway: false } } }, of(a));
+  assert.equal(res.ok, true, res.text);
+  const p = o.runner.ctx.plans.items.at(-1);
+  assert.equal(p.follow, true);
+  await set({ ultra: false });
+  assert.match((await o.runPlan(p)).text, /Ultra is off/);
+  await set({ ultra: true });
+  play.orchestrator = null;
+});
+
+test('of the decisions about a job only "try again" is the orchestrator\'s, and only twice', async () => {
+  const { ultra } = o;
+  const root = repo('retry');
+  const make = (title, cwd = root) => {
+    const job = ultra.jobs.create({ title, goal: 'a', criteria: ['a'], machineId: 'local', cwd, root: cwd, items: [{ title, prompt: 'a', state: 'stopped' }] });
+    return job;
+  };
+  const job = make('Retry');
+  const finishes = [];
+  const { finish } = ultra;
+  ultra.finish = async (j) => void finishes.push(j.id);
+  const need = (more) => ultra.jobs.need(job, { kind: 'merge', title: 'Again?', options: ['Try again', 'Leave it'], retry: 0, ...more });
+  const say = (n, answer, about = [{ places: [{ machineId: 'local', cwd: root }] }]) => event('job', { need: n.id, answer }, about);
+  try {
+    let n = need();
+    assert.match(ultra.lines().join('\n'), /you may choose "Try again" yourself/);
+    assert.equal((await say(n, 'Leave it')).ok, false);
+    assert.equal((await say(n, 'Try again', [{ places: [{ machineId: 'local', cwd: repo('retry-other') }] }])).ok, false);
+    assert.equal((await say(n, 'Try again')).ok, true);
+    assert.deepEqual([finishes, job.grant.merge], [[job.id], false], 'tried again, and nothing agreed to');
+    await until(() => told(/“Retry”: tried again without asking you/));
+    n = need();
+    // In a turn about another job it is none of its business.
+    const wrong = await o.runner.run('job', { need: n.id, answer: 'Try again' }, { turnKind: 'event', job: make('Another').id });
+    assert.equal(wrong.ok, false);
+    assert.equal((await say(n, 'Try again', MINE)).ok, true, 'a wake of yours');
+    n = need();
+    assert.equal((await say(n, 'Try again')).ok, false, 'the third time it is yours');
+    await ultra.answer(n.id, 0);
+    assert.equal(job.grant.merge, true, 'your yes is one');
+    // Everything that agrees to something carries no such mark.
+    const yes = need({ kind: 'push', options: ['Push', 'Leave it unpushed'], retry: null, data: { doubts: 'x' } });
+    for (const about of [undefined, MINE]) assert.equal((await say(yes, 'Push', about)).ok, false);
+    const review = need({ kind: 'review', options: ['Try again', 'Go on without an independent review', 'Stop the job'] });
+    assert.equal((await say(review, 'Go on without an independent review', MINE)).ok, false);
+    assert.equal((await say(review, 'Stop the job', MINE)).ok, false);
+    await set({ ultra: false });
+    assert.equal((await say(review, 'Try again', MINE)).ok, false, 'Ultra off');
+    await set({ ultra: true });
+  } finally {
+    ultra.finish = finish;
+  }
+});
