@@ -33,6 +33,22 @@ const allow = (cwd) => v.api('POST', '/api/actions/allow', { machine: 'local', c
 // --- the agents ------------------------------------------------------------------
 
 const play = {}; // what they do in this test
+const { ToolRunner } = await import('../src/orchestrator/tools.js');
+let tools; // of the Vicar that runs now
+const run = ToolRunner.prototype.run;
+ToolRunner.prototype.run = function (...args) {
+  tools = this;
+  return run.apply(this, args);
+};
+const runner = async () => {
+  tools = null;
+  play.orchestrator = async ({ text, tool, say: talk }) => {
+    if (/User: list/.test(text)) await tool('job', {});
+    talk('ok');
+  };
+  await say('list');
+  return until(() => tools);
+};
 const seen = { orchestrator: [], reviewer: [], worker: [] };
 const { Driver } = world.agents.get('claude');
 const plain = Driver.prototype.send;
@@ -167,10 +183,14 @@ test('"merge it" in your own request is the yes; finished twice at the same time
   assert.equal(items.filter((r) => r.args.includes(j.id)).length, 1);
 });
 
-test('an agent that says it is done while the tests fail is sent back three times, then you decide', async () => {
+const rested = (title) => until(async () => ((await job(title))?.state === 'gave_up' ? job(title) : null), 15_000);
+const reports = async (re) => (await transcript()).filter((e) => re.test(e.text)).length;
+
+test('defects go back three times, a fresh agent tries once another way, then it rests: one report, no question, no merge', async () => {
   const root = repo('broken');
   await allow(root);
   let turns = 0;
+  const from = seen.worker.length;
   play.worker = async ({ put, say: talk }) => {
     turns++;
     put('broken', `${turns}\n`);
@@ -179,24 +199,260 @@ test('an agent that says it is done while the tests fail is sent back three time
   play.reviewer = async () => assert.fail('nothing to review while the tests fail');
   play.orchestrator = conductor({ title: 'Broken', merge: false, goal: 'x', criteria: ['x works'], folder: root, items: [{ title: 'Do x', prompt: 'Do x', criteria: ['x works'] }] });
   await say('go');
-  const n = await need('Broken', 'rounds');
-  assert.equal(turns, 4);
-  assert.match(n.detail, /`sh check\.sh` failed/);
-  const { thread } = (await job('Broken')).items[0];
-  assert.notEqual(world.got(thread).length, 4, 'the same defect again: a fresh thread took over');
+  const j = await rested('Broken');
+  const [{ thread, rounds, evidence }] = j.items;
+  assert.deepEqual([turns, rounds, j.needs], [5, 4, []]);
+  assert.match(evidence.findings[0], /`sh check\.sh` failed/);
+  const last = seen.worker.slice(from).filter((t) => /this is the last attempt/.test(t));
+  assert.equal(last.length, 1);
+  assert.match(last[0], /> 1\. The check `sh check\.sh` failed[\s\S]*take a different approach/);
+  const stopped = /“Do x” still has defects after 4 rounds[\s\S]*`sh check\.sh` failed/;
+  assert.equal(await reports(stopped), 1);
+
+  // Neither a restart nor the orchestrator makes more rounds of it.
+  await v.stop();
+  await start();
+  const event = { turnKind: 'event', job: j.id };
+  const now = await runner();
+  for (const [tool, args] of [
+    ['job', { id: j.id, items: [{ title: 'x again', prompt: 'x', criteria: ['x works'] }] }],
+    ['job', { id: j.id, defects: 'again' }],
+    ['send_message', { thread, prompt: 'Once more' }],
+  ]) {
+    const res = await now.run(tool, args, event);
+    assert.equal(res.ok, false, tool);
+    assert.match(res.text, /Only they can have it go on/);
+  }
+  assert.match((await now.run('verify_job', { job: j.id }, event)).text, /Nothing in it is finished/);
+  assert.equal((await now.run('job', { id: j.id, defects: 'again' }, { turnKind: 'user', turnText: 'how is it going' })).ok, false, 'not your words');
+  assert.match((await now.run('finish_job', { job: j.id, summary: 'Done.' }, event)).text, /Not finished/);
+  await new Promise((r) => setTimeout(r, 700));
+  assert.deepEqual([turns, (await job('Broken')).state, await reports(stopped)], [5, 'gave_up', 1]);
+
+  // What you write there yourself is one more attempt, not new rounds.
+  await v.api('POST', `/api/threads/${encodeURIComponent(thread)}/send`, { text: 'Look at check.sh' });
+  await until(async () => (await reports(stopped)) === 2, 9000);
+  assert.equal(turns, 6);
+
   // Accepting it is yours, and it says so.
-  await answer(n, 1);
+  assert.equal((await v.api('POST', `/api/jobs/${j.id}/defects`, { action: 'nonsense' })).status, 400);
+  assert.equal((await v.api('POST', `/api/jobs/${j.id}/defects`, { action: 'accept' })).body.ok, true);
   const merge = await need('Broken', 'merge');
   assert.match(merge.detail, /open defects/);
   await answer(merge, 1);
-  const j = await over('Broken');
-  assert.equal(j.merged, null);
+  assert.equal((await over('Broken')).merged, null);
   assert.equal(fs.existsSync(path.join(root, 'broken')), false);
   // Its threads are not taken for yours, also when they are back among the active ones.
   for (const t of world.host.threads.values()) if (t.meta.cwd.startsWith(`${root}-worktrees`)) await world.host.call('thread.update', { thread: t.id, settled: false });
   await new Promise((r) => setTimeout(r, 900));
   assert.deepEqual((await ultra()).jobs.filter((x) => x.source === 'thread'), []);
-  assert.equal(turns, 4);
+  assert.equal(turns, 6);
+});
+
+test('cut off while work is handed over, before or after the message arrived: every round counts once, and only one agent works on it', async (t) => {
+  const { Machine } = await import('../src/fleet/machine.js');
+  const { call } = Machine.prototype;
+  t.after(() => (Machine.prototype.call = call));
+  for (const [title, arrives] of [['Arrived', true], ['Lost', false]]) {
+    const root = repo(title.toLowerCase());
+    await allow(root);
+    let turns = 0;
+    let atOnce = 0;
+    let most = 0;
+    let release = null;
+    let cut = null;
+    const from = seen.worker.length;
+    play.worker = async ({ text, put }) => {
+      most = Math.max(most, ++atOnce);
+      put('broken', `${++turns}\n`);
+      // It still works when Vicar is back.
+      if (arrives && /A check found|independent check/.test(text)) await new Promise((r) => (release = r));
+      atOnce--;
+    };
+    play.orchestrator = conductor({ title, merge: false, goal: 'x', criteria: ['x works'], folder: root, items: [{ title: `${title} x`, prompt: 'Do x', criteria: ['x works'] }] });
+    // As if Vicar ended right there: whoever called never hears back.
+    let armed = true;
+    Machine.prototype.call = async function (method, params, ...more) {
+      if (!armed || method !== 'thread.send' || !/A check found|independent check/.test(params.text)) return call.call(this, method, params, ...more);
+      armed = false;
+      if (arrives) await call.call(this, method, params, ...more);
+      cut();
+      return new Promise(() => {});
+    };
+    let ended = new Promise((r) => (cut = r));
+    await say('go');
+    for (let round = 1; round <= 4; round++) {
+      await ended;
+      await v.stop();
+      ended = new Promise((r) => (cut = r));
+      armed = arrives; // lost: it is given again at once, and arrives
+      await start();
+      if (arrives) {
+        await until(() => release);
+        await new Promise((r) => setTimeout(r, 700)); // many looks
+        assert.deepEqual([turns, (await job(title)).items[0].rounds, (await job(title)).items[0].state], [round + 1, round, 'working']);
+        [release, armed] = [release(), true];
+      } else {
+        await until(async () => (await job(title)).items[0].rounds >= round, 9000);
+        if (round < 4) armed = true;
+        // Between two cuts it may have gone on already: then nothing is left to cut.
+        if (round < 4) await Promise.race([ended, rested(title)]);
+        if ((await job(title)).state === 'gave_up') break;
+      }
+    }
+    const j = await rested(title);
+    assert.deepEqual([turns, most, j.items[0].rounds, j.needs], [5, 1, 4, []]);
+    assert.equal(seen.worker.slice(from).filter((x) => /this is the last attempt/.test(x)).length, 1);
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(turns, 5);
+    assert.deepEqual((await ultra()).jobs.filter((x) => x.source === 'thread' && x.cwd.startsWith(root)), [], 'none of its agents is taken for new work');
+    const { items: [kept] } = JSON.parse(fs.readFileSync(path.join(process.env.VICAR_DATA_DIR, 'jobs.json'), 'utf8')).jobs.find((x) => x.id === j.id);
+    assert.equal(kept.handing, null);
+    const there = [...world.host.threads.values()].filter((x) => x.meta.cwd.startsWith(`${root}-worktrees`) && !x.meta.role);
+    assert.ok(there.every((x) => x.meta.lastTurnAt), 'no empty thread is left');
+    await v.api('POST', `/api/jobs/${j.id}/stop`);
+  }
+});
+
+test('one part rests with defects: nothing of the job is merged until you have it go on', async () => {
+  const root = repo('halves');
+  await allow(root);
+  let fixed = false;
+  play.worker = async ({ text, t, put }) => {
+    const branches = /Merge these branches[^:]*: (vicar\/\S+)\. /.exec(text)?.[1];
+    if (branches) return void git(t.meta.cwd, 'merge', '-q', '--no-edit', branches);
+    if (/^Good/.test(text)) return put('good.txt', 'good\n');
+    if (fixed) fs.rmSync(path.join(t.meta.cwd, 'broken'), { force: true });
+    else put('broken', `${Math.random()}\n`);
+    put('bad.txt', 'done\n');
+  };
+  play.reviewer = approve;
+  let picked;
+  play.orchestrator = conductor({ title: 'Halves', goal: 'x', criteria: ['x works'], folder: root, items: [{ title: 'Good', prompt: 'Good', criteria: ['it is there'] }, { title: 'Bad', prompt: 'Bad', criteria: ['it works'] }] }, async ({ text, tool }) => {
+    if (/noch einmal/.test(text)) picked = await tool('job', { id: (await job('Halves')).id, defects: 'again' });
+  });
+  await say('go');
+  const j = await rested('Halves');
+  assert.deepEqual(j.items.map((i) => i.state), ['passed', 'gave_up']);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(git(root, 'log', '--oneline').split('\n').length, 1, 'nothing is merged');
+  fixed = true;
+  await say('versuch es noch einmal');
+  const done = await until(async () => ((await job('Halves'))?.state === 'done' ? job('Halves') : null), 15_000);
+  assert.equal(picked.ok, true, picked.text);
+  assert.equal(done.merged.into, 'main');
+  assert.deepEqual([fs.existsSync(path.join(root, 'good.txt')), fs.existsSync(path.join(root, 'bad.txt'))], [true, true]);
+});
+
+test('reviewers at 90 % of their limit: it waits for the reset and is checked by itself', async () => {
+  const root = repo('full');
+  await allow(root);
+  const limits = (list) => ((world.agents.known = list), world.host.emit('event', 'limits', list));
+  let reviews = 0;
+  let resetsAt;
+  play.worker = async ({ put }) => {
+    put('a.txt', 'a\n');
+    resetsAt = Date.now() + 3000;
+    limits(['claude', 'codex'].map((agent) => ({ agent, at: 1, limits: [{ id: 'five_hour', used: 91, resetsAt }] })));
+  };
+  play.reviewer = async (o) => (assert.ok(Date.now() >= resetsAt, 'not before the reset'), reviews++, approve(o));
+  play.orchestrator = conductor({ title: 'Full', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Wait', prompt: 'a', criteria: ['a is there'] }] });
+  await say('go');
+  const j = await until(async () => ((await job('Full'))?.items[0].awaits ? job('Full') : null));
+  assert.deepEqual([j.items[0].state, j.items[0].awaits.until, j.items[0].rounds, j.needs, reviews], ['checking', resetsAt, 0, [], 0]);
+  const merge = await need('Full', 'merge');
+  assert.deepEqual([reviews, (await job('Full')).items[0].rounds, (await job('Full')).items[0].awaits], [1, 0, null]);
+  assert.equal(await reports(/“Wait”: every reviewer is at its usage limit/), 1, 'said once');
+  assert.equal(await reports(/could not be checked/), 0);
+  await answer(merge, 1);
+  await over('Full');
+  limits([]);
+});
+
+test('no reviewer signed in: it waits without a question and is checked once one is; going on without is only yours', async (t) => {
+  const signedIn = (on) => {
+    for (const a of world.agents.infos) a.signedIn = on;
+    world.host.emit('event', 'agents', {});
+  };
+  t.after(() => signedIn(true));
+  play.worker = async ({ put }) => (put('a.txt', 'a\n'), signedIn(false));
+  let reviews = 0;
+  play.reviewer = async (o) => (reviews++, approve(o));
+  for (const [title, without] of [['Nobody', false], ['Without', true]]) {
+    const root = repo(title.toLowerCase());
+    await allow(root);
+    play.orchestrator = conductor({ title, merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: `${title} a`, prompt: 'a', criteria: ['a is there'] }] });
+    reviews = 0;
+    await say('go');
+    await until(async () => (await job(title))?.items[0].awaits).catch(async (err) => assert.fail(`${err.message}: ${JSON.stringify(await job(title))} ${JSON.stringify((await transcript()).slice(-4))}`));
+    await new Promise((r) => setTimeout(r, 900)); // many looks
+    const j = await job(title);
+    assert.deepEqual([j.items[0].awaits, j.items[0].state, j.items[0].rounds, j.needs, reviews], [{ until: null }, 'checking', 0, [], 0]);
+    assert.equal(await reports(new RegExp(`“${title} a”: nobody can review it`)), 1);
+    if (without) assert.equal((await v.api('POST', `/api/jobs/${j.id}/unreviewed`)).body.ok, true);
+    else signedIn(true);
+    const merge = await need(title, 'merge');
+    assert.equal(reviews, without ? 0 : 1);
+    if (without) assert.match(merge.detail, /Not reviewed independently/);
+    await answer(merge, 1);
+    await over(title);
+    signedIn(true);
+  }
+});
+
+test('reviewers that run into their limit: no round, no question, no place taken from other agents, also over a restart', async () => {
+  const root = repo('crowd');
+  await allow(root);
+  const names = ['Part 1', 'Part 2', 'Part 3', 'Part 4'];
+  play.worker = async ({ text, t, put }) => {
+    const branches = /Merge these branches[^:]*: (.+?)\. Solve/.exec(text)?.[1].split(', ');
+    if (branches) for (const x of branches) git(t.meta.cwd, 'merge', '-q', '--no-edit', x);
+    else put(`${text.slice(0, 6).replace(' ', '')}.txt`, 'here\n');
+  };
+  let limited = true;
+  const asked = [];
+  play.reviewer = async (o) => {
+    if (!limited) return approve(o);
+    asked.push(o.t.meta.agent);
+    await o.t.turnEnded({ state: 'error', error: 'Usage limit reached', code: 'limit', until: Date.now() + 3600_000 });
+  };
+  play.orchestrator = conductor({ title: 'Crowd', merge: false, goal: 'x', criteria: ['all are there'], folder: root, items: names.map((n) => ({ title: n, prompt: n, criteria: ['it is there'] })) });
+  await say('go');
+  // Three agents at most: the fourth starts only because the others hold no place.
+  const all = async () => ((await job('Crowd'))?.items.every((i) => i.awaits) ? job('Crowd') : null);
+  const j = await until(all, 12_000);
+  assert.deepEqual(j.items.map((i) => [i.state, i.rounds]), names.map(() => ['checking', 0]));
+  assert.deepEqual(j.needs, []);
+  assert.deepEqual([...new Set(asked)].sort(), ['claude', 'codex'], 'the other one was tried first');
+  await v.stop();
+  limited = false;
+  await start();
+  const merge = await need('Crowd', 'merge');
+  assert.deepEqual((await job('Crowd')).items.map((i) => i.rounds), [0, 0, 0, 0, 0]);
+  await answer(merge, 1);
+  await over('Crowd');
+});
+
+test('a check that fails once and passes when run again is reported and costs no round', async () => {
+  const root = repo('flaky');
+  const mark = path.join(dir, 'flaky-ran');
+  fs.writeFileSync(path.join(root, 'check.sh'), `[ -e '${mark}' ] || { touch '${mark}'; exit 1; }\n`);
+  git(root, 'commit', '-qam', 'flaky');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => (turns++, put('a.txt', 'a\n'));
+  let told;
+  play.reviewer = async (o) => ((told = o.text), approve(o));
+  play.orchestrator = conductor({ title: 'Flaky', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Shaky', prompt: 'a', criteria: ['a is there'] }] });
+  await say('go');
+  const merge = await need('Flaky', 'merge');
+  assert.match(merge.detail, /Failed once, passed when run again: Tests/);
+  assert.match(told, /failed once and passed when it was run again/);
+  const [item] = (await job('Flaky')).items;
+  assert.deepEqual([turns, item.rounds, item.evidence.checks], [1, 0, [{ name: 'Tests', ok: true, flaky: true }]]);
+  assert.equal(await reports(/the check Tests failed once and passed/), 1);
+  await answer(merge, 1);
+  await over('Flaky');
 });
 
 test('a change after the check makes it void', async () => {
@@ -224,6 +480,33 @@ test('a change after the check makes it void', async () => {
   await answer(n, 0);
   await over('Later');
   assert.equal(fs.existsSync(path.join(root, 'late.txt')), true, 'checked with it, merged with it');
+});
+
+test('a turn that begins and ends during a check makes its result void', async (t) => {
+  const { Verifier } = await import('../src/orchestrator/verify.js');
+  const { verify } = Verifier.prototype;
+  t.after(() => (Verifier.prototype.verify = verify));
+  let checks = 0;
+  Verifier.prototype.verify = async function (j, item, o) {
+    const result = await verify.call(this, j, item, o);
+    if (checks++) return result;
+    // Too short for Vicar to see it at work.
+    const thread = world.get(item.thread);
+    thread.turnStarted();
+    thread.turnEnded();
+    const { doneAt } = thread.summary();
+    await until(() => this.fleet.locate(item.thread).thread.doneAt === doneAt);
+    return result;
+  };
+  const root = repo('short');
+  await allow(root);
+  play.worker = async ({ put }) => put('a.txt', 'a\n');
+  play.reviewer = approve;
+  play.orchestrator = conductor({ title: 'Short', merge: false, goal: 'a', criteria: ['a is there'], folder: root, items: [{ title: 'Short a', prompt: 'a', criteria: ['a is there'] }] });
+  await say('go');
+  await answer(await need('Short', 'merge'), 1);
+  await over('Short');
+  assert.equal(checks, 2);
 });
 
 test('what an agent writes widens nothing: another project, a merge, a new agent', async () => {
@@ -376,6 +659,97 @@ test('a thread of yours is checked when you are away from it, and left alone whe
   assert.equal(world.get(id).items && fs.readFileSync(path.join(root, 'mine.txt'), 'utf8'), 'good\n');
   assert.equal(git(root, 'log', '--oneline').split('\n').length, 1, 'nothing is committed in your project');
   assert.equal(await job('Leave me'), undefined);
+});
+
+test('the rounds of a thread of yours have the same limit, also after fresh agents took over from it', async () => {
+  const root = repo('endless');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const mine = async () => (await ultra()).jobs.filter((j) => j.cwd === root);
+  const { thread } = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Endless', text: 'Make it work' })).body;
+  const j = await rested('Endless');
+  assert.deepEqual([turns, j.items[0].rounds, j.source], [5, 4, 'thread']);
+  assert.notEqual(j.items[0].thread, thread);
+  const quiet = async () => {
+    await new Promise((r) => setTimeout(r, 1500)); // longer than the time you are left alone
+    return [turns, (await mine()).length, await reports(/“Endless” still has defects/)];
+  };
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  await v.stop();
+  await start();
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  // Also when that check is over.
+  await v.api('POST', `/api/jobs/${j.id}/stop`);
+  assert.deepEqual(await quiet(), [5, 1, 1]);
+  // Also when it is taken off the list, or long gone from it, and Vicar starts anew.
+  assert.equal((await v.api('DELETE', `/api/jobs/${j.id}`)).body.ok, true);
+  assert.deepEqual(await quiet(), [5, 0, 1]);
+  await v.stop();
+  await start();
+  assert.deepEqual(await quiet(), [5, 0, 1]);
+  // Nor does the orchestrator get new rounds there by writing of its own accord.
+  const asking = (on) => v.api('PUT', '/api/settings', { orchestrator: { confirmDangerous: on } });
+  await asking(false); // else you are asked first, and your yes would count
+  const sent = await (await runner()).run('send_message', { thread, prompt: 'Once more' }, { turnKind: 'event' });
+  await asking(true);
+  assert.equal(sent.ok, true, sent.text);
+  await until(() => turns === 6);
+  assert.deepEqual(await quiet(), [6, 0, 1]);
+  // What you ask for there yourself is new work.
+  play.worker = async ({ put }) => (turns++, fs.rmSync(path.join(root, 'broken')), put('fine.txt', 'fine\n'));
+  play.reviewer = approve;
+  await v.api('POST', `/api/threads/${encodeURIComponent(thread)}/send`, { text: 'Now remove it' });
+  await until(async () => (await mine()).some((x) => x.state === 'done'), 9000);
+  assert.deepEqual([turns, (await mine()).length], [7, 1]);
+});
+
+test('given-up work of a thread is stopped and taken off the list at once: no new rounds, before any look', async () => {
+  const root = repo('offlist');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const { thread } = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Offlist', text: 'Make it work' })).body;
+  const j = await rested('Offlist');
+  await v.api('POST', `/api/jobs/${j.id}/stop`);
+  await v.api('DELETE', `/api/jobs/${j.id}`);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual([turns, await job('Offlist')], [5, undefined]);
+  // Had by you through the orchestrator, it is new work.
+  play.worker = async ({ put }) => (turns++, fs.rmSync(path.join(root, 'broken')), put('fine.txt', 'fine\n'));
+  play.reviewer = approve;
+  const sent = await (await runner()).run('send_message', { thread, prompt: 'Now remove it' }, { turnKind: 'user', turnText: 'try it again' });
+  assert.equal(sent.ok, true, sent.text);
+  await over('Offlist');
+  assert.equal(turns, 6);
+});
+
+test('stopped while the fresh agent is being started: that one ends, too, and is no new work', async () => {
+  const root = repo('midway');
+  await allow(root);
+  let turns = 0;
+  play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  play.orchestrator = conductor({});
+  const startForJob = ToolRunner.prototype.startForJob;
+  let stopped;
+  ToolRunner.prototype.startForJob = async function (...args) {
+    const id = await startForJob.apply(this, args);
+    const j = await job('Midway');
+    await v.api('POST', `/api/jobs/${j.id}/stop`);
+    stopped = (await v.api('DELETE', `/api/jobs/${j.id}`)).body.ok;
+    return id;
+  };
+  try {
+    await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'codex', title: 'Midway', text: 'Make it work' });
+    await until(() => stopped, 9000);
+  } finally {
+    ToolRunner.prototype.startForJob = startForJob;
+  }
+  const after = turns;
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual([turns, await job('Midway')], [after, undefined]);
 });
 
 test('an agent that gets nowhere wakes the orchestrator; "stop everything" halts it', async () => {

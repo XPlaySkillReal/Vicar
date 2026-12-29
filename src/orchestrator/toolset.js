@@ -102,6 +102,7 @@ export const TOOLS = [
       push: bool('What is merged is pushed without it. false: the user does not want it pushed.'),
       need: str('Id of an open decision the user just made, or one where the snapshot says that you may choose to try again.'),
       answer: str('What they decided: the option in its words, or their own.'),
+      defects: str('With id, for parts Vicar stopped with open defects, only when the user says so in this very message: again lets a fresh agent go on, accept takes them as they are.', { enum: ['again', 'accept'] }),
       stop: bool('The user wants this job to end.'),
     }),
   },

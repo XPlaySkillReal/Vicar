@@ -522,3 +522,61 @@ test('of the decisions about a job only "try again" is the orchestrator\'s, and 
     ultra.finish = finish;
   }
 });
+
+test('what ran out of rounds gets no new ones by following through, and no question; your next request opens the project again', async () => {
+  const { ultra } = o;
+  const { jobs } = ultra;
+  const root = repo('given-up');
+  const work = await finished(root, 'Worker', 'hello', { worktree: true });
+  const other = await finished(root, 'Bystander');
+  const third = await finished(root, 'Third');
+  const copy = world.get(work).meta.cwd;
+  const job = jobs.create({ title: 'Given up', goal: 'a', criteria: ['a'], machineId: 'local', cwd: root, root, items: [{ title: 'Given up', prompt: 'a', state: 'gave_up', thread: work }] });
+  const [item] = job.items;
+  Object.assign(item, { rounds: 4, gaveUpAt: Date.now() + 1, evidence: { findings: [] } });
+  await new Promise((r) => setTimeout(r, 5));
+  const inJob = (tool, args) => o.runner.run(tool, args, { turnKind: 'event', job: job.id });
+  const start = { agent: 'claude', folder: root, title: 'Anew', prompt: 'do it anew' };
+  const before = asked.length;
+  const threads = world.host.threads.size;
+
+  // Its own thread, and any agent in a turn about its job: refused, nobody is asked.
+  for (const res of [
+    await event('send_message', { thread: work, prompt: 'once more' }, of(other)),
+    await inJob('send_message', { thread: work, prompt: 'once more' }),
+    await inJob('send_message', { thread: other, prompt: 'do it for them' }),
+    await inJob('start_thread', start),
+    await inJob('automate', { in: '5m', run: { do: 'start_thread', args: start } }),
+  ]) assert.match(res.text, /Only they can have it go on/);
+  assert.deepEqual([asked.length, job.needs.length, world.host.threads.size], [before, 0, threads]);
+  // Elsewhere in the project it is not plain what a new agent is for.
+  assert.equal(await asks(event('start_thread', start, of(other))), 'asked');
+  assert.equal(await asks(event('send_message', { thread: third, prompt: 'do it' }, of(other))), 'asked');
+
+  // A question of an older Vicar about more rounds is yours alone.
+  const rounds = jobs.need(job, { kind: 'rounds', item: item.id, title: 'Again?', options: ['Try again', 'Accept it as it is', 'Stop the job'], retry: 0 });
+  assert.equal((await inJob('job', { need: rounds.id, answer: 'Try again' })).ok, false);
+  assert.doesNotMatch(ultra.lines().find((l) => l.includes(rounds.id)), /you may choose/);
+  jobs.settle(job, rounds);
+
+  // It keeps the project open no longer than your request does.
+  const entry = jobs.asked.find((a) => a.cwd === root);
+  const { at } = entry;
+  entry.at = Date.now() - 25 * 3_600_000;
+  assert.equal(ultra.scope.entry({ machineId: 'local', root }), null);
+  entry.at = at;
+
+  // You have something else done there.
+  assert.equal((await user('send_message', { thread: other, prompt: 'something else' })).ok, true);
+  assert.equal(await asks(event('start_thread', start, of(other))), 'done');
+  assert.equal(item.state, 'gave_up');
+
+  // Stopped: the orchestrator's own message there is no new work, and its copy takes no new agent unasked.
+  await ultra.stopJob(job.id);
+  assert.equal(jobs.closed[work].stopped, true);
+  assert.equal(await asks(event('send_message', { thread: work, prompt: 'look again' }, of(other))), 'done');
+  assert.equal(jobs.closed[work].again, undefined);
+  assert.equal(await asks(event('start_thread', { ...start, folder: copy }, of(other))), 'asked');
+  assert.equal((await user('send_message', { thread: work, prompt: 'go on' })).ok, true);
+  assert.equal(jobs.closed[work].again, true);
+});

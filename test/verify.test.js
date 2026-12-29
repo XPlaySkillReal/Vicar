@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(dir, 'gitconfig'), '[user]\nname = Test\nemail = test
 const { judge, harmlessCommand, reallyInside, askedOfYou } = await import('../src/orchestrator/approvals.js');
 const { levelOf, pickReviewer, readFacts, readVerdict, sameStamp, snapshot, suspicious } = await import('../src/orchestrator/verify.js');
 const { decide } = await import('../src/orchestrator/policy.js');
-const { wantsMerge } = await import('../src/orchestrator/tools.js');
+const { wantsAgain, wantsAsIs, wantsMerge } = await import('../src/orchestrator/tools.js');
 const { suggestChecks } = await import('../src/fleet/actions.js');
 const { Worktrees } = await import('../src/fleet/worktrees.js');
 const { LocalTransport } = await import('../src/fleet/transports.js');
@@ -141,6 +141,13 @@ test('with Ultra off every decision is as before; on, an event acts only within 
 test('a merge is agreed to only in plain words of yours', () => {
   for (const t of ['fix the login and merge it', 'Mach das fertig und merge es dann', 'danach mergen bitte']) assert.equal(wantsMerge(t), true, t);
   for (const t of ['fix the login', 'fix it but do not merge', 'nicht mergen', 'noch nicht mergen', 'can you merge it?', 'the merger is broken', '', undefined]) assert.equal(wantsMerge(t), false, String(t));
+});
+
+test('work with open defects goes on, or is taken as it is, only in words of yours', () => {
+  for (const t of ['try it again', 'Versuch es noch einmal', 'mach weiter', 'yes', 'ja bitte']) assert.equal(wantsAgain(t), true, t);
+  for (const t of ['how is it going', 'nicht noch einmal', 'do not try again', '', undefined]) assert.equal(wantsAgain(t), false, String(t));
+  for (const t of ['accept it', 'akzeptiere es', 'nimm es so wie es ist']) assert.equal(wantsAsIs(t), true, t);
+  for (const t of ['try again', 'nicht akzeptieren', '']) assert.equal(wantsAsIs(t), false, t);
 });
 
 test('switching Ultra on loosens the protection, switching it off does not', () => {

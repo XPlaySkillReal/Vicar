@@ -10,12 +10,14 @@
 //     agent elsewhere open nothing. What you planned yourself counts as yours.
 //   - Never with full access, never in a thread you said "hands off" for, and
 //     not when the task names something that is yours to decide (RISKY).
+//   - Work that ran out of rounds gets no new ones this way (rests, stopped).
 //
 // Everything else asks you, as without Ultra.
 
 import path from 'node:path';
 import { inside } from '../fleet/worktrees.js';
 import { shFolder } from '../shell.js';
+import { stateOf } from './jobs.js';
 
 const DAY = 24 * 3_600_000;
 export const STEPS = 10;
@@ -82,8 +84,24 @@ export class Scope {
     const { jobs } = this.ultra;
     const a = jobs.asked.find((x) => x.machineId === machineId && this.rootOf(x) === root);
     if (!a || a.left <= 0) return null;
-    const working = jobs.open().some((j) => j.source === 'user' && j.machineId === machineId && this.rootOf(j) === root);
+    // One that only rests with defects keeps nothing open.
+    const working = jobs.open().some((j) => stateOf(j) !== 'gave_up' && j.source === 'user' && j.machineId === machineId && this.rootOf(j) === root);
     return working || Date.now() - a.at < DAY ? a : null;
+  }
+
+  /** Whether work rests there with defects, and you had nothing else given out there since. A new agent could only take it up again. */
+  rests({ machineId, root }) {
+    const { jobs } = this.ultra;
+    const asked = jobs.asked.find((a) => a.machineId === machineId && this.rootOf(a) === root)?.at ?? 0;
+    return jobs.open().some((j) => j.machineId === machineId && this.rootOf(j) === root && j.items.some((i) => i.state === 'gave_up' && !(asked > (i.gaveUpAt ?? 0))));
+  }
+
+  /** Whether this is the copy of a job you stopped: a new thread there would begin its rounds anew. */
+  stopped(machineId, dir) {
+    const { jobs, fleet, worktrees } = this.ultra;
+    const copy = worktrees.of(machineId, dir)?.path;
+    const over = (id) => jobs.closed[id]?.stopped && !jobs.closed[id].again;
+    return Boolean(copy) && fleet.sessions().some((s) => s.machineId === machineId && over(s.id) && worktrees.of(machineId, s.cwd)?.path === copy);
   }
 
   /** One step there without asking you; `back` when nothing came of it. Null when none is left. */
@@ -203,7 +221,7 @@ export class Scope {
       if (args.every !== undefined || args.reach !== undefined || !['send_message', 'start_thread'].includes(args.run?.do)) return null;
       return this.follows(args.run.do, args.run.args ?? {}, about);
     }
-    const open = planned ? this.projects(about) : this.open(about);
+    let open = planned ? this.projects(about) : this.open(about);
     const { fleet, jobs, settings, worktrees } = this.ultra;
     if (tool === 'job') {
       const job = jobs.get(args.id);
@@ -211,6 +229,7 @@ export class Scope {
       if (!job || !this.reachesJob(job.id, about) || words.some(isRisky)) return null;
       return open.find((p) => p.machineId === job.machineId && p.root === this.rootOf(job)) ?? null;
     }
+    if (tool === 'start_thread' || tool === 'send_message') open = open.filter((p) => !this.rests(p));
     if (!open.length || isRisky(`${args.title ?? ''}\n${args.prompt ?? ''}`)) return null;
     if (tool === 'start_thread') {
       const machine = this.machine(args.machine);
@@ -220,6 +239,7 @@ export class Scope {
       if (!cwd) return null;
       // Where it really is: a link in the project may lead out of it.
       const real = (await machine.exec(`cd ${shFolder(cwd)} 2>/dev/null || exit 3; pwd -P`)).replace(/\n$/, '');
+      if (this.stopped(machine.id, real)) return null;
       return open.find((p) => p.machineId === machine.id && (inside(real, p.root) || worktrees.of(machine.id, real)?.root === p.root)) ?? null;
     }
     const { session, thread } = fleet.resolve(args.thread);

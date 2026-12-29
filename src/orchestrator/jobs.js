@@ -4,8 +4,15 @@
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
 //           request, grant: { merge, push }, hold: { merge, push }, merged, pushed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
-//   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
-//         state: waiting | working | checking | passed | needs_you | stopped
+//   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, awaits, evidence }
+//         state: waiting | working | checking | passed | gave_up | stopped
+//         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
+//         gaveUpAt: when that was
+//         awaits: { until } while it is "checking" and nobody can review: until a usage limit resets, or null when no reviewer is installed and signed in
+//         handing: { thread, turn, task, patch } while its next turn is given to an agent: saved before the message goes out, so
+//               that a restart in between loses neither the round nor the thread. turn: the last one that thread had before
+//         left: { thread: when a fresh agent took over from it }
+//   closed: thread -> { at, stopped, again }: until when a job has dealt with it. Outlives the job, which you or KEEP take off the list.
 //   need  { id, kind, title, detail, options, item, data, retry }: a decision of yours. It never expires.
 //         retry: the number of the option that only tries again, which the orchestrator may choose, too
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
@@ -15,6 +22,7 @@ import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
 
 const KEEP = 60; // jobs that are over
+const KEEP_CLOSED = 2000; // threads of such jobs
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const id = (kind) => `${kind}_${randomToken(6)}`;
 
@@ -30,6 +38,8 @@ export class Jobs extends EventEmitter {
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
     this.touched = saved.touched ?? {}; // thread -> when you last wrote there
     this.looked = saved.looked ?? {}; // thread -> the end of the turn that was looked at
+    this.closed = isObject(saved.closed) ? saved.closed : {};
+    for (const job of this.items) if (job.over) this.close(job); // from before this was noted
     this.released = new Set(saved.released); // asks that are yours to answer
     this.asked = Array.isArray(saved.asked) ? saved.asked : []; // where you had work given out (scope.js)
     this.since = saved.since ?? null; // when Ultra was switched on
@@ -43,7 +53,8 @@ export class Jobs extends EventEmitter {
       this.items = this.items.filter((j) => !drop.has(j));
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), asked: this.asked, jobs: this.items }, null, 1));
+    this.closed = Object.fromEntries(Object.entries(this.closed).sort(([, a], [, b]) => b.at - a.at).slice(0, KEEP_CLOSED));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), closed: this.closed, released: [...this.released].slice(-300), asked: this.asked, jobs: this.items }, null, 1));
     this.emit('change');
   }
 
@@ -57,13 +68,36 @@ export class Jobs extends EventEmitter {
 
   /** { job, item } a thread works for. */
   ofThread(thread) {
-    for (const job of this.open()) for (const item of job.items) if (item.thread === thread) return { job, item };
+    for (const job of this.open()) for (const item of job.items) if (item.thread === thread || item.handing?.thread === thread) return { job, item };
     return null;
   }
 
   /** The newest job of yours that thread was started for, also when a fresh one took its place there. */
   madeFor(thread) {
     return this.items.findLast((j) => j.source === 'user' && j.items.some((i) => i.thread === thread || i.threads?.includes(thread))) ?? null;
+  }
+
+  /** Whether an open job has to do with this thread, also when a fresh one took its place there. */
+  busyWith(thread) {
+    return this.open().some((j) => j.items.some((i) => i.thread === thread || i.threads?.includes(thread)));
+  }
+
+  /** Its threads are dealt with until now; one of yours that a fresh agent took over from, until then. */
+  close(job) {
+    for (const item of job.items) {
+      for (const thread of new Set([item.thread, ...(item.threads ?? [])])) {
+        if (!thread) continue;
+        const at = (job.source === 'thread' ? item.left?.[thread] : null) ?? job.endedAt ?? job.updatedAt ?? 0;
+        if (!(this.closed[thread]?.at >= at)) this.closed[thread] = { at, stopped: job.over === 'stopped' };
+      }
+    }
+  }
+
+  /** You had the orchestrator write to this thread: that is new work, also where a job was stopped. */
+  reopen(thread) {
+    if (!this.closed[thread]?.stopped) return;
+    this.closed[thread].again = true;
+    this.save();
   }
 
   create({ title, goal, criteria, assumptions, machineId, cwd, root = null, items, source = 'user', request = '', merge = false, hold = {} }) {
@@ -172,6 +206,7 @@ export class Jobs extends EventEmitter {
   end(job, over) {
     for (const need of [...job.needs]) this.settle(job, need);
     Object.assign(job, { over, wakes: [], endedAt: Date.now(), updatedAt: Date.now() });
+    this.close(job);
     this.save();
   }
 
@@ -205,11 +240,17 @@ export function criteriaOf(job, item) {
   return [...new Set(job.items.filter((i) => i.kind === 'work').length === 1 ? [...job.criteria, ...own] : own.length ? own : job.criteria)];
 }
 
-/** One word for the whole: working | checking | needs_you | ready | done | stopped */
+/** For the orchestrator. */
+export const describeState = (i) => (i.state === 'gave_up' ? 'stopped with open defects, rests until the user wants to go on' : i.state === 'checking' && i.awaits ? 'waits for a reviewer, is checked by itself once one is free' : i.state);
+
+/** One word for the whole: working | checking | needs_you | gave_up | ready | done | stopped */
 export function stateOf(job) {
   if (job.over) return job.over;
   if (job.needs.length) return 'needs_you';
-  const tips = job.items.filter((i) => i.state !== 'stopped');
+  // What rests with defects holds up what builds on it; the rest goes on.
+  const rests = (i) => chainOf(job, i).some((c) => c.state === 'gave_up');
+  const tips = job.items.filter((i) => i.state !== 'stopped' && !rests(i));
+  if (tips.every((i) => i.state === 'passed') && job.items.some(rests)) return 'gave_up';
   if (tips.length && tips.every((i) => i.state === 'passed')) return 'ready';
   return tips.some((i) => i.state === 'working' || i.state === 'waiting') ? 'working' : 'checking';
 }
@@ -231,7 +272,7 @@ export const publicJob = (job) => ({
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
   needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),
-  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
+  items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, awaits: i.awaits ?? null, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
 });
 
 const publicEvidence = (e) => ({ ok: e.ok, level: e.level, files: e.files, checks: e.checks, reviewers: e.reviewers, criteria: e.criteria, findings: e.findings.map((f) => f.text), notes: e.notes, accepted: Boolean(e.accepted), at: e.at });

@@ -3,7 +3,8 @@
 //
 //   1. facts    the real changes, from git, compared with where the work began
 //   2. checks   the project's tests, run by Vicar (.vicar.json, "check": true),
-//               each command only once you allowed it
+//               each command only once you allowed it. One that fails is run
+//               again: does it pass then, it is flaky, which is said but no defect
 //   3. review   another agent in a thread of its own that can only read, search
 //               and run those checks, and judges every criterion with a proof
 //
@@ -21,6 +22,7 @@ import { logger } from '../log.js';
 const log = logger('verify');
 export const REVIEWER = 'reviewer'; // the role of its threads, and the name of their tools
 const REVIEWERS = ['codex', 'claude']; // agents that are held to reading by their host
+const FULL = 90; // percent of a usage limit after which an agent reviews nothing new
 const MAX_DIFF = 400_000;
 const PAGE = 24_000;
 const DIFF = '--no-ext-diff --no-textconv --no-color --ignore-submodules=dirty';
@@ -159,17 +161,20 @@ export function pickReviewer(agents, { author, full = () => false, not = [] }) {
 }
 
 const trouble = (message) => Object.assign(new Error(message), { code: 'trouble' });
+const atLimit = (until) => Object.assign(new Error('The reviewer reached its usage limit.'), { code: 'limit', until });
 
 export class Verifier {
   constructor({ fleet, actions, worktrees, usage = null, settings, times = {} }) {
     Object.assign(this, { fleet, actions, worktrees, usage, settings, times: { ...TIMES, ...times } });
     this.reviews = new Map(); // "machine/thread" of a reviewer -> what it is told and says
     this.wired = new WeakSet();
+    this.limited = new Map(); // "machine agent" -> when the limit resets that a reviewer ran into
   }
 
   /**
    * Check one item. Gives the evidence, or { wait } when a check needs your OK
-   * first, or { moved: true } when something changed under its hands. Throws
+   * first, or { moved: true } when something changed under its hands, or
+   * { busy: { until } } when nobody can review right now. Throws
    * with code 'trouble' when it could not be checked, which says nothing about the work.
    */
   async verify(job, item, { signal } = {}) {
@@ -207,12 +212,13 @@ export class Verifier {
     const allowed = checks.filter((c) => c.allowed);
     const ran = [];
     for (const c of allowed) {
-      const r = await this.runCheck(machine, thread.id, c, root, signal);
-      ran.push({ name: c.name, command: c.command, ok: r.ok, output: r.output });
+      const r = await this.runTwice(machine, thread.id, c, root, signal);
+      ran.push({ name: c.name, command: c.command, ok: r.ok, output: r.output, flaky: Boolean(r.flaky) });
+      if (r.flaky) notes.push(`flaky:${c.name}`);
       if (!r.ok) find(`check:${c.command}`, `The check \`${c.command}\` ${r.late ? 'did not end in time' : `failed (exit code ${r.code ?? '?'})`}. The end of its output:\n${r.output.slice(-3000)}`);
     }
     if (!ran.length) notes.push(declined || job.noChecks || item.noChecks ? 'checks-declined' : 'no-checks');
-    const checked = ran.map(({ name, ok }) => ({ name, ok }));
+    const checked = ran.map(({ name, ok, flaky }) => ({ name, ok, ...(flaky ? { flaky } : {}) }));
     const after = await snapshot(machine, dir);
     if (copy && !findings.length && !sameStamp(after, now)) find('leftover', 'Running the checks changes files that git tracks or does not ignore. Commit what belongs to the work and have the rest ignored or not written.');
     if (after?.head !== now?.head) return { moved: true };
@@ -226,11 +232,16 @@ export class Verifier {
     else if (item.noReviewer) notes.push('no-reviewer');
     else {
       const said = await this.wordsOf(machine, thread.id);
-      for (let i = 0; i < (level === 'strict' ? 2 : 1) && (verdict?.ok ?? true); i++) {
-        const agents = await machine.agents();
-        const agent = pickReviewer(agents, { author: thread.agent, not: reviewers.map((r) => r.agent), full: (id) => Boolean(this.usage?.full(machine.id, id, 90)) });
-        if (!agent) throw trouble('Neither Claude Code nor Codex can review right now: not installed, not signed in, or at the usage limit.');
-        verdict = await this.review({ machine, author: thread.id, agent, root, signal, prompt: reviewPrompt({ job, item, criteria, said, facts, hints, ran }), work: { facts, hints, ran }, checks: allowed, count: criteria.length });
+      while (reviewers.length < (level === 'strict' ? 2 : 1) && (verdict?.ok ?? true)) {
+        const { agent, busy } = await this.reviewer(machine, thread.agent, reviewers.map((r) => r.agent));
+        if (busy) return { busy };
+        try {
+          verdict = await this.review({ machine, author: thread.id, agent, root, signal, prompt: reviewPrompt({ job, item, criteria, said, facts, hints, ran }), work: { facts, hints, ran }, checks: allowed, count: criteria.length });
+        } catch (err) {
+          if (err.code !== 'limit') throw err;
+          this.limited.set(`${machine.id} ${agent}`, err.until); // another one, or nobody for now
+          continue;
+        }
         reviewers.push({ agent, ok: verdict.ok });
       }
       for (const c of verdict.criteria) if (c.state !== 'met') find(`c:${c.n}`, `Criterion ${c.n} (${criteria[c.n - 1]}) is ${c.state === 'partly' ? 'only partly met' : 'not met'}: ${c.proof}`);
@@ -239,6 +250,22 @@ export class Verifier {
     }
     if (!sameStamp(await snapshot(machine, dir), now)) return { moved: true };
     return result({ checks: checked, reviewers, criteria: (verdict?.criteria ?? []).map((c) => ({ ...c, text: criteria[c.n - 1] })) });
+  }
+
+  /** Who can review now: { agent }, or { busy: { until } }: when the first usage limit resets, null when none is installed and signed in. */
+  async reviewer(machine, author, not = []) {
+    const agents = await machine.agents();
+    const until = (id) => Math.max(this.usage?.full(machine.id, id, FULL)?.resetsAt ?? 0, this.limited.get(`${machine.id} ${id}`) ?? 0);
+    const agent = pickReviewer(agents, { author, not, full: (id) => until(id) > Date.now() });
+    if (agent) return { agent };
+    const resets = REVIEWERS.filter((id) => pickReviewer(agents.filter((a) => a.id === id), { author })).map(until);
+    return { busy: { until: resets.length ? Math.min(...resets) : null } };
+  }
+
+  /** { until } while nobody can review an item, else null. Costs nothing: no check runs for it. */
+  async busy(item) {
+    const { machine, thread } = this.fleet.locate(item.thread);
+    return (machine && thread && (await this.reviewer(machine, thread.agent)).busy) || null;
   }
 
   /** Whether that is still the state that was checked. */
@@ -252,6 +279,14 @@ export class Verifier {
   async wordsOf(machine, thread) {
     const { items } = await machine.call('thread.read', { thread, limit: 400 });
     return items.filter((i) => i.type === 'user' && i.source === 'user').map((i) => String(i.show ?? i.text).trim()).filter(Boolean);
+  }
+
+  /** Once more when it fails. What passes then says nothing against the work: { ok, flaky }. */
+  async runTwice(...args) {
+    const first = await this.runCheck(...args);
+    if (first.ok) return first;
+    const second = await this.runCheck(...args);
+    return second.ok ? { ...second, flaky: true } : second;
   }
 
   async runCheck(machine, thread, { name, command }, dir, signal) {
@@ -309,6 +344,7 @@ export class Verifier {
           if (!now) throw trouble('The reviewer is gone.');
           for (const ask of now.asks ?? []) await machine.call('thread.answer', { thread: t.id, ask: ask.id, reply: ask.kind === 'approval' ? { decision: 'deny', message: 'You can only read. Use your tools.' } : { answers: Object.fromEntries((ask.questions ?? []).map((q) => [q.question, 'Decide yourself.'])) } }).catch(() => {});
           if (now.status !== 'idle' || now.doneAt === mark || !now.doneAt) continue;
+          if (now.lastState === 'error' && now.limitedUntil > Date.now()) throw atLimit(now.limitedUntil);
           if (now.lastState === 'error') throw trouble(`The reviewer stopped with an error: ${line(now.error, 300)}`);
           break;
         }
@@ -330,8 +366,8 @@ export class Verifier {
     if (name === 'check') {
       const c = r.checks.find((x) => x.name === args.name || x.command === args.name);
       if (!c) return { ok: false, text: r.checks.length ? `No such check. There are: ${r.checks.map((x) => x.name).join(', ')}` : 'This project has no checks that may run.' };
-      const res = await this.runCheck(r.machine, r.author, c, r.root, r.signal);
-      return { ok: true, text: `${c.command}: ${res.ok ? 'passed' : `failed (exit code ${res.code ?? '?'})`}\n${res.output.slice(-6000)}` };
+      const res = await this.runTwice(r.machine, r.author, c, r.root, r.signal);
+      return { ok: true, text: `${c.command}: ${res.ok ? passed(res) : `failed (exit code ${res.code ?? '?'})`}\n${res.output.slice(-6000)}` };
     }
     if (name === 'verdict') {
       const v = readVerdict(args, r.count);
@@ -370,6 +406,8 @@ export function readVerdict({ criteria, problems, remarks }, count) {
   return { ok: !wrong.length && list.every((c) => c.state === 'met'), criteria: list, problems: wrong, remarks: String(remarks ?? '').trim() };
 }
 
+const passed = (c) => (c.flaky ? 'failed once and passed when it was run again (flaky: Vicar tells the user; that alone is no defect of this work)' : 'passed');
+
 function reviewPrompt({ job, item, criteria, said, facts, hints, ran }) {
   const whole = item.kind === 'integrate' || item.kind === 'update';
   return [
@@ -380,7 +418,7 @@ function reviewPrompt({ job, item, criteria, said, facts, hints, ran }) {
     job.notes.length ? `Decided by the user meanwhile: ${job.notes.join('; ')}` : null,
     `Criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`,
     facts ? `Changed: ${facts.files.length} files (call work for them and the diff).` : 'The folder is not a git repository, so there is no diff: read the files.',
-    ran.length ? `Checks Vicar ran: ${ran.map((c) => `${c.command} passed`).join(', ')}` : 'No checks ran: the project has none that may run. So nothing has shown yet that the changed code works; follow its paths through the code yourself.',
+    ran.length ? `Checks Vicar ran: ${ran.map((c) => `${c.command} ${passed(c)}`).join(', ')}` : 'No checks ran: the project has none that may run. So nothing has shown yet that the changed code works; follow its paths through the code yourself.',
     hints.length ? `Vicar noticed, look at it closely:\n${hints.map((h) => `- ${h}`).join('\n')}` : null,
     'Review it and call verdict.',
   ].filter(Boolean).join('\n\n');
@@ -399,7 +437,7 @@ function workText({ facts, hints, ran }, { page = 1, file }) {
     `Files (${facts.files.length}):`,
     ...facts.files.slice(0, 200).map((f) => `${f.state} ${f.path} (+${f.add ?? 0} -${f.del ?? 0})`),
     facts.commits.length ? `Commits:\n${facts.commits.join('\n')}` : '',
-    ...ran.map((c) => `Check ${c.command}: ${c.ok ? 'passed' : 'failed'}`),
+    ...ran.map((c) => `Check ${c.command}: ${c.ok ? passed(c) : 'failed'}`),
     ...hints,
     '',
   ];

@@ -251,6 +251,11 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     orchestrator.addEntry({ role: 'event', text });
     if (spoken) orchestrator.emit('speech.say', { text, unasked: true });
   });
+  // Given up with open defects: said once, no question.
+  ultra.on('gave_up', ({ job, item, text }) => {
+    orchestrator.tell(text);
+    phones.jobGaveUp(job, item, text);
+  });
   ultra.on('done', ({ job, text, quiet }) => {
     if (quiet) return orchestrator.addEntry({ role: 'event', text: text.replace(/\n+/g, ' · ') });
     orchestrator.tell(text);
@@ -1029,6 +1034,13 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     return { ok: true };
   });
   r.on('POST', '/api/jobs/:id/stop', async (ctx) => ({ ok: await ultra.stopJob(ctx.params.id) }));
+  r.on('POST', '/api/jobs/:id/unreviewed', (ctx) => ({ ok: ultra.unreviewed(ctx.params.id) > 0 }));
+  // What rests with open defects: another go, or taken as it is.
+  r.on('POST', '/api/jobs/:id/defects', async (ctx) => {
+    const { action } = ctx.body;
+    if (action !== 'again' && action !== 'accept') throw httpError(400, 'action: again | accept');
+    return { ok: (await ultra.pickUp(ctx.params.id, { accept: action === 'accept' })) > 0 };
+  });
   r.on('DELETE', '/api/jobs/:id', (ctx) => ({ ok: ultra.jobs.dismiss(ctx.params.id) }));
   r.on('POST', '/api/threads/:id/ultra', (ctx) => {
     findThread(ctx.params.id);
@@ -1107,6 +1119,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     const said = String(body.text ?? '');
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
     ultra.touch(ctx.params.id);
+    ultra.wrote(ctx.params.id);
     await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
