@@ -27,7 +27,11 @@ export async function snapshot(cwd) {
   const own = path.join(os.tmpdir(), newId('vicar-index-'));
   try {
     // Starting from the project's index, only changed files are read.
-    await fs.promises.copyFile(path.resolve(cwd, index), own).catch(() => {});
+    // Its time stays that of the original: by it git knows which files may have
+    // changed in the same second unnoticed, and reads those. Rounded down, it reads rather too many.
+    const from = path.resolve(cwd, index);
+    const { mtimeMs } = (await fs.promises.stat(from).catch(() => null)) ?? {};
+    if (mtimeMs !== undefined && (await fs.promises.copyFile(from, own).then(() => true, () => false))) await fs.promises.utimes(own, new Date(), Math.floor(mtimeMs / 1000));
     const env = { GIT_INDEX_FILE: own };
     if ((await git(root, ['add', '-A', '--', '.'], { env, timeoutMs: TREE_MS })).code !== 0) return null;
     const tree = await git(root, ['write-tree'], { env, timeoutMs: TREE_MS });

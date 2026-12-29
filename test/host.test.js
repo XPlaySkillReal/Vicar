@@ -12,6 +12,7 @@ import { fakeAgents } from './fake-agent.js';
 
 const dir = tempDir();
 process.env.VICAR_HOST_DIR = path.join(dir, 'state');
+process.env.VICAR_DATA_DIR = path.join(dir, 'data');
 process.env.VICAR_LOG_LEVEL = 'error';
 const { Host } = await import('../host/src/host.js');
 const { Store } = await import('../host/src/store.js');
@@ -19,6 +20,8 @@ const { UsageLog } = await import('../host/src/usage.js');
 const { serve } = await import('../host/src/server.js');
 const { titleFrom, PLAN_PREFIX, CONTINUE_TEXT } = await import('../host/src/thread.js');
 const { HostClient } = await import('../src/fleet/host-client.js');
+const gitOfHost = await import('../host/src/git.js');
+const gitOfCheck = await import('../src/orchestrator/verify.js');
 
 let n = 0;
 function world(name = `w${++n}`) {
@@ -188,6 +191,26 @@ test('what a turn changed is kept as a diff, without touching the repository', a
   assert.equal(git('status', '--porcelain'), ' M a.txt\n?? mine.txt\n', 'nothing was staged');
   assert.equal((await host.call('thread.get', { thread: id })).branch, 'main');
   host.close();
+});
+
+test('a change of the same size in the same second is seen, by the host and by the check of Ultra', async () => {
+  const { cwd } = world();
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd });
+  const file = path.join(cwd, 'a.txt');
+  const write = (text) => (fs.writeFileSync(file, text), fs.utimesSync(file, 1_700_000_000, 1_700_000_000));
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.trustctime', 'false'); // the time of the test itself must not give it away
+  write('one\n');
+  git('add', '.');
+  git('commit', '-qm', 'first');
+  fs.utimesSync(path.join(cwd, '.git/index'), 1_700_000_000, 1_700_000_000);
+  const machine = { exec: async (script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' }) };
+  for (const look of [() => gitOfHost.snapshot(cwd), () => gitOfCheck.snapshot(machine, cwd)]) {
+    write('one\n');
+    const before = await look();
+    write('two\n');
+    assert.notEqual((await look()).tree, before.tree);
+  }
 });
 
 test('at a usage limit the queue waits for the reset, and the thread can go on by itself', async () => {
