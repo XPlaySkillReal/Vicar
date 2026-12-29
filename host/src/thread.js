@@ -54,6 +54,8 @@ export class Thread extends EventEmitter {
     this.deltas = new Map(); // item id -> { field, text }
     this.commands = []; // what its running agent offers (commands.js)
     this.runs = new Map(); // item id -> { stop }: commands of the project (run.js)
+    this.left = new Set(); // ids of commands that ran on when their turn ended
+    this.reactsUntil = 0; // something in the background just ended: the agent may take it up
     this.settleMs = SETTLE_MS;
     this.wasOpen = Boolean(this.meta.turnOpen || this.meta.tasks?.length);
     if (this.wasOpen || this.meta.runs?.length) this.closeStale();
@@ -91,7 +93,19 @@ export class Thread extends EventEmitter {
       turnAt: this.turn?.at ?? null,
       turnTasks: tasks ?? [],
       running: Boolean(this.driver),
+      background: this.worksOn(),
     };
+  }
+
+  /**
+   * Whether ending the agent's process would end more than a process at rest:
+   * a command or subagent in the background, or what the agent makes of one
+   * that ended a moment ago.
+   */
+  worksOn() {
+    if (!this.driver) return false;
+    if (this.driver.background || this.left.size || this.meta.owed || this.reactsUntil > Date.now()) return true;
+    return [...this.items.values()].some((i) => i.status === 'running' && !i.action && (i.background || i.type === 'subagent'));
   }
 
   runningAgents() {
@@ -124,6 +138,10 @@ export class Thread extends EventEmitter {
     if (old && LIVE_ITEMS.has(old.status) && !LIVE_ITEMS.has(item.status)) item.ms ??= Date.now() - old.at;
     for (const k of Object.keys(item)) if (item[k] === undefined) delete item[k];
     this.items.set(item.id, item);
+    if (!LIVE_ITEMS.has(item.status) && 'status' in patch) {
+      const ranOn = this.left.delete(item.id) || (item.background && LIVE_ITEMS.has(old?.status));
+      if (ranOn && !this.turn) this.reactsUntil = Date.now() + this.settleMs;
+    }
     if (!item.streaming) this.store.append(this.id, [item]);
     this.emit('items', [item]);
     if (item.type === 'plan' && item.state !== 'open' && this.meta.proposed?.id === item.id) this.meta.proposed = null;
@@ -222,6 +240,7 @@ export class Thread extends EventEmitter {
   openTurn(m = {}) {
     // Tasks that wait for a subagent in the background go on in this turn.
     const tasks = [...(this.meta.tasks ?? []), ...(m.taskId ? [m.taskId] : [])];
+    this.reactsUntil = 0;
     this.turn = { id: newId('r_', 8), at: Date.now(), source: m.source ?? null, tasks, sent: false };
     Object.assign(this.meta, { turnOpen: true, error: null, lastTurnAt: this.turn.at, tasks });
     return this.turn;
@@ -363,7 +382,10 @@ export class Thread extends EventEmitter {
     this.turn = null;
     const plan = this.items.get(turn.plan);
     if (turn.run) this.stopRun(turn.run);
+    // Not every agent says that a command goes on without it: one that has not ended does.
+    const ranOn = this.driver ? [...this.items.values()].filter((i) => i.type === 'tool' && i.kind === 'command' && !i.action && i.status === 'running').map((i) => i.id) : [];
     this.closeItems(state === 'done' ? 'done' : 'stopped');
+    for (const id of ranOn) this.left.add(id);
     for (const id of [...this.asks.keys()]) this.withdraw(id);
     const now = Date.now();
     // With subagents still at work in the background the answer is only an
@@ -565,6 +587,7 @@ export class Thread extends EventEmitter {
   /** The agent's process is gone. */
   exited(error = null) {
     this.driver = null;
+    this.left.clear();
     this.closeItems('stopped');
     if (this.turn) this.turnEnded(error ? { state: 'error', error } : { state: 'interrupted' });
     else this.release();
@@ -612,6 +635,7 @@ export class Thread extends EventEmitter {
   closeDriver() {
     const { driver } = this;
     this.driver = null;
+    this.left.clear();
     driver?.close();
     this.closeItems('stopped');
     this.release();

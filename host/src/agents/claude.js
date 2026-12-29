@@ -95,6 +95,7 @@ export class ClaudeDriver {
     this.blocks = new Map(); // "<parent>:<index>" -> item id, while they are written
     this.tools = new Map(); // tool_use id -> { name, input, kind }
     this.tasks = new Map(); // task id -> subagent item id
+    this.live = []; // what Claude itself lists as running in the background
     this.totals = new Map(); // model -> what this process had used before
     this.todo = new Map(); // Claude's own task list: id -> { text, status }
     this.always = [];
@@ -205,6 +206,11 @@ export class ClaudeDriver {
     return this.tasks.size > 0;
   }
 
+  /** Also what has no item that runs, e.g. a monitor, whose call is over at once. */
+  get background() {
+    return this.live.length > 0;
+  }
+
   // --- permission, questions, plans --------------------------------------------------
 
   async canUse(name, input, { signal, suggestions, title, description, decisionReason, blockedPath, toolUseID, agentID }) {
@@ -281,7 +287,8 @@ export class ClaudeDriver {
     else if (m.subtype === 'compact_boundary') {
       t.item({ id: newId('n_'), type: 'compaction', from: m.compact_metadata?.pre_tokens, to: m.compact_metadata?.post_tokens, auto: m.compact_metadata?.trigger === 'auto' });
       if (m.compact_metadata?.post_tokens) t.context(m.compact_metadata.post_tokens, null);
-    } else if (m.subtype === 'task_started') this.onTask(m, { status: 'running', title: m.description, kind: m.subagent_type ?? m.task_type, prompt: clip(m.prompt, 20000), background: m.is_backgrounded || undefined });
+    } else if (m.subtype === 'background_tasks_changed') this.live = (m.tasks ?? []).filter((x) => !x.ambient);
+    else if (m.subtype === 'task_started') this.onTask(m, { status: 'running', title: m.description, kind: m.subagent_type ?? m.task_type, prompt: clip(m.prompt, 20000), background: m.is_backgrounded || undefined });
     else if (m.subtype === 'task_progress') this.onTask(m, { last: m.summary ?? m.description, tokens: m.usage?.total_tokens, steps: m.usage?.tool_uses });
     else if (m.subtype === 'task_updated' && m.patch?.is_backgrounded) this.onTask(m, { background: true });
     else if (m.subtype === 'task_notification') {

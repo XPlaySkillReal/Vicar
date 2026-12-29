@@ -379,6 +379,38 @@ test('stopped while it sets up, the next message does it again', async () => {
   host.close();
 });
 
+test('a thread says whether something of its agent runs on after the turn', async () => {
+  const { host, cwd } = world();
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, text: 'hi' });
+  await once(host, 'ended', id);
+  const t = host.get(id);
+  const background = async () => (await host.call('thread.get', { thread: id })).background;
+  assert.deepEqual([await background(), t.summary().running], [false, true], 'a process at rest');
+  const turn = async (item) => (t.turnStarted(), item && t.item({ type: 'tool', kind: 'command', title: 'build', status: 'running', ...item }), await t.turnEnded());
+
+  await turn({ id: 'a', background: true });
+  assert.equal(await background(), true);
+  t.item({ id: 'a', status: 'done' });
+  assert.equal(await background(), true, 'the agent may take it up');
+  await turn();
+  assert.equal(await background(), false);
+
+  // An agent that does not say so (Codex): its command has not ended when the turn does.
+  await turn({ id: 'b' });
+  await turn();
+  assert.equal(await background(), true, 'also after another turn');
+  t.settleMs = 20;
+  t.item({ id: 'b', status: 'done', output: 'ok' });
+  await tick(40);
+  assert.equal(await background(), false, 'it did not take it up');
+
+  await turn({ id: 'c', parent: 'sub' });
+  assert.equal(await background(), true, 'one of a subagent');
+  t.closeDriver();
+  assert.equal(await background(), false, 'nothing runs without its process');
+  host.close();
+});
+
 test('a command runs next to the agent until you stop it, with all it started', async () => {
   const { host, cwd, make } = world();
   const t = await host.call('thread.create', { agent: 'fake', cwd });

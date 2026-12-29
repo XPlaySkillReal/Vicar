@@ -104,12 +104,14 @@ export class Tidy {
   /**
    * Its host's own word, right now: what Vicar keeps of it does not say when a
    * process ended while it rested. One that still runs after hours has
-   * something in the background.
+   * something in the background. Right after a turn (`warm`) it always runs, so
+   * the host says whether something else does; one too old for that leaves it open.
    */
   async atRest(session, { warm = false } = {}) {
     const { machine, thread } = this.ultra.fleet.locate(session);
     const now = (await machine.call('hello')).threads.find((t) => t.id === thread?.id);
-    return Boolean(now) && (warm || !now.running) && isFinished(now, Date.now(), { warm }) && now.doneAt === thread.doneAt;
+    const runs = warm ? (now?.background ?? now?.running) : now?.running;
+    return Boolean(now) && !runs && isFinished(now, Date.now(), { warm }) && now.doneAt === thread.doneAt;
   }
 
   /**

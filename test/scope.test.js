@@ -44,6 +44,7 @@ Driver.prototype.send = async function send({ text }) {
   t.session('s1');
   if (t.meta.role) await play.orchestrator?.({ text, tool: (name, args) => world.host.callTool(t, name, args) });
   else if (/write (\S+)/.test(text)) fs.writeFileSync(path.join(t.meta.cwd, /write (\S+)/.exec(text)[1]), 'x\n');
+  if (/build behind/.test(text)) t.item({ id: 'bg', type: 'tool', kind: 'command', title: 'build', status: 'running', background: true });
   t.item({ id: `m-${Math.random()}`, type: 'text', text: 'ok' });
   await t.turnEnded();
 };
@@ -138,6 +139,30 @@ test('a finished session is deleted without a question and told about; work that
   assert.doesNotMatch(asked.at(-1).detail, /not finished, or/);
   assert.equal(has(kept), true);
   await set({ ultra: true });
+});
+
+test('a finished turn whose command still runs in the background is not finished: deleting it asks', async () => {
+  const root = repo('behind');
+  const id = await finished(root, 'Builds', 'build behind');
+  const t = world.get(id);
+  const ask = () => asks(user('delete_thread', { thread: id }));
+  assert.equal(t.status, 'idle');
+  assert.equal(await ask(), 'asked');
+  assert.equal(await asks(event('delete_thread', { thread: id }, of(id))), 'asked', 'in an event turn');
+  assert.deepEqual([has(id), t.items.get('bg').status], [true, 'running']);
+  t.item({ id: 'bg', status: 'done' });
+  assert.equal(await ask(), 'asked', 'the agent is about to take it up');
+  t.turnStarted();
+  await t.turnEnded();
+  await until(() => o.fleet.locate(id).thread.doneAt === t.meta.doneAt);
+
+  // A host too old to say so: an open process may have something running.
+  const { summary } = t;
+  t.summary = () => ({ ...summary.call(t), background: undefined });
+  assert.equal(await ask(), 'asked', 'not known');
+  delete t.summary;
+  assert.equal(await ask(), 'done');
+  assert.equal(has(id), false);
 });
 
 test('an event goes on with what you asked for in its project, and with nothing else', async () => {

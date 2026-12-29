@@ -154,6 +154,11 @@ export class AntigravityDriver {
     return [...this.subs.keys()].some((id) => this.thread.items.get(id)?.status === 'running');
   }
 
+  /** A daemon's call is over at once, and nothing tells when the daemon ends: it may run as long as this process. */
+  get background() {
+    return Boolean(this.daemon);
+  }
+
   // --- what it asks ------------------------------------------------------------------
 
   async onRequest(method, p) {
@@ -260,6 +265,7 @@ export class AntigravityDriver {
     const step = describe(tool);
     const out = outputOf(tool);
     const failed = /^Command exited with code [1-9]/.test(out.raw);
+    if (input.IsDaemon && status === 'done' && !failed) this.daemon = true;
     t.item({ id: u.toolCallId, type: 'tool', status: failed && status === 'done' ? 'error' : status, name, ...step, ...(step.patch ? count(step.patch) : {}), ...(status !== 'running' && step.kind !== 'read' && step.kind !== 'edit' ? { output: out.text || undefined } : {}), background: input.IsDaemon || undefined });
   }
 
