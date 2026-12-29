@@ -27,7 +27,12 @@ export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids
 // else you say about it leads to a question. What is not understood never
 // deploys by itself.
 const DEPLOY = /\b(?:re)?deploy\w*/;
-const GO_LIVE = /\bausliefer\w*|\bausrollen\b|\broll(?:ing)? (?:\w+ )?out\b|\bveröffentlich\w*|\bpublish\w*|\breleas(?:e|ing)\b(?! notes)|\b(?:go|going|put|take|bring)\b.*\blive\b|\blive (?:gehen|bringen|stellen|schalten|nehmen|setzen)\b|\bto production\b|\bin produktion (?:bringen|nehmen|geben|stellen)\b/;
+// "live" as what becomes of it ("make it live", "push the new version live now"), not as a word for a thing ("the live chart").
+const LIVE_END = String.raw`\blive\b(?=\W*$|\s*[.,;:!?)]|\s+(?:yet|now|today|tonight|tomorrow|already|again|anywhere|before|until|till|unless|without|by|for|on|in|at|to|when|if|once|after|and|or|nor|please|und|oder|bitte|machen|pushen|schieben|spielen|sein|sehen|haben|werden|gemacht|gepusht|geschoben|gespielt)\b)`;
+const TO_LIVE = String.raw`\b(?:mak(?:e|es|ing)|made|push(?:es|ed|ing)?|get(?:s|ting)?|got|set(?:s|ting)?|turn(?:s|ed|ing)?|switch(?:es|ed|ing)?|send(?:s|ing)?|sent|mov(?:e|es|ed|ing)|ship(?:s|ped|ping)?|roll(?:s|ed|ing)?|launch(?:es|ed|ing)?|mach(?:e|st|t)?|push(?:e|st|t)|schieb(?:e|st|t)?|spiel(?:e|st|t)?|schalt(?:e|est|et)?|stell(?:e|st|t)?|setz(?:e|t)?|bring(?:e|st|t)?|nimm|nehme)`;
+const THAT = String.raw`(?:it|this|that|them|these|those|everything|anything|all|es|das|dies|sie|ihn|alles|(?:the|this|that|these|any|my|our|die|der|den|das|diese\w*)(?: [\w-]+){1,3})`;
+const MAKE_LIVE = new RegExp(`${TO_LIVE} ${THAT}(?: (?:to|be|go|right|straight|directly|jetzt|gleich|direkt|sofort|bitte|noch|nicht|schon|mal|erst|einfach|dann|danach))* ${LIVE_END}`);
+const GO_LIVE = new RegExp(`${MAKE_LIVE.source}|${/\bausliefer\w*|\bausrollen\b|\broll(?:ing)? (?:\w+ )?out\b|\bveröffentlich\w*|\bpublish\w*|\breleas(?:e|ing)\b(?! notes)|\b(?:go|going|put|take|bring)\b.*\blive\b|\blive (?:gehen|bringen|stellen|schalten|nehmen|setzen)\b|\bto production\b|\bin produktion (?:bringen|nehmen|geben|stellen)\b/.source}`);
 const ANY_DEPLOY = /deploy/;
 const ANY_LIVE = new RegExp(
   [
@@ -48,7 +53,7 @@ const ANY_LIVE = new RegExp(
 // The "no" after the verb: "rolle das noch nicht aus", "ausgeliefert wird es nicht".
 const LIVE_NOT = /\b(?:veröffentliche?|release|publishe?|(?:liefere?|rolle?)(?=.*\baus\b))(?: (?:das|dies\w*|es|sie|ihn|die|den|bitte|noch|mal|jetzt|erstmal|auf keinen fall))* (?:nicht|nie|niemals|nichts)\b|\b(?:ausgeliefert|ausgerollt|veröffentlicht|gereleas\w+) (?:wird|werden|soll\w*|darf|dürfen)\b.*\b(?:nicht|nichts|nie|niemals|später)\b/;
 const NOT_DEPLOY = new RegExp(`${NOT.source}|\\b(?:avoid|skip|leave|wait|later|hold off|refrain|warte|später|verzichte\\w*)\\b|\\bich\\b.*\\bselb(?:st|er)\\b|\\bmyself\\b|\\bnichts\\b|\\b(?:cannot|dont|neither|nor|nothing|nobody|weder|niemand|keinesfalls)\\b|\\b(?:must|should|shall|need)n'?t\\b|\\b(?:can|won|is|are)'t\\b`);
-const mentions = (p) => ANY_DEPLOY.test(p) || ANY_LIVE.test(p) || /\b(?:nicht|not) (?:live|online)\b/.test(p);
+const mentions = (p) => ANY_DEPLOY.test(p) || ANY_LIVE.test(p) || /\b(?:nicht|not) (?:live|online)\b/.test(p) || (NEVER_LIVE.test(p) && FORBIDS.test(p.replace(TELLS, ' ')));
 /** A "no" that forbids something, and with it all that follows in its list. */
 const FORBIDS = new RegExp(`${NOT.source}|\\b(?:avoid|refrain|dont|neither|nor|nothing|nichts|weder|keinesfalls|cannot|forbidden|prohibited|verboten|untersagt|tabu|vermeide\\w*|unterlass\\w*|verzichte\\w*|nein)\\b|\\b(?:must|should|shall|can|may|need)n'?t\\b`);
 /** A "no" that only tells how things are: "the login does not work, fix it". */
@@ -67,6 +72,21 @@ const FIRST = /\b(?:first|before\w*|until|vorher|davor|zuvor|bevor|ehe|erst|zuer
 const YOUR_YES = /\b(?:my|our) (?:\w+ )?(?:ok(?:ay)?|approval|permission|yes|confirmation|consent|go|go-ahead|sign-?off)\b|\b(?:mein\w*|unser\w*) (?:\w+ )?(?:ok(?:ay)?|freigabe|zustimmung|erlaubnis|bestätigung|einverständnis|go|ja)\b/;
 /** Somebody or something has a say in it. */
 const TERMS = /\b(?:i|me|my|we|us|our|ich|mir|mich|mein\w*|wir|uns|unser\w*|first|erst|vorher|zuerst|zuvor|before|bevor|ehe|until|till|bis|unless|except|außer|only|nur|ask\w*|frag\w*|nachfrag\w*|rückfrag\w*|rücksprache|confirm\w*|bestätig\w*|approv\w*|freigabe|freigeben|freigegeben|permission|erlaubnis|zustimmung|manual\w*|manuell|abstimm\w*|abgestimmt|hold|stop|stopp|halt)\b/;
+/** What is live, or a way of going there that ANY_LIVE does not know: only together with a "no" it says something about deploying. */
+const NEAR_LIVE = new RegExp(`${LIVE_END}|${/\blive[ -]?(?:site|servers?|systeme?|version|environment|instance|app|page|umgebung|seite|betrieb)\b|\b(?:production|produktion|produktiv\w*|prod)\b|\b(?:launch|upload|install|activate|enable)\w* (?:it|this|that|them|anything|everything)\b|\b(?:on|onto|to) the servers?\b|\bauf (?:den|dem|die) servern?\b|\b(?:to|for) (?:the |our |my )?(?:users|customers|public)\b|\b(?:hochladen|hochgeladen|hochzuladen|einspielen|eingespielt|einzuspielen|freischalten|freigeschaltet|freizuschalten)\b/.source}`);
+/** Keeping away from something is a "no" as well. */
+const AWAY = /\b(?:keep\w*|leave|hands off|stay away|off limits|finger weg|lass\w*|bleibt?|bleiben)\b/;
+const barsLive = (t, above) => {
+  const pieces = t.replace(THINGS, (m) => (/^(?:on|in|auf)\b/.test(m) && (FORBIDS.test(t.replace(TELLS, ' ')) || AWAY.test(t)) ? m : ' ')).split(/[,;]|\b(?:but|aber|then|dann)\b/);
+  return pieces.some((p, i) => {
+    if (!NEAR_LIVE.test(p)) return false;
+    if (above && FORBIDS.test(above.replace(TELLS, ' '))) return true;
+    const bars = (q) => FORBIDS.test(q.replace(TELLS, ' ')) || AWAY.test(q);
+    return bars(p) || (OR.test(` ${p}`) && pieces.slice(0, i).some(bars));
+  });
+};
+/** "I don't want it live", "das will ich nicht gleich live": whatever the verb is. */
+const NEVER_LIVE = new RegExp(`\\b(?:want|need|have|see|let|will|möchte|soll\\w*|darf|dürfen|muss)\\b.*${LIVE_END}`);
 /** A thing with deploying in its name, and where something happens: no word about what to do. */
 const THINGS = /\b(?:deploy(?:ment)?|publish|release|rollout)[ -]?(?:scripts?|skripte?|buttons?|knopf|page|seite|logs?|tests?|notes|dialog|menu|menü)\b|\b(?:released|published|deployed|veröffentlichte\w*|ausgelieferte\w*) (?:version|package|app|page|site|paket|seite)\b|\brollout page\b|\b(?:on|in|auf)(?: der| the)? (?:production|produktion|prod)\b/g;
 /** All a clear go-ahead is made of, besides the words for deploying. */
@@ -78,7 +98,7 @@ const PLAIN = new Set(
   fertig erledigt bereit works work working funktioniert geht klappt läuft tests test checks pass passes passed passing green grün durch bestanden bestehen
   checked verified tested geprüft getestet merge merged mergen merge gemergt gemerged push pushed pushe pushen gepusht commit committe committen
   yourself automatically automatisch by itself on its own von allein alleine selbstständig server mach make sure
-  release released rolle roll rolled out aus liefere liefer ausliefern ausgeliefert ausrollen ausgerollt live bring bringe bringen gebracht go going put take
+  release released rolle roll rolled out aus liefere liefer ausliefern ausgeliefert ausrollen ausgerollt live bring bringe bringen gebracht go going put take get set
   gehen stellen stelle schalten schalte nehmen nimm setzen setze gestellt geschaltet genommen production produktion prod publish published veröffentliche npm yarn pnpm bun run
   veröffentlichen veröffentlicht ship online`.split(/\s+/),
 );
@@ -138,7 +158,13 @@ const cleaned = (text) =>
     .replace(/\bi(?:'d| would)? (?:want|like)(?: you)? to\b|\bich (?:will|möchte), dass du\b/g, ' ');
 
 /** One sentence: 'no', 'ask', 'unclear' or null. */
-function readSentence({ text, head, barred }) {
+function readSentence(sentence) {
+  const how = readDeploy(sentence);
+  if (how) return how;
+  // Not understood, but a "no" near what is live: you are asked.
+  return barsLive(cleaned(sentence.text), sentence.head ? cleaned(sentence.head) : '') ? 'unclear' : null;
+}
+function readDeploy({ text, head, barred }) {
   const raw = lower(text);
   if (mentions(raw) || (head && mentions(lower(head)))) {
     const whole = head ? `${lower(head)} ${raw}` : raw;
@@ -152,7 +178,7 @@ function readSentence({ text, head, barred }) {
   if (/\b(?:everything|anything|all|alles) (?:except|außer|bis auf)\b.*(?:deploy|live|releas|publish|ausliefer|ausroll|veröffentlich)/.test(t)) return 'no';
   if (/\bdeploy\w*\b[^,]*\b(?:forbidden|prohibited|verboten|untersagt|tabu|off limits|nein)\b|\b(?:forbidden|prohibited|verboten|untersagt|tabu|nein)\b.*\bdeploy/.test(t)) return 'no';
 
-  const negated = (p) => /\bnicht (?:live|online)\b/.test(p) || LIVE_NOT.test(p) || (ANY_DEPLOY.test(p) && NOT_DEPLOY.test(p)) || [...p.matchAll(new RegExp(ANY_LIVE, 'g'))].some((m) => NOT_DEPLOY.test(p.slice(0, m.index)));
+  const negated = (p) => (NEVER_LIVE.test(p) && FORBIDS.test(p.replace(TELLS, ' '))) || /\bnicht (?:live|online)\b/.test(p) || LIVE_NOT.test(p) || NOT_DEPLOY.test(MAKE_LIVE.exec(p)?.[0] ?? '') || (ANY_DEPLOY.test(p) && NOT_DEPLOY.test(p)) || [...p.matchAll(new RegExp(ANY_LIVE, 'g'))].some((m) => NOT_DEPLOY.test(p.slice(0, m.index)));
   let doubt = barred;
   if (above && FORBIDS.test(above.replace(TELLS, ' '))) return 'no'; // a point below "Do not:"
   for (const part of t.split(/\b(?:aber|but|then|dann|danach|afterwards)\b/)) {

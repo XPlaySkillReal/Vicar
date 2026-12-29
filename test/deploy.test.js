@@ -211,6 +211,84 @@ test('defects you accepted, and what lies in the folder unchecked, do not go liv
   assert.equal(live().length, 2, 'it is live with your yes: not asked again');
 });
 
+/** A job with two parts that do not depend on each other: the second never gets done, and you leave it out. */
+const partly = async (title, root) => {
+  conduct(title, root);
+  const { orchestrator } = play;
+  const parts = ['one', 'two'].map((p) => ({ title: `${title} ${p}`, prompt: `part ${p}`, criteria: [`${p} is there`] }));
+  const lost = new Set();
+  let heard = '';
+  play.orchestrator = async (o) => {
+    if (/User: go/.test(o.text)) return void assert.equal((await o.tool('job', { title, goal: 'both', criteria: ['both are there'], folder: root, items: parts })).ok, true);
+    if (/All parts of job/.test(o.text)) heard = o.text;
+    return orchestrator(o);
+  };
+  play.worker = async ({ text, t, put: write }) => {
+    if (/part two/.test(text)) lost.add(t);
+    if (lost.has(t)) return void (await t.turnEnded({ state: 'error', error: 'no way on' }));
+    write(`${title}.txt`, 'one\n');
+  };
+  await say('go');
+  await pick(await wait(title, 'stuck', (j) => j?.needs.find((n) => n.kind === 'stuck')), /^Leave it out$/);
+  return () => heard;
+};
+
+test('a part you left out keeps the rest from going live by itself, also with the next job', async () => {
+  const { root, live } = repo('partly');
+  const heard = await partly('Partly', root);
+  let n = await need('Partly', /Deploy it\?/);
+  assert.match(n.detail, /Not finished, and left out by you: “Partly two”/);
+  assert.match(heard(), /Left out by the user[^\n]*"Partly two"/);
+  assert.equal(fs.existsSync(path.join(root, 'Partly.txt')), true, 'what passed is merged');
+  assert.deepEqual(live(), []);
+  // Not decided yet: the next job lies on top and names it.
+  conduct('Upon', root);
+  await say('go');
+  const upon = await need('Upon', /Deploy it\?/);
+  assert.match(upon.detail, /“Partly” \(\w{8}\): a part of its job was left out/);
+  assert.deepEqual(live(), []);
+  await pick(upon, /Not this time/);
+  await over('Upon');
+  n = await need('Partly', /Deploy it\?/);
+  await pick(n, /Not this time/);
+  assert.match((await over('Partly')).deployed, /Not deployed/);
+  assert.deepEqual(live(), []);
+});
+
+test('a part you left out leads to a question before a push that deploys', async () => {
+  const flow = '.github/workflows/site.yml';
+  const { root, there } = repo('partly-push', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });
+  const old = there();
+  await partly('Partly push', root);
+  const n = await wait('Partly push', 'push', (j) => j?.needs.find((x) => x.kind === 'push'));
+  assert.match(n.detail, /sets off a deployment[\s\S]*left out by you: “Partly push two”/);
+  assert.equal(there(), old);
+  await pick(n, /Leave it unpushed/);
+  await over('Partly push');
+  assert.equal(there(), old);
+});
+
+test('"don’t make it live" holds the job when the orchestrator misses it, also said later', async () => {
+  const { root, live } = repo('other-words');
+  conduct('Worded', root);
+  await say("go, but don't make it live");
+  assert.match((await over('Worded')).deployed, /Not deployed, as you wanted/);
+  const later = repo('other-words-later');
+  let go;
+  const met = new Promise((resolve) => (go = resolve));
+  conduct('Worded later', later.root);
+  play.reviewer = async (o) => (await met, verdict('met')(o));
+  await say('go');
+  await wait('Worded later', 'being checked', (j) => j?.items[0].state === 'checking');
+  await say("don't push it live");
+  go();
+  const n = await need('Worded later', /Deploy it\?/);
+  assert.match(n.detail, /“don't push it live”/);
+  await pick(n, /Not this time/);
+  await over('Worded later');
+  assert.deepEqual([live(), later.live()], [[], []]);
+});
+
 test('work you held back does not go live with the next job, also when its job is gone from the list', async () => {
   const { root, live } = repo('below');
   conduct('Held', root);
@@ -1036,6 +1114,18 @@ test('a no carries over commas and lists, a condition leads to a question, and o
   };
   for (const [how, list] of Object.entries(said)) for (const t of list) assert.equal(aboutDeploy(t)?.how ?? 'ok', how, String(t));
   assert.deepEqual([...said.no, ...said.ask, ...said.unclear].filter(wantsDeploy), []);
+});
+
+test('a no is found in other words for going live, and one about what is live leads to a question', () => {
+  const said = {
+    no: ["Fix it, but don't make it live","don't push it live","Don’t make this live yet","do not make the new version live","never set it live","fix it without making it live","it must not be made live","Do not merge, push or make it live","Do not:\n- touch the tests\n- make it live","don't get it live today","don't switch it live","don't turn this live","don't send it live","I don't want it live","I do not want this to be live yet","mach das nicht gleich live","Mach es noch nicht live","Bitte nicht live machen","nicht live pushen","push das nicht live","schalte es nicht sofort live","das soll nicht gleich live","schieb es noch nicht live","don't launch it live","don't let it go live","dont make it live","you shouldn't push it live","don't push anything live","don't push the change live"],
+    ask: ["don't make it live until I say so","make it live, but ask me first","don't push it live without my ok","frag mich, bevor du es live machst"],
+    unclear: ["leave production alone","Don't touch the live site","keep it off the live server","don't launch it","don't upload it","Nicht einspielen","don't put it on the server","spiel es nicht auf den Server","Produktion bleibt unberührt","don't touch production","nicht hochladen","Do not:\n- touch production","keep it away from the customers, don't give it to users"],
+    ok: ["make it live","fix it and push it live","The live chart does not load, fix it","don't break the live preview","make the live preview faster","make the counter red","push it","Fix the crash in production","the login does not work on the live site, fix it","leave the tests alone","Do not change the colours of the live view","Der Live-Chart soll nicht flackern","mach es fertig und mach es live","the upload does not work","where do the users live?","push it live without asking","Der Server startet nicht","Lass die Tests in Ruhe","don't use red. Make it live."],
+  };
+  for (const [how, list] of Object.entries(said)) for (const t of list) assert.equal(aboutDeploy(t)?.how ?? 'ok', how, t);
+  assert.deepEqual([...said.no, ...said.ask, ...said.unclear].filter(wantsDeploy), []);
+  assert.deepEqual(['make it live', 'push it live', 'can you make it live?', 'is it live?'].map(wantsDeploy), [true, true, true, false]);
 });
 
 test('outside of a job, and with Ultra off, a deployment asks as before', () => {

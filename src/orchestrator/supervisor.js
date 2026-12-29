@@ -19,7 +19,7 @@
 // for as long as it takes; whatever does not depend on it goes on.
 
 import { EventEmitter } from 'node:events';
-import { chainOf, criteriaOf, isDeploying, line, publicJob, stateOf, tipsOf } from './jobs.js';
+import { chainOf, criteriaOf, isDeploying, leftOut, line, publicJob, stateOf, tipsOf } from './jobs.js';
 import { askedOfYou, judge, pathsOf, reallyInside } from './approvals.js';
 import { snapshot } from './verify.js';
 import { Tidy } from './tidy.js';
@@ -545,7 +545,8 @@ export class Supervisor extends EventEmitter {
       const e = i.evidence ?? {};
       return `- ${i.title} (thread ${i.thread}): ${e.accepted ? 'accepted by the user with open defects' : 'checked'}, ${e.files === null ? 'no git' : e.files ? `${e.files} files changed` : 'NO files changed'}, ${e.checks?.length ? `${e.checks.length} checks passed` : 'no test run'}, ${e.reviewers?.length ? `reviewed by ${e.reviewers.map((r) => r.agent).join(' and ')}` : 'not reviewed'}${(e.notes ?? []).filter((n) => n.startsWith('remark:')).map((n) => `. The reviewer remarks: ${line(n.slice(7), 400)}`).join('')}`;
     });
-    return `[Vicar event] All parts of job ${job.id} "${job.title}" are checked:\n${about.join('\n')}\nCompare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged, pushed or deployed, and the assumptions. Vicar does and adds that after your summary. Only if an assumption turned out wrong, say so.`;
+    const without = leftOut(job);
+    return `[Vicar event] All parts of job ${job.id} "${job.title}"${without.length ? ' that the user did not leave out' : ''} are checked:\n${about.join('\n')}\n${without.length ? `Left out by the user, so not finished and not in the result: ${without.map((t) => `"${t}"`).join(', ')}. Say so in the summary, and do not add them again by yourself.\n` : ''}Compare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged, pushed or deployed, and the assumptions. Vicar does and adds that after your summary. Only if an assumption turned out wrong, say so.`;
   }
 
   /** For the tool finish_job, and by itself when the orchestrator cannot. Gives what happened, in words for the orchestrator. */
@@ -653,7 +654,7 @@ export class Supervisor extends EventEmitter {
     if (r.merged) {
       const { evidence } = item;
       // `before`: the project before the job. Not the state before this merge: you may have merged a part of it by hand already.
-      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, before: job.base ?? copy.base, ...(r.byHand ? { since: copy.base } : {}), root: copy.root, trusted: this.trusted(job, item), at: Date.now() };
+      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, before: job.base ?? copy.base, ...(r.byHand ? { since: copy.base } : {}), root: copy.root, trusted: this.trusted(job, item), without: leftOut(job), at: Date.now() };
       this.jobs.save();
       return this.push(job);
     }

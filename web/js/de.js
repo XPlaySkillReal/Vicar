@@ -1528,6 +1528,8 @@ export default {
   "It holds changes that are not committed:": "Er enthält Änderungen, die nicht committet sind:",
   "Earlier work that was kept from going live would go along:": "Frühere Arbeit, die nicht live gehen sollte, ginge mit:",
   "Earlier work that you did not want pushed would go along:": "Frühere Arbeit, die du nicht gepusht haben wolltest, ginge mit:",
+  "Not finished, and left out by you:": "Nicht fertig und von dir weggelassen:",
+  "a part of its job was left out": "ein Teil seines Auftrags wurde weggelassen",
   "not everything in it passed its check": "nicht alles darin hat die Prüfung bestanden",
   "you did not want it deployed": "du wolltest sie nicht deployt haben",
   "its job was stopped before it was deployed": "ihr Auftrag wurde vor dem Deployment gestoppt",

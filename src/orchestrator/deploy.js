@@ -21,7 +21,7 @@
 // middle, finds the job again and goes on looking.
 
 import crypto from 'node:crypto';
-import { isDeploying, isHeld, tipsOf } from './jobs.js';
+import { isDeploying, isHeld, leftOut, tipsOf } from './jobs.js';
 import { ACTIONS_FILE, isPlain, parseDeploy } from '../fleet/actions.js';
 import { GIT, MARK, SAFE_GIT, askGit, lookOnly } from '../fleet/changes.js';
 import { GH, hidden } from '../fleet/publish.js';
@@ -260,6 +260,7 @@ export class Deployer {
       isHeld(job) ? tr('You do not want it deployed.') : null,
       job.said ? `${job.said.asked ? tr('You said:') : tr('You said meanwhile:')} “${job.said.text}”` : null,
       ...(job.unclear ?? []).map((u) => `${tr('You said meanwhile:')} “${u.text}”`),
+      leftOut(job).length ? `${tr('Not finished, and left out by you:')} ${leftOut(job).map((t) => `“${t}”`).join(', ')}` : null,
       whyKept(kept),
       this.ultra.jobs.unsure(job) ? tr('Vicar’s list of jobs was damaged. It does not know whether earlier work here was to be kept from going live.') : null,
     ].filter(Boolean);
@@ -735,7 +736,7 @@ const threadOf = (job) => tipsOf(job).findLast((i) => i.thread)?.thread ?? '';
 
 /** Earlier work that goes live only with your yes, in words for you; '' when there is none. */
 function whyKept(kept) {
-  const why = { open: tr('not everything in it passed its check'), held: tr('you did not want it deployed'), stopped: tr('its job was stopped before it was deployed'), asked: tr('whether to deploy it is still a question to you') };
+  const why = { open: tr('not everything in it passed its check'), held: tr('you did not want it deployed'), stopped: tr('its job was stopped before it was deployed'), part: tr('a part of its job was left out'), asked: tr('whether to deploy it is still a question to you') };
   const list = kept.filter((k) => k.why.live).map((k) => `“${k.title}” (${k.merged.commit.slice(0, 8)}): ${why[k.why.live]}`);
   return list.length ? `${tr('Earlier work that was kept from going live would go along:')}\n${list.join('\n')}` : '';
 }

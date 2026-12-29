@@ -51,7 +51,7 @@ No finding asked for this. It was ordered as a part of its own, "Ultra Deploy", 
 
 The deploy command runs with the rights of the host's user, and what the script calls may have been changed by the job, as far as the review let it through.
 
-What still asks or prevents it: work with an accepted defect or without its review, unchecked or uncommitted changes in the folder, earlier work that was kept back, a way that is unclear or that the job changed, and "do not deploy" from the user, which is found by words and can be missed. `"deploy": false` in `.vicar.json` switches it off for a project. A deployment outside of a job asks as before, and Ultra is off by default. All conditions: [security.md](security.md).
+What still asks or prevents it: work with an accepted defect or without its review, a part that was left out, unchecked or uncommitted changes in the folder, earlier work that was kept back, a way that is unclear or that the job changed, and "do not deploy" from the user, which is found by words and can be missed. `"deploy": false` in `.vicar.json` switches it off for a project. A deployment outside of a job asks as before, and Ultra is off by default. All conditions: [security.md](security.md).
 
 To merge the audit without it, nothing of this branch is needed beyond 4e93463; later commits that are not about deployment only steady two tests (9721e6c, f47fcaa).
 

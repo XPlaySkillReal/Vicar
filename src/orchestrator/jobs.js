@@ -4,8 +4,8 @@
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
 //           request, grant: { merge, push, deploy }, hold: { merge, push, deploy }, merged, pushed, deploy (deploy.js), deployed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
-//         base: the project's commit before the first agent began. merged: { into, commit, head, before, since?, root, trusted, at }:
-//         `commit` holds what was checked and nothing else, `before` is the project before the job, `since` where the copy began, if you merged it by hand
+//         base: the project's commit before the first agent began. merged: { into, commit, head, before, since?, root, trusted, without, at }:
+//         `commit` holds what was checked and nothing else, `before` is the project before the job, `since` where the copy began, if you merged it by hand, `without` the titles of the parts you left out
 //         said: what holds it until you are asked. unclear: [{ text, at }], what you said about deploying that is no clear go-ahead; it asks as well
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
@@ -29,9 +29,12 @@ const texts = (list, n, max) => (Array.isArray(list) ? list : []).map((t) => lin
 /** Whether you do not want it deployed. What you wrote counts, also when the orchestrator missed it. */
 export const isHeld = (job) => job.hold?.deploy ?? forbidsDeploy(job.request);
 
+/** Parts of the job that you left out: they never passed, and are missing in what is merged. Bringing parts together is none, it is done anew. */
+export const leftOut = (job) => job.merged?.without ?? (job.items ?? []).filter((i) => i.state === 'stopped' && i.kind !== 'integrate' && i.kind !== 'update').map((i) => i.title);
+
 /**
  * Why merged work was kept back, until it went live or out all the same:
- * { live: 'open' | 'held' | 'stopped' | 'asked' | null, push }. The next job in the
+ * { live: 'open' | 'held' | 'stopped' | 'part' | 'asked' | null, push }. The next job in the
  * project is merged on top of it and would take it along.
  */
 export function keptBack(job) {
@@ -39,7 +42,7 @@ export function keptBack(job) {
   if (!merged || merged.live) return { live: null, push: false };
   const asked = !job.over && job.needs?.some((n) => n.data?.choices?.some((c) => c.do === 'grant')); // you have not decided yet
   return {
-    live: !merged.trusted ? 'open' : isHeld(job) || job.said || job.unclear?.length ? 'held' : job.over === 'stopped' ? 'stopped' : asked ? 'asked' : null,
+    live: !merged.trusted ? 'open' : isHeld(job) || job.said || job.unclear?.length ? 'held' : job.over === 'stopped' ? 'stopped' : leftOut(job).length ? 'part' : asked ? 'asked' : null,
     push: Boolean(job.hold?.push) && !job.pushed && !merged.out,
   };
 }
