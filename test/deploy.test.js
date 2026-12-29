@@ -72,7 +72,8 @@ const conduct = (title, folder, { finish = {}, ...more } = {}) => {
 };
 const boot = async () => (await v.api('GET', '/api/bootstrap')).body;
 const job = async (title) => (await boot()).ultra.jobs.find((j) => j.title === title);
-const wait = (title, what, fn) => until(async () => fn(await job(title)), 12_000).catch(async (err) => assert.fail(`${title}, ${what}: ${err.message}: ${JSON.stringify(await job(title))}`));
+// Long, since a whole job on a busy machine took more than 12 s; it ends as soon as it is there.
+const wait = (title, what, fn) => until(async () => fn(await job(title)), 30_000).catch(async (err) => assert.fail(`${title}, ${what}: ${err.message}: ${JSON.stringify(await job(title))}`));
 const over = (title) => wait(title, 'over', (j) => (j?.state === 'done' ? j : null));
 const need = (title, re) => wait(title, `asks ${re}`, (j) => j?.needs.find((n) => n.kind === 'deploy' && re.test(n.title)));
 const pick = async (n, re) => {
