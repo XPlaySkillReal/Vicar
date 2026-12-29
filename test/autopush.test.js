@@ -215,7 +215,8 @@ test('while an agent works the orchestrator looks whether it is on the right way
   };
   conduct('Course', root);
   await say('go');
-  const text = await until(() => seen.find((s) => /Is it on the right way/.test(s)), 8000);
+  // About this agent: on a busy machine one of an earlier job was looked at, too.
+  const text = await until(() => seen.find((s) => /The agent of "Course a"[\s\S]*Is it on the right way/.test(s)), 8000);
   assert.match(text, /> - I rewrite everything\./);
   release();
   await over('Course');
