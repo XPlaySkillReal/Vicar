@@ -16,6 +16,7 @@ import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
 import { describeState, stateOf } from './jobs.js';
 import { routineGit } from './approvals.js';
+import { FOLLOW_RULES } from './scope.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
@@ -184,6 +185,9 @@ const notResting = (ctx, session) => {
   if (ctx.turnKind !== 'user' && ctx.ultra?.resting(session)) throw new Error(RESTS);
 };
 
+/** A task given without asking you carries its limits with it. */
+const taskText = (words, ctx) => (ctx.follow ? `${words}\n\n${FOLLOW_RULES}` : words);
+
 const flat = (t, n) => {
   const s = String(t ?? '').replace(/\n{3,}/g, '\n\n').trim();
   return s.length > n ? `${s.slice(0, n)} …` : s;
@@ -272,11 +276,11 @@ const IMPL = {
     if (cold) return notSent(cold);
     const deliver = async (words) => {
       await ctx.worktrees?.restore(machine, s.cwd);
-      const { text, note, files } = await withFiles(words, args.attachments, ctx.attachments, machine, s.cwd);
+      const { text, note, files } = await withFiles(taskText(words, ctx), args.attachments, ctx.attachments, machine, s.cwd);
       // Before the message: the agent may be done by the time the call returns.
       const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt });
       try {
-        ctx.ultra?.wrote(s.id, { yours: ctx.turnKind === 'user' || Boolean(ctx.confirmed) });
+        ctx.ultra?.wrote(s.id, { yours: ctx.turnKind === 'user' || (Boolean(ctx.confirmed) && !ctx.follow) });
         const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
         if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
         if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
@@ -351,7 +355,7 @@ const IMPL = {
     let task = null;
     const origin = ctx.origin ?? 'orchestrator';
     try {
-      const { text, files } = await withFiles(words, input.attachments, attachments, machine, cwd);
+      const { text, files } = await withFiles(words.trim() ? taskText(words, ctx) : words, input.attachments, attachments, machine, cwd);
       t = await machine.call('thread.create', {
         agent,
         cwd,
@@ -439,7 +443,11 @@ const IMPL = {
 
   async delete_thread({ thread }, ctx) {
     const { machine, session: s, thread: t } = ctx.fleet.resolve(thread);
-    return `Deleted ${labelOf(s)}. ${worktreeNote(await removeThread(ctx, { machine, thread: t, id: s.id }))}`.trim();
+    const keepCopy = Boolean(ctx.unasked && t.copy && ctx.worktrees?.of(machine.id, t.copy.path)?.keep);
+    const note = worktreeNote(await removeThread(ctx, { machine, thread: t, id: s.id, keepCopy }));
+    // Said by Vicar itself, whatever the orchestrator writes.
+    if (ctx.unasked) ctx.ultra.progress([tr('Deleted without asking, since it was finished: {title}.', { title: labelOf(s) }), note].filter(Boolean).join(' '));
+    return `Deleted ${labelOf(s)}. ${note}`.trim();
   },
 
   async rename_thread({ thread, title }, { fleet }) {
@@ -504,7 +512,7 @@ const IMPL = {
       if (Object.keys(input).length) throw new Error('Say in run what to do then.');
       return plans.list().map((p) => `${p.id} | ${plans.when(p)} | ${p.command}${p.who ? ` ${p.who}` : ''}: ${p.what.slice(0, 100)}`).join('\n') || 'No plans.';
     }
-    const p = plans.add(checkPlan(input, ctx));
+    const p = plans.add({ ...(ctx.plan ?? checkPlan(input, ctx)), ...(ctx.from ? { from: ctx.from } : {}), ...(ctx.follow ? { follow: true } : {}) });
     return `Planned (${p.id}): ${plans.when(p)}.`;
   },
 
@@ -513,7 +521,10 @@ const IMPL = {
     const user = ctx.turnKind === 'user';
     const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, need, answer, defects, stop } = input;
     if (need !== undefined) {
-      if (!user) throw new Error('Only the user can decide that, in a message of theirs.');
+      if (!user) {
+        if (!(await ultra.retry(need))) throw new Error('That is no longer open, or only the user can decide it now.');
+        return 'It is tried again. Vicar has told the user.';
+      }
       if (answer === undefined) throw new Error('answer is missing.');
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
@@ -710,11 +721,16 @@ function describeRisk(name, input, ctx) {
     case 'interrupt_thread':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
     case 'delete_thread':
-      return { title: tr('Delete {label}', { label }), detail: tr('Its conversation is deleted, too.') };
+      return { title: tr('Delete {label}', { label }), detail: [tr('Its conversation is deleted, too.'), ctx.ultra?.enabled ? tr('You are asked because it is not finished, or because not everything it changed is committed and merged for sure.') : ''].filter(Boolean).join(' ') };
     case 'automate': {
       const p = checkPlan(input, ctx);
       return { title: tr('Plan “{command}”, {when}', { command: tr(p.command), when: ctx.plans.when(p) }), detail: [p.who, p.what].filter(Boolean).join('\n') };
     }
+    case 'job':
+      return {
+        title: tr('Add work to the job “{title}”', { title: ctx.ultra?.jobs.get(input.id)?.title ?? input.id }),
+        detail: [...(input.items ?? []).map((i) => `${i.title ?? ''}\n${i.prompt ?? ''}`.trim()), ...(input.assumptions ?? [])].join('\n\n'),
+      };
     case 'run_command':
       return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.folder}$ ${input.command}` };
     default:
@@ -749,22 +765,51 @@ export class ToolRunner {
 
   async run(name, input, hooks = {}) {
     let args;
+    let plan = null; // as it will run: with the machine and the thread it means
     try {
       if (!Object.hasOwn(IMPL, name)) throw new Error(`Unknown tool ${name}`);
       args = checkInput(name, input);
-      if (name === 'automate' && args.run && args.cancel === undefined) checkPlan(args, this.ctx);
+      if (name === 'automate' && args.run && args.cancel === undefined) plan = checkPlan(args, this.ctx);
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
     }
     const turn = { kind: hooks.turnKind, askedBefore: (a) => this.askedBefore(a, hooks.turnAt), reports: (ref) => this.isAbout(ref, hooks.sessions), ultra: Boolean(this.ctx.ultra?.enabled), routine: (i) => this.isRoutine(i, hooks.turnText), job: hooks.job ? this.ctx.ultra?.context(hooks.job) : null };
+    const { ultra } = this.ctx;
+    const scope = turn.ultra ? ultra.scope : null;
+    // What the events of this turn are about; a job's are about its project.
+    const job = turn.job && ultra.jobs?.get(turn.job.id);
+    const about = turn.kind !== 'event' ? null : hooks.job ? (job ? [{ places: [{ machineId: job.machineId, cwd: job.cwd }], job: job.id }] : null) : hooks.about;
+    if (scope) {
+      turn.reachesJob = (id) => scope.reachesJob(id, about);
+      turn.mayRetry = (i) => this.mayRetry(i, turn, about);
+    }
+    // Judged is what will run, not what was written: a plan may name its machine only in a condition.
+    const call = plan ? { ...args, run: plan.run } : args;
     const note = (outcome, text, confirmed) => this.ctx.audit?.note({ turn: turn.kind, tool: name, input: args, outcome, text, confirmed });
     // `approved`: a plan, whose command you agreed to when it was made.
-    const verdict = hooks.approved ? null : decide(name, args, turn);
+    let verdict = hooks.approved ? null : decide(name, args, turn);
+    let follows = null;
+    // No question about it either: you were told, and it is yours to bring up.
+    if (verdict === 'confirm' && turn.kind === 'event' && this.isGivenUp(name, call, job)) verdict = { refuse: RESTS };
+    if (verdict === 'confirm' && scope) {
+      // In doubt, and when it cannot be found out, you are asked.
+      if (name === 'delete_thread') turn.disposable = await this.isDisposable(args.thread, turn, about).catch(() => false);
+      else if (turn.kind === 'event') follows = await scope.follows(name, call, about).catch(() => null);
+      turn.follows = Boolean(follows);
+      verdict = this.ctx.ultra.enabled ? decide(name, args, turn) : 'confirm';
+    }
+    const yours = turn.kind === 'user' || (turn.kind === 'event' && Boolean(scope?.byUser(about)));
+    // Counted before it runs: of several calls at once none goes beyond the limit.
+    const spent = verdict === null && follows && !yours ? scope.spend(follows) : null;
+    if (verdict === null && follows && !yours && !spent) verdict = 'confirm';
+    // On the machine that was looked at, also when another one connects meanwhile.
+    if (verdict === null && follows && name === 'start_thread') args.machine = follows.machineId;
     if (verdict?.refuse) {
       note('refused', verdict.refuse);
       return { ok: false, text: verdict.refuse };
     }
-    let confirmed = hooks.approved ? 'planned' : undefined;
+    const unasked = verdict === null && Boolean(turn.disposable || turn.follows);
+    let confirmed = hooks.approved ? 'planned' : unasked ? 'ultra' : undefined;
     if (verdict === 'confirm' && turn.job) {
       // Nobody may be there right now: it waits as a decision about that job.
       const ask = describeRisk(name, args, this.ctx);
@@ -784,15 +829,49 @@ export class ToolRunner {
       }
       confirmed = 'yes';
     }
+    const from = !scope || hooks.approved ? null : yours || confirmed === 'yes' ? { by: 'user' } : scope.handOn(about);
     try {
-      const out = await IMPL[name](args, { ...this.ctx, turnKind: turn.kind, turnText: hooks.turnText ?? '', confirmed, signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
+      const out = await IMPL[name](args, { ...this.ctx, unasked, plan: follows && unasked ? plan : null, from, follow: hooks.follow || (unasked && Boolean(turn.follows)), turnKind: turn.kind, turnText: hooks.turnText ?? '', confirmed, signal: hooks.signal, onStarted: hooks.onStarted, onSeen: hooks.onSeen });
       const { text, sent = true } = out && typeof out === 'object' ? out : { text: out };
       note('ok', '', confirmed);
+      if (scope && sent && !hooks.approved && yours) scope.opened(scope.givenOut(name, call));
+      if (!sent) spent?.back();
       return { ok: true, text: String(text), ...(sent ? {} : { sent }) };
     } catch (err) {
+      spent?.back();
       note('error', err.message, confirmed);
       return { ok: false, text: `Error: ${err.message}` };
     }
+  }
+
+  /** Finished, with nothing lost. In a turn you did not start also only where it is about. */
+  async isDisposable(ref, turn, about) {
+    const { ultra, fleet } = this.ctx;
+    const { id } = fleet.resolve(ref).session;
+    const asked = turn.kind === 'user';
+    if (!asked && !(await ultra.scope.follows('delete_thread', { thread: ref }, about))) return false;
+    return ultra.tidy.disposable(id, { asked });
+  }
+
+  /** Whether a call would have work go on that rests with defects: in its own thread, or by another agent in a turn about its job. */
+  isGivenUp(name, args, job) {
+    const { ultra, fleet } = this.ctx;
+    if (!ultra?.enabled) return false;
+    if (name === 'automate') return Boolean(args.run) && this.isGivenUp(args.run.do, args.run.args ?? {}, job);
+    if (!['send_message', 'start_thread', 'implement_plan'].includes(name)) return false;
+    if (args.thread && ultra.resting(safe(() => fleet.resolve(args.thread).session.id))) return true;
+    const root = job && ultra.scope.rootOf(job);
+    return Boolean(root) && job.items.some((i) => i.state === 'gave_up') && ultra.scope.rests({ machineId: job.machineId, root });
+  }
+
+  /** Whether an answer to a decision about a job is only to try again, in a turn that is about it. */
+  mayRetry({ need: needId, answer }, turn, about) {
+    const { ultra } = this.ctx;
+    const found = ultra.jobs.findNeed(needId);
+    if (!found || !ultra.mayRetry(found)) return false;
+    const { job, need } = found;
+    if (String(answer ?? '').trim().toLowerCase() !== need.options[need.retry].toLowerCase()) return false;
+    return turn.job ? turn.job.id === job.id : ultra.scope.has(about, job);
   }
 
   /**

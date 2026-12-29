@@ -320,3 +320,54 @@ test('limits are asked for once at a time, and a failure keeps the last reading'
   const [known] = await agents.limits({ refresh: true });
   assert.deepEqual([asked, known.error, known.limits[0].used, 'asked' in known], [2, 'no answer', 2, false]);
 });
+
+test('claude, agy: what runs on in the background is known after the turn', async () => {
+  const { ClaudeDriver } = await import('../host/src/agents/claude.js');
+  const { AntigravityDriver } = await import('../host/src/agents/antigravity.js');
+  const w = await start('codex');
+  const t = w.thread();
+  const system = (subtype, more) => t.driver.on({ type: 'system', subtype, ...more });
+  const call = (id, name, input, result) => {
+    t.driver.on({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+    return () => t.driver.on({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, tool_use_result: result });
+  };
+  const live = (...tasks) => system('background_tasks_changed', { tasks });
+
+  t.driver = new ClaudeDriver(t, {});
+  // In the order Claude Code 2.1 sends it.
+  let result = call('fg', 'Bash', { command: 'make' });
+  system('task_started', { task_id: 'k0', tool_use_id: 'fg', is_backgrounded: false, task_type: 'local_bash' });
+  system('task_notification', { task_id: 'k0', status: 'completed' });
+  result();
+  await t.turnEnded();
+  assert.equal(t.summary().background, false, 'one in the foreground is over');
+
+  result = call('bg', 'Bash', { command: 'make all', run_in_background: true }, { backgroundTaskId: 'k1' });
+  live({ task_id: 'k1', task_type: 'local_bash' });
+  system('task_started', { task_id: 'k1', tool_use_id: 'bg', is_backgrounded: true, task_type: 'local_bash' });
+  result();
+  await t.turnEnded();
+  assert.deepEqual([t.items.get('bg').status, t.summary().background], ['running', true]);
+  live(); // even if only the item says so, as with a version that sends no list
+  assert.equal(t.summary().background, true);
+  system('task_notification', { task_id: 'k1', status: 'completed' });
+  t.turnStarted();
+  await t.turnEnded();
+  assert.deepEqual([t.items.get('bg').status, t.summary().background], ['done', false]);
+
+  // A monitor's call is over at once; a watcher Claude starts for itself does not count.
+  live({ task_id: 'k2', task_type: 'monitor' }, { task_id: 'k3', ambient: true });
+  assert.equal(t.summary().background, true);
+  live({ task_id: 'k3', ambient: true });
+  assert.equal(t.summary().background, false);
+  t.closeDriver();
+
+  t.driver = new AntigravityDriver(t, {});
+  const command = (toolCallId, more) => t.driver.onTool({ toolCallId, name: 'run_command', kind: 'execute', status: 'completed', rawInput: { CommandLine: 'make', ...more } });
+  command('one', {});
+  assert.equal(t.summary().background, false);
+  command('two', { IsDaemon: true });
+  assert.equal(t.summary().background, true);
+  t.driver = null;
+  w.host.close();
+});

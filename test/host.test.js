@@ -366,7 +366,8 @@ test('a new copy is set up before the agent starts; it hears of a failure', asyn
 test('stopped while it sets up, the next message does it again', async () => {
   const { host, cwd, drivers } = world();
   const { id } = await host.call('thread.create', { agent: 'fake', cwd, setup: [{ name: 'Setup', command: 'echo x >> tries; [ -e go ] || sleep 30', dir: cwd }], text: 'one' });
-  await until(() => fs.existsSync(path.join(cwd, 'tries')));
+  // Its content, not only the file: the shell makes that before it writes.
+  await until(() => fs.existsSync(path.join(cwd, 'tries')) && fs.readFileSync(path.join(cwd, 'tries'), 'utf8') === 'x\n');
   await host.call('thread.interrupt', { thread: id });
   assert.equal((await once(host, 'ended', id)).state, 'interrupted');
   assert.deepEqual(drivers, []);
@@ -376,6 +377,38 @@ test('stopped while it sets up, the next message does it again', async () => {
   await once(host, 'ended', id);
   assert.equal(fs.readFileSync(path.join(cwd, 'tries'), 'utf8'), 'x\nx\n');
   assert.deepEqual(drivers[0].got, ['two']);
+  host.close();
+});
+
+test('a thread says whether something of its agent runs on after the turn', async () => {
+  const { host, cwd } = world();
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, text: 'hi' });
+  await once(host, 'ended', id);
+  const t = host.get(id);
+  const background = async () => (await host.call('thread.get', { thread: id })).background;
+  assert.deepEqual([await background(), t.summary().running], [false, true], 'a process at rest');
+  const turn = async (item) => (t.turnStarted(), item && t.item({ type: 'tool', kind: 'command', title: 'build', status: 'running', ...item }), await t.turnEnded());
+
+  await turn({ id: 'a', background: true });
+  assert.equal(await background(), true);
+  t.item({ id: 'a', status: 'done' });
+  assert.equal(await background(), true, 'the agent may take it up');
+  await turn();
+  assert.equal(await background(), false);
+
+  // An agent that does not say so (Codex): its command has not ended when the turn does.
+  await turn({ id: 'b' });
+  await turn();
+  assert.equal(await background(), true, 'also after another turn');
+  t.settleMs = 20;
+  t.item({ id: 'b', status: 'done', output: 'ok' });
+  await tick(40);
+  assert.equal(await background(), false, 'it did not take it up');
+
+  await turn({ id: 'c', parent: 'sub' });
+  assert.equal(await background(), true, 'one of a subagent');
+  t.closeDriver();
+  assert.equal(await background(), false, 'nothing runs without its process');
   host.close();
 });
 

@@ -87,7 +87,7 @@ export class Worktrees extends EventEmitter {
         [
           ...lookOnly(w.path),
           `main=${shQuote(w.root)}`,
-          `${SAFE_GIT} status --porcelain --ignore-submodules=dirty | head -n 1`,
+          `${SAFE_GIT} status --porcelain --untracked-files=normal --ignore-submodules=dirty | head -n 1`,
           `[ -n "$(${GIT} for-each-ref --contains HEAD --count=1 refs/heads refs/remotes)" ] || echo commits`,
           `${GIT} ls-files -o -i --exclude-standard --directory | while IFS= read -r f; do`,
           `  case "/$f" in ${REBUILT.map((n) => `*/${n}|*/${n}/*`).join('|')}|*.pyc) continue ;; esac`,

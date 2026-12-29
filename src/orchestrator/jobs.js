@@ -7,10 +7,12 @@
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, awaits, evidence }
 //         state: waiting | working | checking | passed | gave_up | stopped
 //         gave_up: it still has defects after all attempts and rests, unmerged, until you say so
+//         gaveUpAt: when that was
 //         awaits: { until } while it is "checking" and nobody can review: until a usage limit resets, or null when no reviewer is installed and signed in
 //         left: { thread: when a fresh agent took over from it }
 //   closed: thread -> { at, stopped, again }: until when a job has dealt with it. Outlives the job, which you or KEEP take off the list.
-//   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
+//   need  { id, kind, title, detail, options, item, data, retry }: a decision of yours. It never expires.
+//         retry: the number of the option that only tries again, which the orchestrator may choose, too
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
 
 import { EventEmitter } from 'node:events';
@@ -37,6 +39,7 @@ export class Jobs extends EventEmitter {
     this.closed = isObject(saved.closed) ? saved.closed : {};
     for (const job of this.items) if (job.over) this.close(job); // from before this was noted
     this.released = new Set(saved.released); // asks that are yours to answer
+    this.asked = Array.isArray(saved.asked) ? saved.asked : []; // where you had work given out (scope.js)
     this.since = saved.since ?? null; // when Ultra was switched on
     this.tidySince = saved.tidySince ?? null; // when it began to delete finished sessions (tidy.js)
   }
@@ -49,7 +52,7 @@ export class Jobs extends EventEmitter {
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
     this.closed = Object.fromEntries(Object.entries(this.closed).sort(([, a], [, b]) => b.at - a.at).slice(0, KEEP_CLOSED));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), closed: this.closed, released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), closed: this.closed, released: [...this.released].slice(-300), asked: this.asked, jobs: this.items }, null, 1));
     this.emit('change');
   }
 
@@ -164,10 +167,10 @@ export class Jobs extends EventEmitter {
     return made;
   }
 
-  need(job, { kind, title, detail = '', options, item = null, data = null }) {
+  need(job, { kind, title, detail = '', options, item = null, data = null, retry = null }) {
     const same = job.needs.find((n) => n.kind === kind && n.item === item && kind !== 'tool' && kind !== 'ask');
     if (same) return same;
-    const need = { id: id('n'), kind, title: line(title, 300), detail: String(detail).slice(0, 4000), options, item, data, at: Date.now() };
+    const need = { id: id('n'), kind, title: line(title, 300), detail: String(detail).slice(0, 4000), options, item, data, at: Date.now(), ...(retry === null ? {} : { retry }) };
     job.needs.push(need);
     job.updatedAt = Date.now();
     this.save();

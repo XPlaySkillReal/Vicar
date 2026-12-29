@@ -30,6 +30,7 @@ import { chainOf, criteriaOf, describeState, line, publicJob, stateOf, tipsOf } 
 import { askedOfYou, judge, pathsOf, reallyInside } from './approvals.js';
 import { snapshot } from './verify.js';
 import { Tidy } from './tidy.js';
+import { RETRIES, Scope } from './scope.js';
 import { preparePush, pushPrepared, pushTarget } from '../fleet/autopush.js';
 import { quoted } from './prompt.js';
 import { describeAsk } from '../fleet/asks.js';
@@ -88,6 +89,7 @@ export class Supervisor extends EventEmitter {
     this.deciding = new Set(); // jobs with a decision of yours being carried out: nothing else happens to them
     this.finishing = new Set();
     this.active = false;
+    this.scope = new Scope(this);
     this.tidy = new Tidy({ ultra: this, planned, wanted, wait: times.tidyWait });
     jobs.on('change', () => this.emit('change'));
   }
@@ -123,6 +125,7 @@ export class Supervisor extends EventEmitter {
       this.jobs.save();
     } else if (!this.enabled && this.jobs.since) {
       this.jobs.since = null;
+      this.jobs.asked = []; // what you ask for when it is on again counts
       this.jobs.save();
       for (const c of this.checks.values()) c.abort();
     }
@@ -421,7 +424,7 @@ export class Supervisor extends EventEmitter {
   }
 
   askStuck(job, item, title, detail) {
-    this.jobs.need(job, { kind: 'stuck', item: item.id, title: `${title}. ${tr('How does it go on?')}`, detail, options: [tr('Try again with a fresh agent'), tr('Leave it out'), tr('Stop the job')] });
+    this.jobs.need(job, { kind: 'stuck', item: item.id, title: `${title}. ${tr('How does it go on?')}`, detail, options: [tr('Try again with a fresh agent'), tr('Leave it out'), tr('Stop the job')], retry: 0 });
   }
 
   // --- checking ---------------------------------------------------------------------
@@ -446,7 +449,7 @@ export class Supervisor extends EventEmitter {
         log.warn(`${job.title}, ${item.title}: ${err.message}`);
         const troubles = (item.troubles ?? 0) + 1;
         this.set(job, item, { troubles, checkAt: Date.now() + this.times.retry });
-        if (troubles >= 2) this.jobs.need(job, { kind: 'review', item: item.id, title: tr('“{title}” could not be checked. What now?', { title: item.title }), detail: err.message, options: [tr('Try again'), tr('Go on without an independent review'), tr('Stop the job')] });
+        if (troubles >= 2) this.jobs.need(job, { kind: 'review', item: item.id, title: tr('“{title}” could not be checked. What now?', { title: item.title }), detail: err.message, options: [tr('Try again'), tr('Go on without an independent review'), tr('Stop the job')], retry: 0 });
       })
       .finally(() => {
         this.checks.delete(key);
@@ -459,7 +462,7 @@ export class Supervisor extends EventEmitter {
       // Something writes there without being the agent: a server, you, a watcher.
       const moves = (item.moves ?? 0) + 1;
       this.set(job, item, { moves, checkAt: Date.now() + this.times.settle });
-      if (moves >= 3) this.jobs.need(job, { kind: 'review', item: item.id, title: tr('“{title}” could not be checked. What now?', { title: item.title }), detail: tr('Its files keep changing during the check.'), options: [tr('Try again'), tr('Go on without an independent review'), tr('Stop the job')] });
+      if (moves >= 3) this.jobs.need(job, { kind: 'review', item: item.id, title: tr('“{title}” could not be checked. What now?', { title: item.title }), detail: tr('Its files keep changing during the check.'), options: [tr('Try again'), tr('Go on without an independent review'), tr('Stop the job')], retry: 0 });
       return;
     }
     if (r.busy) {
@@ -514,7 +517,7 @@ export class Supervisor extends EventEmitter {
 
   /** Enough tried. It rests as it is, unmerged, and you hear of it once. */
   giveUp(job, item, r, thread) {
-    this.set(job, item, { state: 'gave_up', evidence: r, doneAt: thread?.doneAt });
+    this.set(job, item, { state: 'gave_up', gaveUpAt: Date.now(), evidence: r, doneAt: thread?.doneAt });
     this.note('gave_up', { job: job.id, item: item.title, rounds: item.rounds, findings: r.findings.map((f) => f.key) });
     this.emit('gave_up', {
       job,
@@ -699,7 +702,7 @@ export class Supervisor extends EventEmitter {
     if (p?.state === 'behind' && (job.updates ?? 0) < MAX_ROUNDS) return this.catchUp(job, item, { from: `${p.remote}/${p.branch}`, target: p.there });
     if (!p?.findings?.length) return null;
     this.note('private', { job: job.id, findings: p.findings });
-    this.jobs.need(job, { kind: 'private', title: tr('“{title}” is checked, but something in it looks private. It was neither merged nor pushed. What now?', { title: job.title }), detail: p.findings.join('\n'), options: [tr('Merge it, but do not push'), tr('Leave it on its branch'), tr('Look again')] });
+    this.jobs.need(job, { kind: 'private', title: tr('“{title}” is checked, but something in it looks private. It was neither merged nor pushed. What now?', { title: job.title }), detail: p.findings.join('\n'), options: [tr('Merge it, but do not push'), tr('Leave it on its branch'), tr('Look again')], retry: 2 });
     return `Not merged: something in it looks private: ${p.findings.join('; ')}. The user is asked. Say nothing more.`;
   }
 
@@ -729,7 +732,7 @@ export class Supervisor extends EventEmitter {
       const target = (await snapshot(machine, copy.root))?.head;
       return this.catchUp(job, item, { from: copy.from, target });
     }
-    this.jobs.need(job, { kind: 'merge', title: tr('“{title}” could not be merged into {branch}. Try again?', { title: job.title, branch: copy.from ?? '?' }), detail: r.text, options: [tr('Try again'), tr('Leave it on its branch')] });
+    this.jobs.need(job, { kind: 'merge', title: tr('“{title}” could not be merged into {branch}. Try again?', { title: job.title, branch: copy.from ?? '?' }), detail: r.text, options: [tr('Try again'), tr('Leave it on its branch')], retry: 0 });
     return `Not merged: ${r.text} The user is asked. Say nothing more.`;
   }
 
@@ -740,7 +743,7 @@ export class Supervisor extends EventEmitter {
     const { merged } = job;
     const machine = this.fleet.get(job.machineId);
     const ask = (title, detail, options, data = null) => {
-      this.jobs.need(job, { kind: 'push', title, detail, options: [...options, tr('Leave it unpushed')], data });
+      this.jobs.need(job, { kind: 'push', title, detail, options: [...options, tr('Leave it unpushed')], data, retry: data ? null : 0 });
       return `Merged into ${merged.into}, but not pushed: ${line(detail, 600)} The user is asked. Say nothing more.`;
     };
     const names = { title: job.title, branch: merged.into };
@@ -1071,8 +1074,25 @@ export class Supervisor extends EventEmitter {
 
   // --- your decisions ------------------------------------------------------------------------
 
+  /** Whether the orchestrator may choose to try again: a few times, then it is yours. New rounds never: 'rounds' was asked by an older Vicar. */
+  mayRetry({ job, need }) {
+    return this.enabled && !job.over && need.kind !== 'rounds' && Number.isInteger(need.retry) && (job.retried?.[`${need.kind} ${need.item ?? ''}`] ?? 0) < RETRIES;
+  }
+
+  /** The orchestrator tries again by itself. It agrees to nothing with that: every check happens anew. */
+  async retry(needId) {
+    const found = this.jobs.findNeed(needId);
+    if (!found || !this.mayRetry(found)) return false;
+    const { job, need } = found;
+    const key = `${need.kind} ${need.item ?? ''}`;
+    job.retried = { ...job.retried, [key]: (job.retried?.[key] ?? 0) + 1 };
+    if (!(await this.answer(needId, need.retry, { byItself: true }))) return false;
+    this.progress(tr('“{title}”: tried again without asking you.', { title: job.title }));
+    return true;
+  }
+
   /** `answer`: the number of an option (0-based), or for a question your own words. False when it is no longer open. */
-  async answer(needId, answer) {
+  async answer(needId, answer, { byItself = false } = {}) {
     const found = this.jobs.findNeed(needId);
     if (!found) return false;
     const { job, need } = found;
@@ -1080,12 +1100,13 @@ export class Supervisor extends EventEmitter {
     const words = Number.isInteger(answer) ? need.options[answer] : String(answer ?? '').trim();
     if (!words || (pick < 0 && need.kind !== 'ask')) return false;
     if (!this.jobs.settle(job, need)) return false;
-    this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words });
+    this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words, ...(byItself ? { by: 'orchestrator' } : {}) });
+    if (!byItself) job.retried = {};
     const item = job.items.find((i) => i.id === need.item);
     this.deciding.add(job);
     try {
       await this.looking;
-      await this.decided(job, item, need, pick, words);
+      await this.decided(job, item, need, pick, words, { byItself });
     } catch (err) {
       log.warn(`${job.title}: ${err.message}`);
       if (!job.over) this.jobs.need(job, need); // still open
@@ -1097,11 +1118,11 @@ export class Supervisor extends EventEmitter {
     return true;
   }
 
-  async decided(job, item, need, pick, words) {
+  async decided(job, item, need, pick, words, { byItself = false } = {}) {
     switch (need.kind) {
       case 'merge': {
         if (pick === 1) return this.done(job);
-        job.grant.merge = true;
+        if (!byItself) job.grant.merge = true;
         await this.finish(job, '');
         return;
       }
@@ -1192,7 +1213,7 @@ export class Supervisor extends EventEmitter {
     const out = [];
     for (const job of this.jobs.open()) {
       out.push(`- ${job.id} | ${job.source === 'thread' ? 'check of a thread' : 'job'} "${job.title}" | ${stateOf(job)} | ${job.items.map((i) => `${i.id} "${i.title}" ${describeState(i)}${i.thread ? ` (thread ${i.thread})` : ''}`).join('; ')}`);
-      for (const n of job.needs) out.push(`  The user has to decide (need ${n.id} of ${job.id}): ${n.title} [${n.options.join(' / ')}]`);
+      for (const n of job.needs) out.push(`  The user has to decide (need ${n.id} of ${job.id}): ${n.title} [${n.options.join(' / ')}]${this.mayRetry({ job, need: n }) ? `; you may choose "${n.options[n.retry]}" yourself` : ''}`);
     }
     return out.length ? ['Jobs of Ultra:', ...out] : [];
   }

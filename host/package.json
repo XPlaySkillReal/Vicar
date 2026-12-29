@@ -1,6 +1,6 @@
 {
   "name": "vicar-host",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "description": "Runs on every server Vicar works with: starts the coding agents there, keeps their threads and talks to Vicar over a local socket.",
   "type": "module",

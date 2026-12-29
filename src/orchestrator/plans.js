@@ -161,7 +161,7 @@ export class Plans extends EventEmitter {
   }
 
   list() {
-    return this.items.map(({ run, ...p }) => p);
+    return this.items.map(({ run, from, follow, ...p }) => p);
   }
 
   /** The conditions out of what `automate` was given. Throws with what is wrong. */
@@ -206,7 +206,7 @@ export class Plans extends EventEmitter {
     return w;
   }
 
-  /** `run`: { do, text?, args? }, what it does; `command` and `what`: that in short, for you to read. */
+  /** `run`: { do, text?, args? }, what it does; `command` and `what`: that in short, for you to read. `from`: whose words it is (scope.js), `follow`: planned without asking you. */
   add({ run, command, what, ...conditions }) {
     if (this.items.length >= MAX_PLANS) throw new Error(`There are already ${MAX_PLANS} plans.`);
     const plan = { id: `p_${randomToken(4)}`, run, command, what: String(what).slice(0, 400), createdAt: this.now(), ...conditions };

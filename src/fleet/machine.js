@@ -29,6 +29,12 @@ const GIVES_THREAD = new Set(['thread.create', 'thread.adopt', 'thread.get', 'th
 /** Methods after which its agent works in the thread's folder. */
 const STARTS_WORK = new Set(['thread.send', 'thread.sendQueued', 'thread.implement', 'thread.compact']);
 
+/**
+ * Whether a thread in an answer is newer than what events said of it meanwhile.
+ * In doubt the event counts: the host sends another one after every change.
+ */
+const isNewer = (t, news) => !news.has(t.id) || news.get(t.id)?.updated < t.updated;
+
 export class Machine extends EventEmitter {
   constructor(def, { resolveKey, transport, heard = new Map() } = {}) {
     super();
@@ -47,6 +53,7 @@ export class Machine extends EventEmitter {
     this.limits = [];
     this.toolkits = new Map(); // name -> tools
     this.watching = new Map(); // thread id -> how many watch it
+    this.calls = new Set(); // per open call: what events said of threads meanwhile, id -> summary, null: gone
   }
 
   /** Its own threads, without those that work on another machine (remotes.js). */
@@ -132,8 +139,12 @@ export class Machine extends EventEmitter {
     const client = new HostClient(await transport.open());
     if (!this.running || this.transport !== transport) return client.close();
     this.client = client;
-    client.on('thread', (t) => this.onThread(t));
+    client.on('thread', (t) => {
+      for (const news of this.calls) news.set(t.id, t);
+      this.onThread(t);
+    });
     client.on('gone', ({ thread }) => {
+      for (const news of this.calls) news.set(thread, null);
       const t = this.all.get(thread);
       this.all.delete(thread);
       if (t) this.emit('gone', { thread: t });
@@ -151,12 +162,15 @@ export class Machine extends EventEmitter {
       this.emit('change');
     });
     await client.call('subscribe');
-    const { threads, limits, ...info } = await client.call('hello');
+    const { res, news } = await this.ask(client, 'hello');
+    const { limits, ...info } = res;
+    const threads = res.threads.filter((t) => isNewer(t, news));
+    delete info.threads;
     this.info = info;
     this.findMissed(threads);
     greeted = true;
     const now = new Map(threads.map((t) => [t.id, t]));
-    for (const id of this.all.keys()) if (!now.has(id)) this.all.delete(id);
+    for (const id of this.all.keys()) if (!now.has(id) && !news.get(id)) this.all.delete(id);
     for (const t of threads) this.onThread(t, { quiet: !this.greeted });
     this.greeted = true;
     this.setLimits(limits);
@@ -198,12 +212,23 @@ export class Machine extends EventEmitter {
     this.emit('limits');
   }
 
+  /** An answer, and what events said of threads while it was on its way: it may be older than they are. */
+  async ask(client, method, params, opts) {
+    const news = new Map();
+    this.calls.add(news);
+    try {
+      return { res: await client.call(method, params, opts), news };
+    } finally {
+      this.calls.delete(news);
+    }
+  }
+
   async call(method, params, opts) {
     if (!this.client || this.client.closed) throw new HostError('offline', tr('{machine} is not connected.', { machine: this.label }));
     if (STARTS_WORK.has(method) && this.all.has(params?.thread)) await this.beforeWork?.(this.all.get(params.thread));
-    const res = await this.client.call(method, params, opts);
+    const { res, news } = await this.ask(this.client, method, params, opts);
     // Known here at once, not only with its next event: whoever asked may go on with it right away.
-    if (GIVES_THREAD.has(method) && res?.id && res.agent) this.onThread(res);
+    if (GIVES_THREAD.has(method) && res?.id && res.agent && isNewer(res, news)) this.onThread(res);
     return res;
   }
 
