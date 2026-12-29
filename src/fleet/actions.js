@@ -144,7 +144,7 @@ export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
     const there = fs.existsSync(file);
-    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, health?, noDeploy?: what you said about deploying it (orchestrator/deploy.js)
+    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, healthOf?, noDeploy?: what you said about deploying it (orchestrator/deploy.js)
     // It was damaged: what you said about deploying is lost, and that must not read as "nothing said".
     if (there && !fs.existsSync(file)) {
       this.allowed = [{ lost: true }];
@@ -220,7 +220,7 @@ export class Actions {
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 
-  /** What you said about deploying a project: { deploy, health, noDeploy }, `undefined` takes one back. */
+  /** What you said about deploying a project: { deploy, healthOf: { [way]: health }, noDeploy }. */
   rememberDeploy(machineId, project, said) {
     let entry = this.of(machineId, project);
     if (!entry) this.allowed.push((entry = { machineId, project, commands: [] }));

@@ -556,6 +556,7 @@ export class Supervisor extends EventEmitter {
       return await this.complete(job, summary);
     } finally {
       this.finishing.delete(job);
+      this.deployer.release(job);
     }
   }
 
@@ -563,7 +564,16 @@ export class Supervisor extends EventEmitter {
     if (isDeploying(job)) return 'It is checked, merged and being deployed right now. Vicar tells the user how that ends; say nothing more.';
     if (summary) job.summary = String(summary).trim().slice(0, 4000);
     if (job.over) return 'This job is over already.';
-    if (job.merged && !job.needs.length) return this.push(job); // cut off in between, or you decided
+    const occupied = (root) => {
+      if (this.deployer.claim(job, root)) return null;
+      this.jobs.save();
+      return 'Another job of this project is being merged or deployed right now; Vicar goes on with this one by itself after it. Say nothing more.';
+    };
+    if (job.merged && !job.needs.length) {
+      // cut off in between, or you decided
+      if (!job.pushed && !job.hold?.push && this.deployer.inWay(job, job.merged.root)) return 'Merged, not pushed yet: another job is being deployed from this project; Vicar goes on by itself after it. Say nothing more.';
+      return occupied(job.merged.root) ?? this.push(job);
+    }
     const open = job.items.filter((i) => i.state !== 'passed' && i.state !== 'stopped');
     if (open.length || !job.items.some((i) => i.state === 'passed')) return `Not finished: ${open.map((i) => `"${i.title}" is ${i.state}`).join(', ') || 'nothing in it is done'}. Only what Vicar checked can be finished.`;
     if (job.needs.length) return `Not finished: the user has to decide first: ${job.needs.map((n) => n.title).join('; ')}`;
@@ -587,7 +597,8 @@ export class Supervisor extends EventEmitter {
       this.jobs.save();
       return 'Everything is checked. The merge needs a yes; Vicar has asked the user with your summary. Say nothing more.';
     }
-    const first = await this.beforePush(job, item, copy);
+    // From here to the end of the merge no other job begins to deploy from that folder.
+    const first = occupied(copy.root) ?? (await this.beforePush(job, item, copy));
     if (first) return first;
     if (!this.enabled) return 'Not finished: Ultra is off. It goes on when the user switches it on again.';
     return this.merge(job, item, copy);
@@ -688,7 +699,7 @@ export class Supervisor extends EventEmitter {
         const doubts = [...others, by && (others.length || !by.ok) ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null, by?.doubt].filter(Boolean).join('\n\n');
         // Your yes is for exactly what you were shown.
         if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts });
-        if (by && !doubts && by.health === undefined) return this.deployer.askHealth(job, { push: true });
+        if (by && !doubts && by.health === undefined) return this.deployer.askHealth(job);
         if (!this.enabled) return 'Merged, not pushed yet: Ultra is off.';
         if (job.over || job.hold?.push || (by && !doubts && isHeld(job))) return 'Merged, not pushed: something changed meanwhile. Vicar goes on by itself.';
         job.mixed = p.unchecked.length > 0;

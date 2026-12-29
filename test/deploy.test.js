@@ -385,6 +385,45 @@ test('deploying Vicar restarts it in the middle: the command goes on, and Vicar 
   assert.ok(await told(/Deployed, the service runs, Vicar restarted meanwhile/));
 });
 
+test('nothing is merged into the folder while a deployment runs there, and none begins during a merge', async () => {
+  const { root, live, there } = repo('shared', { way: { ...WAY, command: 'sh live.sh; ls > ../shared.saw; while [ ! -e ../shared.go ]; do sleep 0.05; done; ls >> ../shared.saw; test -e ../shared.fine' }, remote: true });
+  const merged = (title) => fs.existsSync(path.join(root, `${title}.txt`));
+  const saw = () => fs.readFileSync(`${root}.saw`, 'utf8');
+  conduct('First', root);
+  await say('go');
+  await until(() => live().length === 1, 12_000);
+  conduct('Second', root);
+  await say('go, but do not deploy it');
+  await wait('Second', 'checked', (j) => j?.summary);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(merged('Second'), false, 'it waits for the command');
+  fs.writeFileSync(`${root}.go`, '');
+  const n = await need('First', /deployment failed/);
+  assert.doesNotMatch(saw(), /Second/);
+  await over('Second');
+
+  // Now the other way round: the next one is about to be merged and waits for the server.
+  fs.writeFileSync(path.join(dir, 'slow-pack'), `#!/bin/sh\n: > "${root}.fetching"\ni=0; while [ ! -e "${root}.fetched" ] && [ $i -lt 200 ]; do i=$((i+1)); sleep 0.05; done\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(root, 'config', 'remote.origin.uploadpack', path.join(dir, 'slow-pack'));
+  conduct('Third', root);
+  await say('go, but do not deploy it');
+  await until(() => fs.existsSync(`${root}.fetching`), 12_000);
+  await pick(n, /Deploy again/);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(merged('Third'), false);
+  const early = (await job('First')).needs;
+  assert.deepEqual([live().length, early], [1, []], 'not begun, and not asked before it is known what is in the folder');
+  fs.writeFileSync(`${root}.fetched`, '');
+  const third = await over('Third');
+  assert.equal(there(), third.merged.commit);
+  const along = await need('First', /Deploy it\?/);
+  assert.match(along.detail, /“Second”.*did not want it deployed\n“Third”.*did not want it deployed/);
+  assert.equal(live().length, 1);
+  fs.writeFileSync(`${root}.fine`, '');
+  await pick(along, /all the same/);
+  assert.match((await over('First')).deployed, /service runs/);
+});
+
 test('its thread deleted in the middle: reported as failed, and other jobs go on', async () => {
   const { root, live } = repo('deleted', { way: slow });
   conduct('Deleted', root);
@@ -462,6 +501,51 @@ test('a push that sets off a pipeline follows the same rule', async () => {
   assert.equal(there(), before);
   await pick(push, /Leave it unpushed/);
   await over('Pipeline 3');
+});
+
+test('how to see that it runs counts only for the way it was said about', async () => {
+  const flow = '.github/workflows/site.yml';
+  const { root, live } = repo('ways', { way: null, remote: true, files: { [flow]: 'on: push\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n' } });
+  const change = (fn) => {
+    fn();
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'yours');
+    git(root, 'push', '-q', 'origin', 'main');
+  };
+  const next = async (title) => (conduct(title, root), await say('go'));
+  fs.writeFileSync(path.join(dir, 'gh-runs'), `${flow}\tcompleted\tsuccess\thttps://example.com/7\n`);
+  await next('Way 1');
+  await pick(await need('Way 1', /see after a deployment/), /pipeline’s result is enough/);
+  await over('Way 1');
+  // The pipeline goes, a script comes: its first run has to be asked about.
+  const script = (deploy) => put(root, 'package.json', JSON.stringify({ scripts: { deploy } }));
+  change(() => (fs.rmSync(path.join(root, flow)), script('sh live.sh')));
+  await next('Way 2');
+  let n = await need('Way 2', /see after a deployment/);
+  assert.match(n.detail, /^Deploy with: npm run deploy\n/);
+  assert.deepEqual(live(), []);
+  await pick(n, /checks that itself/);
+  assert.match((await over('Way 2')).deployed, /command checked it/);
+  await next('Way 3');
+  await over('Way 3');
+  assert.equal(live().length, 2, 'remembered for this one');
+  // The same name with something else behind it, and another command.
+  change(() => script('sh live.sh && true'));
+  await next('Way 4');
+  await pick(await need('Way 4', /see after a deployment/), /Not this time/);
+  await over('Way 4');
+  change(() => put(root, '.vicar.json', JSON.stringify({ actions: [{ name: 'Deploy', command: 'sh live.sh', deploy: true }] })));
+  await next('Way 5');
+  n = await need('Way 5', /see after a deployment/);
+  assert.equal(live().length, 2);
+  // In your own words, it is still about this command.
+  play.orchestrator = async ({ text, tool }) => /User: check/.test(text) && void (await tool('job', { id: (await job('Way 5')).id, need: n.id, answer: 'test -e live.sh' }));
+  await say('check with test -e live.sh');
+  await pick(await wait('Way 5', 'own words', (j) => j.needs.find((x) => /^Check with/.test(x.options[0]))), /^Check with: test -e/);
+  const doubt = await need('Way 5', /Deploy it\?/);
+  await pick(doubt, /all the same/);
+  assert.match((await over('Way 5')).deployed, /service runs/);
+  assert.equal(live().length, 3);
 });
 
 test('after the merge a job takes no more work: a fix is a new job, and "deploy again" takes it along', async () => {

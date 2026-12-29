@@ -20,6 +20,7 @@
 // host and not in Vicar: when Vicar deploys itself, it is restarted in the
 // middle, finds the job again and goes on looking.
 
+import crypto from 'node:crypto';
 import { isDeploying, isHeld, tipsOf } from './jobs.js';
 import { ACTIONS_FILE, isPlain, parseDeploy } from '../fleet/actions.js';
 import { GIT, MARK, SAFE_GIT, askGit, lookOnly } from '../fleet/changes.js';
@@ -44,6 +45,12 @@ const LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'];
 const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
 const TEXTS = ['CLAUDE.md', 'AGENTS.md', 'README.md'];
 const URL_ONLY = /^https?:\/\/[^\s"'<>]+$/;
+
+// How to see that the service runs belongs to the way it was said about: the
+// result of a pipeline says nothing about a command, nor one command (with
+// what is behind it, `def`) about another.
+const BY_PUSH = 'push';
+const wayKey = ({ command, def = null }) => crypto.createHash('sha256').update(JSON.stringify([command, def])).digest('hex');
 
 export { isHeld };
 
@@ -153,6 +160,7 @@ export class Deployer {
     this.boot = randomToken(6); // another one after a restart of Vicar
     this.blind = new Map(); // job -> since when looking at its deployment fails
     this.waiting = new Map(); // job -> since when its machine is away before it could be deployed
+    this.folders = new Map(); // project folder -> { job, wanted }: who merges, pushes or begins to deploy there right now
   }
 
   busy() {
@@ -162,6 +170,29 @@ export class Deployer {
   /** A deployment out of this folder that runs for another job: nothing may change there meanwhile. */
   inWay(job, root) {
     return this.ultra.jobs.open().some((j) => j !== job && isDeploying(j) && j.machineId === job.machineId && j.merged?.root === root);
+  }
+
+  /**
+   * A project folder belongs to one job at a time from before its last look at
+   * it until it is merged, or its deployment is written down as begun; from
+   * then on inWay() holds. So nothing is merged under a command that runs, nor
+   * goes live unseen by the look before it. False: another job is there; it is
+   * looked at again once that one is through.
+   */
+  claim(job, root) {
+    const key = JSON.stringify([job.machineId, root]);
+    const has = this.folders.get(key);
+    if (has && has.job !== job) return !(has.wanted = true);
+    if (!has) this.folders.set(key, { job, wanted: false });
+    return true;
+  }
+
+  release(job) {
+    for (const [key, { job: by, wanted }] of this.folders) {
+      if (by !== job) continue;
+      this.folders.delete(key);
+      if (wanted) this.ultra.soon();
+    }
   }
 
   stop() {
@@ -229,7 +260,7 @@ export class Deployer {
     const follow = Boolean(before.declared || after.declared || known.deploy);
     return {
       ok: merged.trusted && !isHeld(job) && same && !after.none && !known.noDeploy && !doubt,
-      health: follow ? '' : known.health, // the health of a command says nothing before that command ran
+      health: follow ? '' : known.healthOf?.[BY_PUSH], // the health of a command says nothing before that command ran
       carried: kept.map((k) => k.id),
       doubt,
       follow,
@@ -289,7 +320,7 @@ export class Deployer {
     const way = this.clearWay(job, { before, after, known });
     const asked = `${text} Before it is deployed the user is asked. Say nothing more.`;
     if (!way) return this.askHow(job, { after, known, why: this.ultra.actions.unsure(job.machineId, merged.root) ? tr('What you said about deploying this project was lost.') : (after.unclear ?? before.unclear) }), asked;
-    if (way.health === undefined) return this.askHealth(job), asked;
+    if (way.health === undefined) return this.askHealth(job, way), asked;
 
     // Only what was checked: this merge, and later ones that Vicar checked as well.
     const checked = new Set(ultra.jobs.items.filter((j) => j.merged?.trusted && j.machineId === job.machineId && j.merged.root === merged.root).map((j) => j.merged.commit));
@@ -311,7 +342,7 @@ export class Deployer {
     return `${text} It is being deployed now; Vicar tells the user how that ends. Say nothing more.`;
   }
 
-  /** { command, health } when there is no doubt how it is done, `health` undefined while nobody said how to check it. */
+  /** { command, key, health } when there is no doubt how it is done, `health` undefined while nobody said how to check this very way. */
   clearWay(job, { before, after, known }) {
     const find = (list, command) => list.find((w) => w.command === command);
     const only = after.ways.length === 1 ? after.ways[0].command : null;
@@ -320,13 +351,14 @@ export class Deployer {
     const now = find(after.ways, command);
     // Without your word for this very job, all of it has to be clear and as it was before the job.
     if (!job.deployBy && (!sameWay(before, after) || this.ultra.actions.unsure(job.machineId, job.merged.root))) return null;
-    return { command, health: now?.health ?? known.health };
+    const key = wayKey({ command, def: now?.def });
+    return { command, key, health: now?.health ?? known.healthOf?.[key] };
   }
 
   // --- what only you know ---
 
-  ask(job, title, detail, choices, { words = false } = {}) {
-    this.ultra.jobs.need(job, { kind: 'deploy', title, detail, options: choices.map(([label]) => label), data: { choices: choices.map(([, c]) => c), words } });
+  ask(job, title, detail, choices, { words = false, way = null } = {}) {
+    this.ultra.jobs.need(job, { kind: 'deploy', title, detail, options: choices.map(([label]) => label), data: { choices: choices.map(([, c]) => c), words, ...(way ? { way } : {}) } });
   }
 
   askHow(job, { after, known, why = null }, said = null) {
@@ -340,14 +372,16 @@ export class Deployer {
     );
   }
 
-  askHealth(job, { push = false, said = null } = {}) {
+  /** `key` and `command`: the way the answer will be about; without them it is the pipeline of a push. */
+  askHealth(job, { key = BY_PUSH, command = null } = {}, said = null) {
+    const push = key === BY_PUSH;
     const offers = [said ?? job.hint?.health].filter(isPlain);
     this.ask(
       job,
       tr('“{title}” is merged. How can Vicar see after a deployment that the service runs?', { title: job.title }),
-      [offers[0], tr('Say an address that has to answer, or a command that has to succeed. Vicar remembers the answer for this project and deploys after it.')].filter(Boolean).join('\n\n'),
+      [command && tr('Deploy with: {command}', { command }), offers[0], tr('Say an address that has to answer, or a command that has to succeed. Vicar remembers the answer for this project and deploys after it.')].filter(Boolean).join('\n\n'),
       [...offers.map((health) => [tr('Check with: {check}', { check: health }), { do: 'health', health }]), [push ? tr('The pipeline’s result is enough') : tr('The deployment checks that itself'), { do: 'health', health: '' }], [tr('Not this time'), { do: push ? 'unpushed' : 'skip' }]],
-      { words: push ? 'push' : 'health' },
+      { words: 'health', way: { key, command } },
     );
     return `Merged into ${job.merged.into}, but not pushed: the push deploys it, and the user is asked how to check that. Say nothing more.`;
   }
@@ -362,17 +396,16 @@ export class Deployer {
       if (isHeld(job)) return void (await go()); // your words were "do not"
       // Your own words become the choice to confirm: the command is run exactly as it is shown.
       if (need.data.words === true) return this.askHow(job, { after: { ways: [], offers: [] }, known: {} }, words.trim().slice(0, 1000));
-      return void this.askHealth(job, { push: need.data.words === 'push', said: words.trim().slice(0, 1000) });
+      return void this.askHealth(job, need.data.way, words.trim().slice(0, 1000));
     }
     const c = need.data.choices[pick];
     switch (c.do) {
       case 'run':
-        // Another command: what was said about checking the old one no longer counts.
-        actions.rememberDeploy(...where, { deploy: c.command, ...(this.known(job, job.merged.root).deploy === c.command ? {} : { health: undefined }) });
+        actions.rememberDeploy(...where, { deploy: c.command });
         job.deployBy = c.command;
         return void (await go());
       case 'health':
-        actions.rememberDeploy(...where, { health: c.health });
+        actions.rememberDeploy(...where, { healthOf: { ...this.known(job, job.merged.root).healthOf, [need.data.way.key]: c.health } });
         return void (await go());
       case 'never':
         actions.rememberDeploy(...where, { noDeploy: true });
