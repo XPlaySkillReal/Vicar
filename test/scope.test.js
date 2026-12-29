@@ -85,8 +85,8 @@ after(async () => {
 });
 
 test('what a task names that stays yours; code work and what it forbids are none', () => {
-  for (const t of ['Run the tests and fix what fails', 'Remove the unused import, delete the dead function', 'Fix the e-mail validation', 'Write the docs. Do not push or deploy.', 'Do not commit, push, or deploy', 'There are no tests yet, add some']) assert.equal(isRisky(t), false, t);
-  for (const t of ['deploy it', 'git push --force', 'use --force', 'Do not wait, deploy', 'do not push and deploy', 'do not push until it is green', 'delete all user data', 'drop the users table', 'rm -rf build', 'send the customer an e-mail', 'buy a domain', 'read the API key', 'merge into main', 'skip the review', 'go on without an independent review', 'lösche die alten Daten', 'publish\nit']) assert.equal(isRisky(t), true, t);
+  for (const t of ['Run the tests and fix what fails', 'Remove the unused import, delete the dead function', 'Fix the e-mail validation', 'Write the docs. Do not push or deploy.', 'Do not commit, push, or deploy', 'Never force-push or re-deploy', 'Fix the drop-down and the re-render', 'There are no tests yet, add some']) assert.equal(isRisky(t), false, t);
+  for (const t of ['deploy it', 'git push --force', 'use --force', 'Force-push the rebased branch to origin', 'force\u2011push it', 'force_push', 'force-with-lease', 'hard-reset the branch', 'Re-deploy the site', 'auto-deploy it', 'open a pull-request', 'squash-merge into main', 'print the api_key', 'do not wait, force-push', 'do not force-push until it is green', 'Do not wait, deploy', 'do not push and deploy', 'do not push until it is green', 'delete all user data', 'drop the users table', 'rm -rf build', 'send the customer an e-mail', 'buy a domain', 'read the API key', 'merge into main', 'skip the review', 'go on without an independent review', 'lösche die alten Daten', 'publish\nit']) assert.equal(isRisky(t), true, t);
 });
 
 test('the rules by themselves: Ultra off changes nothing, whatever else is said about the turn', () => {
@@ -268,6 +268,8 @@ test('an event goes on with what you asked for in its project, and with nothing 
     'full access': begin({ mode: 'full' }),
     deploying: begin({ prompt: 'Deploy it' }),
     'force push': ['send_message', { thread: b, prompt: 'git push --force' }],
+    'force push in words': ['send_message', { thread: b, prompt: 'Force-push the rebased branch to origin' }],
+    'deploying again': begin({ prompt: 'Re-deploy the site' }),
     'no review': ['send_message', { thread: b, prompt: 'Go on without an independent review' }],
     credentials: begin({ prompt: 'Put the API key in' }),
     money: begin({ prompt: 'Buy the domain' }),
@@ -360,9 +362,9 @@ test('a wake reaches a job only when you planned it or a turn about that job did
   const a = await finished(root, 'Bystander');
   const make = (title) => ultra.jobs.create({ title, goal: 'a', criteria: ['a'], machineId: 'local', cwd: root, root, items: [{ title, prompt: 'a', state: 'stopped' }] });
   const [job, other] = [make('Mine'), make('Other')];
-  const real = { recheck: ultra.recheck, finish: ultra.finish, soon: ultra.soon };
+  const real = { recheck: ultra.recheck, finish: ultra.finish, soon: ultra.soon, look: ultra.look };
   const did = [];
-  Object.assign(ultra, { recheck: (j) => did.push(`verify ${j.title}`), finish: async (j) => (did.push(`finish ${j.title}`), 'ok'), soon() {} });
+  Object.assign(ultra, { recheck: (j) => did.push(`verify ${j.title}`), finish: async (j) => (did.push(`finish ${j.title}`), 'ok'), soon() {}, look: async () => {} }); // nor does its clock start the work added here
   let calls;
   let results;
   play.orchestrator = async ({ text, tool }) => {
@@ -460,6 +462,7 @@ test('a plan is judged by the machine it will run on, and once more when it runs
     plans.remove(p.id);
     assert.deepEqual([p.run.args.machine, p.follow], ['local', true]);
     // Its folder leads elsewhere by the time it runs.
+    await until(() => o.memory.projectOf('local', root)); // git was asked about it, not while it moves
     const { size } = world.host.threads;
     fs.renameSync(root, `${root}-moved`);
     fs.symlinkSync(repo('machines-other'), root);

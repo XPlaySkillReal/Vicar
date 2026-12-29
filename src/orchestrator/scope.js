@@ -25,9 +25,9 @@ const KEEP = 50;
 // Words of code work ("remove the unused import") are none of these; the rules below go along in any case.
 const LOST = String.raw`(?:data\w*|tables?|branch\w*|repo\w*|folders?|director\w*|backups?|users?|accounts?|worktrees?|changes|commits?|history|threads?|sessions?|everything|all|daten\w*|tabellen?|ordner|änderungen|sitzung\w*|alles)`;
 const RISKS = [
-  String.raw`(?:re)?deploy\w*|ausliefer\w*|ausroll\w*|roll(?:ing|ed)? (?:it |this )?out|(?:go|going|take|bring|put)(?: it| this)? live|to production|in produktion`,
+  String.raw`(?:re)?deploy\w*|rollout|ausliefer\w*|ausroll\w*|roll(?:ing|ed)? (?:it |this )?out|(?:go|going|take|bring|put)(?: it| this)? live|to production|in produktion`,
   String.raw`publish\w*|veröffentlich\w*|(?:make|create|cut|draft) (?:a |the )?(?:new )?release|pull requests?`,
-  String.raw`push(?:e[ns]?|ing)?|gepusht|merge (?:it |this |them )?(?:in)?to|reset --hard|git clean|--force\S*|--no-verify|rm -\w+|rewrite (?:the )?history|sudo|ssh|scp`,
+  String.raw`push(?:e[ns]?|ing)?|gepusht|merge (?:it |this |them )?(?:in)?to|force with lease|reset --hard|hard reset|git clean|--force\S*|--no-verify|rm -\w+|rewrite (?:the )?history|sudo|ssh|scp`,
   String.raw`(?:delet|remov|wip|purg|eras)(?:e|ing) (?:[\w-]+ ){0,3}${LOST}|(?:drop|truncate|discard|clear)(?:ping|ing)? (?:[\w-]+ ){0,3}${LOST}|${LOST} (?:[\wäöüß-]+ ){0,3}(?:löschen|verwerfen)|(?:lösche?|verwirf|verwerfe) (?:[\wäöüß-]+ ){0,3}${LOST}`,
   String.raw`passwor[dt]\w*|passwd|credentials?|zugangsdaten|api[ -]?keys?|private keys?|secrets?|access tokens?|\.env`,
   String.raw`purchas\w*|buy(?:ing)?|kaufen?|pay(?:ing)? (?:for|the)|bezahl\w*`,
@@ -36,11 +36,15 @@ const RISKS = [
 ].join('|');
 const RISKY = new RegExp(String.raw`(?<![\w-])(?:${RISKS})(?![\w-])`, 'i');
 /** "Do not push or deploy" forbids: only the word right after the "not", and a list of such words that goes on with "or". */
-const NO = String.raw`(?:commit|push|merge|deploy|publish)`;
+const NO = String.raw`(?:commit|(?:force[ -])?push|merge|(?:re-?)?deploy|publish)`;
 const FORBIDS = new RegExp(String.raw`(?<![\w-])(?:do not|don't|never|must not) ${NO}(?:(?:, ${NO})*,? or ${NO})?(?![\w-])(?! (?:only|until|unless|before))`, 'gi');
 
 /** Whether a task names something that stays yours to decide. In doubt, yes: then you are asked. */
-export const isRisky = (text) => RISKY.test(String(text ?? '').replace(/\s+/g, ' ').replace(/’/g, "'").replace(FORBIDS, ' '));
+export function isRisky(text) {
+  const said = String(text ?? '').replace(/\s+/g, ' ').replace(/’/g, "'").replace(/[\u2010-\u2015]/g, '-').replace(FORBIDS, ' ');
+  // Also word by word: "force-push", "re-deploy", "api_key".
+  return RISKY.test(said) || RISKY.test(said.replace(/(?<=[^\W_])[-_]+(?=[^\W_])/g, ' '));
+}
 
 /** Goes along with every task given without asking you. */
 export const FOLLOW_RULES = `This task follows from work the user asked for; they did not confirm this message itself. So, unless the user told you otherwise in this thread: stay in this project. Do not push, publish or deploy, do not delete data or throw away work that is not committed, do not spend money, use credentials or send messages to anybody. If the task seems to need that, stop and say so in your answer.`;
