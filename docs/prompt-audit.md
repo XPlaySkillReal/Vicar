@@ -6,7 +6,7 @@ Report of `/doctor prompt-audit` in Claude Code 2.1.358, run on 28 December 2026
 
 **Assumptions.** Target model: Claude Opus 5.6. Scope: every text of this repository that reaches a model. Git history was not used to date lines, since the audit ran in a git worktree. .env files, credential files, private keys, and a coding agent's settings and MCP files are outside this audit, so a prompt or model ID kept in one may not have been checked. What the changes do to the behaviour of real agents was not measured.
 
-**Read this before a merge.** The audit ended with commit 4e93463. The branch it was made on, `vicar/prompt-audit`, also carries other work that **loosens a safeguard**: with Ultra on, a deployment no longer always waits for a yes. The user confirmed that it belongs here. See [Loosened on the same branch, not by the audit](#loosened-on-the-same-branch-not-by-the-audit).
+**Not only the audit is on this branch.** The audit ended with commit 4e93463. The branch it was made on, `vicar/prompt-audit`, also carries other work that **loosens a safeguard**: with Ultra on, a deployment no longer always waits for a yes. See [Loosened on the same branch, not by the audit](#loosened-on-the-same-branch-not-by-the-audit).
 
 ## Applied
 
@@ -40,7 +40,7 @@ The audit changed no code that enforces something: up to 4e93463, `policy.js`, `
 
 ## Loosened on the same branch, not by the audit
 
-No finding asked for this. It was ordered as a part of its own, "Ultra Deploy", of the same job as the audit, and committed to the same branch (from a14b514 on, which is titled only "Prompt-Audit"; taken out in eed67be, brought back in 8302576). The user was asked about exactly this on 29 December 2026, with what asked before and no longer does, and confirmed it: Ultra is to deploy checked and merged work without a question, and this may be merged together with the audit.
+No finding asked for this. It was ordered as a part of its own, "Ultra Deploy", of the same job as the audit, and committed to the same branch (from a14b514 on, which is titled only "Prompt-Audit"; taken out in eed67be, brought back in 8302576). With Ultra on, checked and merged work is now deployed without a question; what asked before and no longer does:
 
 | With Ultra on, at the end of a job | Asked before | Now |
 |---|---|---|
