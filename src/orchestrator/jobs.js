@@ -3,106 +3,46 @@
 // data/jobs.json; what happens next is the supervisor's business.
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
-//           request, grant: { merge, push, deploy }, hold: { merge, push, deploy }, merged, pushed, deploy (deploy.js), deployed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
+//           request, grant: { merge, push }, hold: { merge, push }, merged, pushed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
 //   wake  { id, key, text, label }: what the orchestrator still has to look at.
 
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { forbidsDeploy } from './tools.js';
 
 const KEEP = 60; // jobs that are over
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const id = (kind) => `${kind}_${randomToken(6)}`;
 
 export const line = (text, max = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-const placeOf = (job) => `${job.machineId} ${job.merged.root}`;
 const texts = (list, n, max) => (Array.isArray(list) ? list : []).map((t) => line(t, max)).filter(Boolean).slice(0, n);
-
-/** Whether you do not want it deployed. What you wrote counts, also when the orchestrator missed it. */
-export const isHeld = (job) => job.hold?.deploy ?? forbidsDeploy(job.request);
-
-/**
- * Why merged work was kept back, until it went live or out all the same:
- * { live: 'open' | 'held' | 'stopped' | 'asked' | null, push }. The next job in the
- * project is merged on top of it and would take it along.
- */
-export function keptBack(job) {
-  const { merged } = job;
-  if (!merged || merged.live) return { live: null, push: false };
-  const asked = !job.over && job.needs?.some((n) => n.data?.choices?.some((c) => c.do === 'grant')); // you have not decided yet
-  return {
-    live: !merged.trusted ? 'open' : isHeld(job) || job.said ? 'held' : job.over === 'stopped' ? 'stopped' : asked ? 'asked' : null,
-    push: Boolean(job.hold?.push) && !job.pushed && !merged.out,
-  };
-}
 
 export class Jobs extends EventEmitter {
   constructor(file = paths.jobs) {
     super();
     this.file = file;
-    const there = fs.existsSync(file);
     const saved = readKept(file, {}, isObject);
     this.items = Array.isArray(saved.jobs) ? saved.jobs : [];
-    this.back = Array.isArray(saved.back) ? saved.back : []; // what is left of jobs that are gone from the list, but whose merged work was kept back
-    this.no = saved.no ?? null; // you said "do not deploy", and no job took it up yet
-    // The list was damaged: what was kept back is not known any more. { sure: [project] }, those that went live with your yes since.
-    this.lost = saved.lost ?? (there && !fs.existsSync(file) ? { sure: [] } : null);
     this.off = new Set(saved.off); // threads Ultra keeps its hands off
     this.touched = saved.touched ?? {}; // thread -> when you last wrote there
     this.looked = saved.looked ?? {}; // thread -> the end of the turn that was looked at
     this.released = new Set(saved.released); // asks that are yours to answer
     this.since = saved.since ?? null; // when Ultra was switched on
     this.tidySince = saved.tidySince ?? null; // when it began to delete finished sessions (tidy.js)
-    if (this.lost && !saved.lost) this.save();
   }
 
   save() {
     const over = this.items.filter((j) => j.over);
     if (over.length > KEEP) {
       const drop = new Set(over.sort((a, b) => a.updatedAt - b.updatedAt).slice(0, over.length - KEEP));
-      this.drop(drop);
+      this.items = this.items.filter((j) => !drop.has(j));
     }
     const last = (o, n) => Object.fromEntries(Object.entries(o).sort(([, a], [, b]) => b - a).slice(0, n));
-    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, back: this.back, no: this.no, lost: this.lost, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
+    writeFileAtomic(this.file, JSON.stringify({ since: this.since, tidySince: this.tidySince, off: [...this.off].slice(-500), touched: last(this.touched, 300), looked: last(this.looked, 500), released: [...this.released].slice(-300), jobs: this.items }, null, 1));
     this.emit('change');
-  }
-
-  /** Out of the list. That its merged work must not go live by itself outlasts it. */
-  drop(jobs) {
-    for (const j of jobs) {
-      const { live, push } = keptBack(j);
-      if (live || push) this.back.push({ id: j.id, title: j.title, machineId: j.machineId, merged: j.merged, hold: { push, deploy: isHeld(j) }, over: j.over });
-    }
-    this.items = this.items.filter((j) => !jobs.has(j));
-  }
-
-  /** Whether work in this job's project may have been kept back without Vicar knowing it any more. */
-  unsure(job) {
-    return Boolean(this.lost) && !this.lost.sure.includes(placeOf(job));
-  }
-
-  /** Other merges in this job's project that were kept back: [{ id, title, merged, why: { live, push } }]. */
-  keptBeside(job) {
-    return [...this.back, ...this.items]
-      .filter((j) => j !== job && j.machineId === job.machineId && j.merged?.root === job.merged.root)
-      .map((j) => ({ id: j.id, title: j.title, merged: j.merged, why: keptBack(j) }))
-      // An open question holds up what is merged on top of it, not the other way round.
-      .filter(({ why, merged }) => why.push || (why.live && (why.live !== 'asked' || merged.at < job.merged.at)));
-  }
-
-  /** The work of these jobs went live, or (`out`) to the server: it is not kept back any more. */
-  went(ids, how) {
-    for (const j of [...this.back, ...this.items]) if (j.merged && ids.includes(j.id)) {
-      j.merged[how] = true;
-      if (how === 'live' && this.unsure(j)) this.lost.sure.push(placeOf(j));
-    }
-    this.back = this.back.filter((j) => Object.values(keptBack(j)).some(Boolean));
-    this.save();
   }
 
   open() {
@@ -137,7 +77,7 @@ export class Jobs extends EventEmitter {
       source,
       request: String(request).slice(0, 6000),
       grant: { merge }, // what you said yes to
-      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push), deploy: Boolean(hold.deploy) || forbidsDeploy(request) }, // what you do not want done by itself
+      hold: { merge: Boolean(hold.merge), push: Boolean(hold.push) }, // what you do not want done by itself
       items: [],
       needs: [],
       wakes: [],
@@ -150,11 +90,6 @@ export class Jobs extends EventEmitter {
     if (!job.goal) throw new Error('A job needs its goal.');
     if (source === 'user' && !job.criteria.length) throw new Error('A job needs criteria: how one can tell that it is done.');
     this.add(job, items, { save: false });
-    if (source === 'user') {
-      // Said before, in a message that made no job: it may have been about this one.
-      if (this.no && !job.hold.deploy) job.said = this.no;
-      this.no = null;
-    }
     this.items.push(job);
     this.save();
     return job;
@@ -241,7 +176,7 @@ export class Jobs extends EventEmitter {
   dismiss(ref) {
     const job = this.get(ref);
     if (!job?.over) return false;
-    this.drop(new Set([job]));
+    this.items = this.items.filter((j) => j !== job);
     this.save();
     return true;
   }
@@ -268,15 +203,10 @@ export function criteriaOf(job, item) {
   return [...new Set(job.items.filter((i) => i.kind === 'work').length === 1 ? [...job.criteria, ...own] : own.length ? own : job.criteria)];
 }
 
-const DEPLOYING = new Set(['starting', 'running', 'pushing', 'pipeline', 'health']);
-/** Whether a deployment of this job is on its way (deploy.js). */
-export const isDeploying = (job) => !job.over && DEPLOYING.has(job.deploy?.state);
-
-/** One word for the whole: working | checking | needs_you | ready | deploying | done | stopped */
+/** One word for the whole: working | checking | needs_you | ready | done | stopped */
 export function stateOf(job) {
   if (job.over) return job.over;
   if (job.needs.length) return 'needs_you';
-  if (isDeploying(job)) return 'deploying';
   const tips = job.items.filter((i) => i.state !== 'stopped');
   if (tips.length && tips.every((i) => i.state === 'passed')) return 'ready';
   return tips.some((i) => i.state === 'working' || i.state === 'waiting') ? 'working' : 'checking';
@@ -296,10 +226,9 @@ export const publicJob = (job) => ({
   summary: job.summary,
   merged: job.merged ? { into: job.merged.into, commit: job.merged.commit } : null,
   pushed: job.pushed ?? null,
-  deployed: job.deployed ?? job.notDeployed ?? null,
   createdAt: job.createdAt,
   endedAt: job.endedAt ?? null,
-  needs: job.needs.map(({ id, kind, title, detail, options, data, at }) => ({ id, kind, title, detail, options, at, words: kind === 'ask' || Boolean(data?.words) })),
+  needs: job.needs.map(({ id, kind, title, detail, options, at }) => ({ id, kind, title, detail, options, at })),
   items: job.items.map((i) => ({ id: i.id, title: i.title, state: i.state, rounds: i.rounds, thread: i.thread, after: i.after, evidence: i.evidence ? publicEvidence(i.evidence) : null })),
 });
 

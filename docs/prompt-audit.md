@@ -8,8 +8,6 @@ Report of `/doctor prompt-audit` in Claude Code 2.1.358, run on 28 December 2026
 
 ## Applied
 
-This is the state of the audit. What Ultra may deploy changed after it, see [security.md](security.md).
-
 No code that enforces something was changed: `policy.js`, `approvals.js`, the gate of the memory, the checks and the review are as before.
 
 | # | Where | Finding | Pattern | Change |

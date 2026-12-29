@@ -28,14 +28,12 @@ let v;
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const put = (root, file, text) => (fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileSync(path.join(root, file), text));
 const commit = (root, file, text, message = file) => (put(root, file, text), git(root, 'add', '-A'), git(root, 'commit', '-qm', message), git(root, 'rev-parse', 'HEAD'));
-function repo(name, { deploy = false } = {}) {
+function repo(name) {
   const root = path.join(fs.realpathSync(dir), name);
   const server = `${root}.git`;
   fs.mkdirSync(root);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', server]);
   git(root, 'init', '-q', '-b', 'main');
-  // Not deployed: what comes after the push is in deploy.test.js.
-  if (!deploy) put(root, '.vicar.json', '{"deploy": false}\n');
   commit(root, 'base.txt', 'base\n', 'first');
   git(root, 'remote', 'add', 'origin', server);
   git(root, 'push', '-q', 'origin', 'main');
@@ -149,8 +147,8 @@ test('your own unchecked commits do not go along without your yes; a yes is enou
   assert.equal(there(), git(root, 'rev-parse', 'HEAD'));
 });
 
-test('a push that would deploy asks when you want no deployment; new commits on the server are brought in first', async () => {
-  const { root, server, there } = repo('pipeline', { deploy: true });
+test('a push that would deploy asks; new commits on the server are brought in first', async () => {
+  const { root, server, there } = repo('pipeline');
   commit(root, '.github/workflows/site.yml', 'on:\n  push:\n    branches: [main]\njobs:\n  x:\n    steps:\n      - run: npm run deploy\n');
   git(root, 'push', '-q', 'origin', 'main');
   // Somebody else pushed meanwhile.
@@ -161,7 +159,7 @@ test('a push that would deploy asks when you want no deployment; new commits on 
   const theirs = there();
   play.worker = async ({ text, t, put: write }) => (/got new commits/.test(text) ? git(t.meta.cwd, 'merge', '-q', '--no-edit', 'origin/main') : write('a.txt', 'a\n'));
   conduct('Pipeline', root);
-  await say('go, but do not deploy it');
+  await say('go');
   const n = await need('Pipeline', 'push');
   assert.match(n.detail, /deployment: \.github\/workflows\/site\.yml/);
   assert.equal(there(), theirs);
@@ -256,15 +254,6 @@ test('what looks private, and what does not', () => {
   assert.deepEqual(kinds(`${mail} ${home}/x`, { open: false }), [], 'in a private repository only credentials');
   const [c] = readLog('M\x1fh\x1fa\x1fb\x1fmsg\x1f\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+++ b/fake\ndiff --cc y\n+++ b/y\n@@@ -1 -1 +1 @@@\n +one side\n++both\n', 'M');
   assert.deepEqual(c.lines, [{ file: 'x', text: '++ b/fake' }, { file: 'y', text: 'one side' }, { file: 'y', text: 'both' }]);
-});
-
-test('a pipeline that cannot be read whole counts as one that deploys', async () => {
-  const { root } = repo('long-flow');
-  commit(root, '.github/workflows/long.yml', `on: push\njobs:\n${'#\n'.repeat(31_000)}  a:\n    steps:\n      - run: npm test\n`);
-  commit(root, '.github/workflows/test.yml', 'on: push\njobs:\n  a:\n    steps:\n      - run: npm test\n');
-  const machine = { exec: async (script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' }) };
-  const p = await preparePush(machine, root);
-  assert.deepEqual([p.state, p.fresh, p.deploys], ['ready', true, ['.github/workflows/long.yml']]);
 });
 
 test('a pipeline counts only when this push starts it and it puts something online', () => {

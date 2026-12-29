@@ -55,21 +55,19 @@ export async function pushTarget(machine, dir, branch = '') {
 
 /**
  * What a push of `head` to `branch` would be. Gives { state: 'none' } without a
- * remote, 'pushed' when it is there already, also under later commits (with
- * `there`, the newest, and `deploys`), 'behind' (with `there`) when the server
- * has commits that are not in it, else 'ready' with
+ * remote, 'pushed' when it is there already, 'behind' (with `there`) when the
+ * server has commits that are not in it, else 'ready' with
  *   unchecked  commits that are in none of the `checked` merges: [{ commit, head }]
  *   findings   something private; unread: what could not be looked into
  *   deploys    what a push would set off
- * `fresh`: the server was asked just now, so "not there" is certain.
- * @param {boolean} [o.only]  before a merge: only look for private data, and later commits on the server count as 'behind'
+ * @param {boolean} [o.only]  only look for private data
  */
 export async function preparePush(machine, dir, { head = null, branch = '', checked = [], only = false } = {}) {
   const to = await pushTarget(machine, dir, branch);
   if (!to) return { state: 'none' };
   const rem = shQuote(to.remote);
   // Not reachable now: the push itself will say so.
-  const fresh = await inGit(machine, dir, `export SSH_ASKPASS_REQUIRE=never; git fetch -q --no-tags --no-recurse-submodules -- ${rem}`, 60_000).then(() => true, () => false);
+  await inGit(machine, dir, `export SSH_ASKPASS_REQUIRE=never; git fetch -q --no-tags --no-recurse-submodules -- ${rem}`, 60_000).catch(() => {});
   const merges = checked.filter((c) => HASH.test(c.commit) && HASH.test(c.head));
   const out = await askGit(
     machine,
@@ -81,37 +79,34 @@ export async function preparePush(machine, dir, { head = null, branch = '', chec
       `there=$(${GIT} rev-parse -q --verify "refs/remotes/"${rem}"/$b")`,
       'printf \'%s\\036%s\\036%s\\036\' "$b" "$h" "$there"',
       '[ -n "$b" ] && [ -n "$h" ] || exit 0',
-      `[ -z "$there" ] || ${GIT} merge-base --is-ancestor "$there" "$h" || { ${GIT} merge-base --is-ancestor "$h" "$there" && printf contained || printf behind; }`,
+      `[ -z "$there" ] || ${GIT} merge-base --is-ancestor "$there" "$h" || printf behind`,
       "printf '\\036'",
-      `${GIT} log --format='%H %s' "$h" --not --remotes=${rem} -- || exit 7`,
+      `${GIT} log --format='%H %s' "$h" --not --remotes=${rem} --`,
       "printf '\\036'",
       // Only a merge as Vicar makes it: what its first parent has not is what was checked.
       ...merges.map((c) => `[ "$(${GIT} rev-parse -q --verify ${c.commit}^2)" != ${c.head} ] || ${GIT} rev-list ${c.commit}^1..${c.commit}`),
       "printf '\\036'",
-      `l=$(${GIT} ls-tree -r --name-only "$h" -- ${[...HOSTED, ...PIPELINES].map(shQuote).join(' ')}) || exit 7`,
-      // One that cannot be read whole counts as one that deploys ("!").
-      `printf '%s\\n' "$l" | while IFS= read -r f; do [ -n "$f" ] || continue; printf '%s\\037' "$f"; n=$(${GIT} cat-file -s "$h:$f" 2>/dev/null); if [ "\${n:-60001}" -le 60000 ]; then ${GIT} show "$h:$f" || printf '\\037!'; else printf '\\037!'; fi; printf '\\035'; done`,
+      `${GIT} ls-tree -r --name-only "$h" -- ${[...HOSTED, ...PIPELINES].map(shQuote).join(' ')} | while IFS= read -r f; do printf '%s\\037' "$f"; ${GIT} show "$h:$f" | head -c 60000; printf '\\035'; done`,
       'exit 0',
     ].join('\n'),
     60_000,
   );
   const [name, commit, there, behind, commits = '', known = '', ...rest] = out.split(MARK);
   if (!name || !commit) throw new Error(tr('No branch is checked out there.'));
-  const base = { fresh, remote: to.remote, key: to.key, branch: name, head: commit };
-  const deploys = [];
-  if (/heroku|dokku|piku|clever-cloud|azurewebsites|gigalixir/i.test(`${to.remote} ${to.url}`)) deploys.push(to.remote);
-  for (const f of rest.join(MARK).split('\x1d').filter((x) => x.includes('\x1f'))) {
-    const [file, text] = [f.slice(0, f.indexOf('\x1f')), f.slice(f.indexOf('\x1f') + 1)];
-    if (HOSTED.includes(file) || text.endsWith('\x1f!') || deploysOnPush(file, text, name)) deploys.push(file);
-  }
-  if (there === commit || (behind === 'contained' && !only)) return { ...base, state: 'pushed', there, deploys };
+  const base = { remote: to.remote, key: to.key, branch: name, head: commit };
+  if (there === commit) return { ...base, state: 'pushed' };
   if (behind) return { ...base, state: 'behind', there };
   const open = !(await isPrivate(machine, to.url));
   const { findings, unread } = await scanOutgoing(machine, dir, { head: commit, remote: to.remote, ref: there ? `refs/remotes/${to.remote}/${name}` : null, open });
-  const result = { ...base, state: 'ready', open, findings, unread, unchecked: [], deploys: only ? [] : deploys };
+  const result = { ...base, state: 'ready', open, findings, unread, unchecked: [], deploys: [] };
   if (only) return result;
   const fine = new Set(known.split('\n'));
   result.unchecked = commits.split('\n').filter(Boolean).filter((l) => !fine.has(l.split(' ', 1)[0])).map((l) => `${l.slice(0, 8)} ${l.slice(l.indexOf(' ') + 1)}`);
+  if (/heroku|dokku|piku|clever-cloud|azurewebsites|gigalixir/i.test(`${to.remote} ${to.url}`)) result.deploys.push(to.remote);
+  for (const f of rest.join(MARK).split('\x1d').filter((x) => x.includes('\x1f'))) {
+    const [file, text] = [f.slice(0, f.indexOf('\x1f')), f.slice(f.indexOf('\x1f') + 1)];
+    if (HOSTED.includes(file) || deploysOnPush(file, text, name)) result.deploys.push(file);
+  }
   return result;
 }
 

@@ -12,21 +12,19 @@
 //                ^___________|  what the check found goes back to its agent
 //
 // What was checked it merges and pushes by itself. Before that it looks for
-// private data and for commits nobody checked (fleet/autopush.js): then you
-// decide, or nothing goes out at all. Last, it deploys it (deploy.js).
+// private data, for commits nobody checked and for a deployment the push would
+// set off (fleet/autopush.js): then you decide, or nothing goes out at all.
 //
 // A decision that is yours becomes a "need" of the job (jobs.js) and waits
 // for as long as it takes; whatever does not depend on it goes on.
 
 import { EventEmitter } from 'node:events';
-import { chainOf, criteriaOf, isDeploying, line, publicJob, stateOf, tipsOf } from './jobs.js';
+import { chainOf, criteriaOf, line, publicJob, stateOf, tipsOf } from './jobs.js';
 import { askedOfYou, judge, pathsOf, reallyInside } from './approvals.js';
 import { snapshot } from './verify.js';
 import { Tidy } from './tidy.js';
-import { Deployer, isHeld } from './deploy.js';
 import { preparePush, pushPrepared, pushTarget } from '../fleet/autopush.js';
 import { quoted } from './prompt.js';
-import { forbidsDeploy, wantsDeploy } from './tools.js';
 import { describeAsk } from '../fleet/asks.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
@@ -81,7 +79,6 @@ export class Supervisor extends EventEmitter {
     this.finishing = new Set();
     this.active = false;
     this.tidy = new Tidy({ ultra: this, planned, wanted, wait: times.tidyWait });
-    this.deployer = new Deployer({ ultra: this, times });
     jobs.on('change', () => this.emit('change'));
   }
 
@@ -106,7 +103,6 @@ export class Supervisor extends EventEmitter {
     clearInterval(this.timer);
     clearInterval(this.tidyTimer);
     clearTimeout(this.soonTimer);
-    this.deployer.stop();
     for (const c of this.checks.values()) c.abort();
   }
 
@@ -138,14 +134,11 @@ export class Supervisor extends EventEmitter {
 
   /** Compare and act. One at a time; asked for meanwhile, once more after it. */
   look() {
-    // A deployment that began is followed to its end, also when Ultra is switched off meanwhile.
-    if (!this.active || !(this.enabled || this.deployer.busy())) return Promise.resolve();
+    if (!this.active || !this.enabled) return Promise.resolve();
     if (this.looking) return ((this.again = true), this.looking);
     this.looking = (async () => {
       do {
         this.again = false;
-        for (const job of this.jobs.open()) if (isDeploying(job)) await this.deployer.go(job).catch((err) => log.warn(`${job.title}: ${err.message}`));
-        if (!this.enabled) break;
         this.verifier.sweep();
         for (const a of this.fleet.asks()) if (!a.role && a.item.kind === 'approval' && this.keeps(a.session, a.item)) await this.allow(a.session, a.item);
         for (const job of this.jobs.open()) await this.step(job).catch((err) => log.warn(`${job.title}: ${err.message}`));
@@ -177,14 +170,12 @@ export class Supervisor extends EventEmitter {
   // --- a job ------------------------------------------------------------------------
 
   async step(job) {
-    if (isDeploying(job)) return; // looked at already
-    // Once it is merged its items are done: what went live or is about to is that merge, nothing newer.
-    for (const item of job.merged ? [] : [...job.items]) {
+    for (const item of [...job.items]) {
       if (!this.enabled || job.over || this.deciding.has(job)) return;
       await this.stepItem(job, item).catch((err) => log.warn(`${job.title}, ${item.title}: ${err.message}`));
     }
     if (job.over || this.deciding.has(job) || job.needs.length || !job.items.some((i) => i.state !== 'stopped')) return;
-    if (!job.merged && !job.items.every((i) => i.state === 'passed' || i.state === 'stopped')) return;
+    if (!job.items.every((i) => i.state === 'passed' || i.state === 'stopped')) return;
     await this.allPassed(job);
   }
 
@@ -520,7 +511,6 @@ export class Supervisor extends EventEmitter {
   }
 
   async allPassed(job) {
-    if (job.merged) return this.finish(job, ''); // cut off in between, or you decided
     const results = this.results(job);
     if (results.length > 1) {
       // Each part is fine on its own; whether they are together is another question.
@@ -544,7 +534,7 @@ export class Supervisor extends EventEmitter {
       const e = i.evidence ?? {};
       return `- ${i.title} (thread ${i.thread}): ${e.accepted ? 'accepted by the user with open defects' : 'checked'}, ${e.files === null ? 'no git' : e.files ? `${e.files} files changed` : 'NO files changed'}, ${e.checks?.length ? `${e.checks.length} checks passed` : 'no test run'}, ${e.reviewers?.length ? `reviewed by ${e.reviewers.map((r) => r.agent).join(' and ')}` : 'not reviewed'}${(e.notes ?? []).filter((n) => n.startsWith('remark:')).map((n) => `. The reviewer remarks: ${line(n.slice(7), 400)}`).join('')}`;
     });
-    return `[Vicar event] All parts of job ${job.id} "${job.title}" are checked:\n${about.join('\n')}\nCompare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged, pushed or deployed, and the assumptions. Vicar does and adds that after your summary. Only if an assumption turned out wrong, say so.`;
+    return `[Vicar event] All parts of job ${job.id} "${job.title}" are checked:\n${about.join('\n')}\nCompare with what the user asked for: ${job.goal.slice(0, 1500)}\nWhere no files changed, read the agent's answer first: it is the result, and nobody has judged it. Is something missing, add items to the job. Else call finish_job with the summary for the user: outcome first, then what changed and what is open. Not in it: whether it is merged or pushed, and the assumptions. Vicar does and adds that after your summary. Only if an assumption turned out wrong, say so.`;
   }
 
   /** For the tool finish_job, and by itself when the orchestrator cannot. Gives what happened, in words for the orchestrator. */
@@ -560,13 +550,12 @@ export class Supervisor extends EventEmitter {
   }
 
   async complete(job, summary) {
-    if (isDeploying(job)) return 'It is checked, merged and being deployed right now. Vicar tells the user how that ends; say nothing more.';
     if (summary) job.summary = String(summary).trim().slice(0, 4000);
     if (job.over) return 'This job is over already.';
-    if (job.merged && !job.needs.length) return this.push(job); // cut off in between, or you decided
     const open = job.items.filter((i) => i.state !== 'passed' && i.state !== 'stopped');
     if (open.length || !job.items.some((i) => i.state === 'passed')) return `Not finished: ${open.map((i) => `"${i.title}" is ${i.state}`).join(', ') || 'nothing in it is done'}. Only what Vicar checked can be finished.`;
     if (job.needs.length) return `Not finished: the user has to decide first: ${job.needs.map((n) => n.title).join('; ')}`;
+    if (job.merged) return this.push(job); // cut off in between
     for (const item of tipsOf(job)) {
       if (await this.verifier.holds(job, item)) continue;
       this.set(job, item, { state: 'checking', evidence: null });
@@ -581,7 +570,6 @@ export class Supervisor extends EventEmitter {
       return 'Finished. Vicar tells the user with your summary; say nothing more.';
     }
     const [{ item, copy }] = results;
-    if (this.deployer.inWay(job, copy.root)) return 'Everything is checked. Another job is being deployed from this project; Vicar merges this one by itself after it. Say nothing more.';
     if (!this.mayMerge(job, item)) {
       this.jobs.need(job, { kind: 'merge', title: tr('“{title}” is done and checked. Merge it into {branch}?', { title: job.title, branch: copy.from ?? '?' }), detail: [job.summary, this.proof(item)].filter(Boolean).join('\n\n'), options: [tr('Merge'), tr('Leave it on its branch')] });
       this.jobs.save();
@@ -598,10 +586,9 @@ export class Supervisor extends EventEmitter {
     return job.grant.merge || (!job.hold?.merge && this.trusted(job, item));
   }
 
-  /** Checked in full, every part of it: no defect you let pass, and read by a reviewer unless only texts changed. */
-  trusted(job, item) {
-    const parts = new Set([item, ...job.items.filter((i) => i.state !== 'stopped')]);
-    return [...parts].every(({ state, evidence: e }) => state === 'passed' && e?.ok === true && !e.accepted && (e.level === 'light' || e.reviewers?.length > 0));
+  /** Checked in full: no defect you let pass, and read by a reviewer unless only texts changed. */
+  trusted(job, { evidence: e }) {
+    return !job.items.some((i) => i.state !== 'stopped' && i.evidence?.accepted) && Boolean(e?.ok) && (e.level === 'light' || e.reviewers.length > 0);
   }
 
   /**
@@ -640,7 +627,7 @@ export class Supervisor extends EventEmitter {
     this.note('merge', { job: job.id, branch: copy.branch, into: copy.from, ...(r.merged ? { commit: r.merged.slice(0, 12) } : { why: r.why }) });
     if (r.merged) {
       const { evidence } = item;
-      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item), at: Date.now() };
+      job.merged = { into: copy.from, commit: r.merged, head: evidence.stamp.head, root: copy.root, trusted: this.trusted(job, item) };
       this.jobs.save();
       return this.push(job);
     }
@@ -652,11 +639,10 @@ export class Supervisor extends EventEmitter {
     return `Not merged: ${r.text} The user is asked. Say nothing more.`;
   }
 
-  /** What is merged goes to the server, unless something speaks against it, and then live (deploy.js). */
+  /** What is merged goes to the server, unless something speaks against it. */
   async push(job) {
-    const ended = (text) => this.deployer.next(job, text);
-    if (job.pushed) return ended('Merged and pushed.'); // whatever others pushed after it
-    if (job.hold?.push) return ended('Merged, not pushed.');
+    const ended = (text) => (this.done(job), `${text} Vicar tells the user with your summary; say nothing more.`);
+    if (job.hold?.push) return ended('Merged and finished, not pushed.');
     const { merged } = job;
     const machine = this.fleet.get(job.machineId);
     const ask = (title, detail, options, data = null) => {
@@ -664,55 +650,34 @@ export class Supervisor extends EventEmitter {
       return `Merged into ${merged.into}, but not pushed: ${line(detail, 600)} The user is asked. Say nothing more.`;
     };
     const names = { title: job.title, branch: merged.into };
-    let went = 'Merged and pushed.';
     try {
       const checked = this.jobs.items.filter((j) => j.merged?.trusted && j.merged.root === merged.root && j.machineId === job.machineId).map((j) => j.merged);
       const p = await preparePush(machine, merged.root, { head: merged.commit, branch: merged.into, checked });
+      if (p.state === 'none') return ended('Merged and finished. The project has no remote.');
       if (p.state === 'behind') return ask(tr('“{title}” is merged into {branch}, but the server has commits that are missing here. Try the push again?', names), tr('Bring them in first, for example with a job for it.'), [tr('Try again')]);
       if (p.state === 'ready') {
         if (p.findings.length) {
           this.note('private', { job: job.id, findings: p.findings });
           return ask(tr('“{title}” is merged into {branch}, but not pushed: something looks private.', names), p.findings.join('\n'), [tr('Look again')]);
         }
-        // Earlier merges you kept back are below this one and would go along.
-        const kept = await this.deployer.keptIn(job, machine, p.head);
-        const unwanted = kept.filter((k) => k.why.push);
-        const by = p.deploys.length ? await this.deployer.byPush(job, machine, p, kept) : null;
-        const others = [
+        const doubts = [
           p.unchecked.length ? `${tr('Commits that Vicar did not check would go along:')}\n${p.unchecked.slice(0, 20).join('\n')}` : null,
+          p.deploys.length ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null,
           p.unread.length ? `${tr('Not looked into for private data:')}\n${p.unread.join('\n')}` : null,
           job.target && job.target !== p.key ? tr('The address it is pushed to changed since the job began.') : null,
-          unwanted.length ? `${tr('Earlier work that you did not want pushed would go along:')}\n${unwanted.map((k) => `“${k.title}” (${k.merged.commit.slice(0, 8)})`).join('\n')}` : null,
-        ].filter(Boolean);
-        // A deployment needs no yes of its own when the project always had it and only checked work goes along.
-        const doubts = [...others, by && (others.length || !by.ok) ? `${tr('The push probably sets off a deployment:')} ${p.deploys.join(', ')}` : null, by?.doubt].filter(Boolean).join('\n\n');
+        ].filter(Boolean).join('\n\n');
         // Your yes is for exactly what you were shown.
         if (doubts && job.grant.push !== doubts) return ask(tr('“{title}” is merged into {branch}. Push it?', names), doubts, [tr('Push')], { doubts });
-        if (by && !doubts && by.health === undefined) return this.deployer.askHealth(job, { push: true });
         if (!this.enabled) return 'Merged, not pushed yet: Ultra is off.';
-        if (job.over || job.hold?.push || (by && !doubts && isHeld(job))) return 'Merged, not pushed: something changed meanwhile. Vicar goes on by itself.';
-        job.mixed = p.unchecked.length > 0;
-        if (by) this.deployer.pushing(job, p, by);
         await pushPrepared(machine, merged.root, p);
-        if (unwanted.length) this.jobs.went(unwanted.map((k) => k.id), 'out');
         this.note('push', { job: job.id, to: `${p.remote}/${p.branch}`, commit: p.head.slice(0, 12) });
       }
-      // Somebody pushed it along with something of theirs: what that set off is followed as well.
-      if (p.state === 'pushed' && p.deploys.length) this.deployer.pushing(job, { ...p, head: p.there }, await this.deployer.byPush(job, machine, p, await this.deployer.keptIn(job, machine, p.there)));
-      if (p.state === 'none') went = 'Merged. The project has no remote.';
-      else job.pushed = `${p.remote}/${p.branch}`;
-      if (job.deploy?.state === 'pushing') this.deployer.pushed(job);
+      job.pushed = `${p.remote}/${p.branch}`;
     } catch (err) {
-      // It may have arrived all the same, and what it sets off then runs.
-      if (job.deploy?.state === 'pushing') {
-        const known = await this.deployer.arrived(job, machine).then(() => true, () => false);
-        if (job.deploy?.state === 'pipeline') return ended('Merged and pushed.');
-        if (!known) return this.deployer.failed(job, `${tr('Whether the push arrived cannot be seen.')}\n${err.message}`, 'pushing', { unknown: true }), 'Merged. Whether the push arrived is unknown; the user is asked. Say nothing more.';
-      }
       this.note('push', { job: job.id, why: err.message });
       return ask(tr('“{title}” is merged into {branch}, but could not be pushed. Try again?', names), err.message, [tr('Try again')]);
     }
-    return ended(went);
+    return ended('Merged, pushed and finished.');
   }
 
   /** You told it to push a project (run_command in tools.js). Gives what came of it, for the orchestrator. */
@@ -752,13 +717,13 @@ export class Supervisor extends EventEmitter {
     const quiet = job.source === 'thread' && !job.items.some((i) => i.rounds);
     this.jobs.end(job, 'done');
     if (job.source === 'user') this.settle(job);
-    const kept = job.source === 'user' ? this.results(job).find(({ item }) => item.evidence.stamp.head !== job.merged?.head)?.copy.branch : null;
+    const kept = !job.merged && job.source === 'user' ? this.results(job)[0]?.copy.branch : null;
     this.emit('done', {
       job,
       quiet,
       text: [
         job.summary || (job.source === 'thread' ? tr('“{title}” is checked.', { title: job.title }) : tr('“{title}” is done.', { title: job.title })),
-        [tip ? this.proof(tip) : null, job.merged ? tr('Merged into {branch}', { branch: job.merged.into }) : null, kept ? (job.merged ? tr('Not merged: what is on the branch {branch}', { branch: kept }) : tr('It is on the branch {branch}', { branch: kept })) : null, job.pushed ? tr('Pushed to {branch}', { branch: job.pushed }) : job.merged ? tr('Not pushed') : null, job.deployed ?? job.notDeployed].filter(Boolean).join(' · '),
+        [tip ? this.proof(tip) : null, job.merged ? tr('Merged into {branch}', { branch: job.merged.into }) : kept ? tr('It is on the branch {branch}', { branch: kept }) : null, job.pushed ? tr('Pushed to {branch}', { branch: job.pushed }) : job.merged ? tr('Not pushed') : null].filter(Boolean).join(' · '),
         job.assumptions.length ? `${tr('Assumed')}: ${job.assumptions.join('; ')}` : null,
       ].filter(Boolean).join('\n\n'),
     });
@@ -776,7 +741,6 @@ export class Supervisor extends EventEmitter {
   async stopJob(ref) {
     const job = this.jobs.get(ref);
     if (!job || job.over) return false;
-    if (isDeploying(job)) await this.deployer.halt(job);
     for (const item of job.items) {
       this.checks.get(`${job.id} ${item.id}`)?.abort();
       const { machine, thread } = this.fleet.locate(item.thread ?? '');
@@ -816,7 +780,7 @@ export class Supervisor extends EventEmitter {
       const verdict = this.judge(session, item);
       return verdict === 'ok' || (verdict === 'push' && own?.job.source === 'user');
     }
-    return Boolean(own) && !own.job.merged && !askedOfYou(item); // after the merge nobody works for the job any more
+    return Boolean(own) && !askedOfYou(item);
   }
 
   judge(session, item) {
@@ -927,8 +891,7 @@ export class Supervisor extends EventEmitter {
 
   /** A turn of a thread that works for a job is over: the supervisor's business, nothing to report. */
   onEnded(session) {
-    const found = this.enabled ? this.jobs.ofThread(session.id) : null;
-    if (!found || found.job.merged) return false;
+    if (!this.enabled || !this.jobs.ofThread(session.id)) return false;
     this.soon();
     return true;
   }
@@ -1011,32 +974,6 @@ export class Supervisor extends EventEmitter {
     return { ok: true, text: 'Asked. Vicar tells you what they say. End your turn here.' };
   }
 
-  /**
-   * Everything you say or write passes here, before anything is made of it: a
-   * "do not deploy" counts also when the orchestrator overlooks it. About a
-   * certain job (`job`, or the one `thread` works for) it holds that one. Else
-   * it may mean any that is open, or the next one: each of them asks you before
-   * it deploys.
-   */
-  heard(text, { job = null, thread = null } = {}) {
-    const about = job ?? (thread && this.jobs.ofThread(thread)?.job);
-    if (thread && !about) return;
-    if (!forbidsDeploy(text)) {
-      if (!about && this.jobs.no && wantsDeploy(text)) (this.jobs.no = null), this.jobs.save();
-      return;
-    }
-    const said = { text: line(text, 300), at: Date.now() };
-    const meant = about ? [about] : this.jobs.open().filter((j) => j.source === 'user');
-    for (const j of meant) {
-      j.grant = { ...j.grant, deploy: null, push: null }; // an earlier yes no longer counts
-      if (about) j.hold = { ...j.hold, deploy: true };
-      else j.said = said;
-      if (isDeploying(j)) this.progress(tr('“{title}” is being deployed already. Stopping the job stops the command.', { title: j.title }), { spoken: true });
-    }
-    this.jobs.no = about ? null : said;
-    this.jobs.save();
-  }
-
   // --- your decisions ------------------------------------------------------------------------
 
   /** `answer`: the number of an option (0-based), or for a question your own words. False when it is no longer open. */
@@ -1046,10 +983,9 @@ export class Supervisor extends EventEmitter {
     const { job, need } = found;
     const pick = Number.isInteger(answer) ? answer : need.options.findIndex((o) => o.toLowerCase() === String(answer ?? '').trim().toLowerCase());
     const words = Number.isInteger(answer) ? need.options[answer] : String(answer ?? '').trim();
-    if (!words || (pick < 0 && need.kind !== 'ask' && !need.data?.words)) return false;
+    if (!words || (pick < 0 && need.kind !== 'ask')) return false;
     if (!this.jobs.settle(job, need)) return false;
     this.note('decided', { job: job.id, need: need.kind, title: need.title, answer: words });
-    if (pick < 0 || need.kind === 'ask') this.heard(words, { job });
     const item = job.items.find((i) => i.id === need.item);
     this.deciding.add(job);
     try {
@@ -1087,8 +1023,6 @@ export class Supervisor extends EventEmitter {
         else if (need.data?.doubts) job.grant.push = need.data.doubts;
         await this.finish(job, '');
         return;
-      case 'deploy':
-        return void (await this.deployer.decided(job, need, pick, words));
       case 'checks': {
         const machine = this.fleet.get(job.machineId);
         this.actions.allowChecks(machine, need.data.project, pick === 0 ? need.data.commands : need.data.suggested ? null : [], { suggested: need.data.suggested });
