@@ -6,11 +6,11 @@ Report of `/doctor prompt-audit` in Claude Code 2.1.358, run on 28 December 2026
 
 **Assumptions.** Target model: Claude Opus 5.6. Scope: every text of this repository that reaches a model. Git history was not used to date lines, since the audit ran in a git worktree. .env files, credential files, private keys, and a coding agent's settings and MCP files are outside this audit, so a prompt or model ID kept in one may not have been checked. What the changes do to the behaviour of real agents was not measured.
 
-**Not only the audit is on this branch.** The audit ended with commit 4e93463. The branch it was made on, `vicar/prompt-audit`, also carries other work that **loosens a safeguard**: with Ultra on, a deployment no longer always waits for a yes. See [Loosened on the same branch, not by the audit](#loosened-on-the-same-branch-not-by-the-audit).
+**Not only the audit is on this branch.** The audit is every commit up to 4e93463 and, as a later correction, f39dbdd. The branch it was made on, `vicar/prompt-audit`, also carries other work that **loosens a safeguard**: with Ultra on, a deployment no longer always waits for a yes. See [Loosened on the same branch, not by the audit](#loosened-on-the-same-branch-not-by-the-audit).
 
 ## Applied
 
-The audit changed no code that enforces something: up to 4e93463, `policy.js`, `approvals.js`, the gate of the memory, the checks, the review and the question before a deploying push are as before. That does not hold for the commits after it.
+The audit changed no code that enforces a safeguard; the only code it changed is the cap of `read_thread` (row 20). Up to 4e93463 and in f39dbdd, `policy.js`, `approvals.js`, the gate of the memory, the checks, the review and the question before a deploying push are as before. That does not hold for the other commits after 4e93463.
 
 | # | Where | Finding | Pattern | Change |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ The audit changed no code that enforces something: up to 4e93463, `policy.js`, `
 | 7 | `prompt.js` | "Never read raw logs aloud", "before you speak": only the headline is spoken | stale fact | "not its raw output", "before you answer" |
 | 8 | `reflect.js` | Agents work "in terminal sessions" | stale fact | "in threads" |
 | 9 | `CLAUDE.md` | `test/cache.test.js` does not exist; the tests take longer than "about 30 s" on a small machine | stale fact | An existing file, "30 s to 3 min" |
-| 10 | `toolset.js`, `verify.js`, `remote/files.js` | Descriptions of one line without results, limits or refusals | under-described tools | Added for `list_threads`, `read_thread`, `send_message`, `start_thread`, `wait_for_thread`, `delete_thread`, `run_command`, `ask_user`, `remember`, `forget`, `write_note`, `list_tasks`, `work`, `search`, `check`, and `read` and `edit` of remote files. `ask_user` lost "Rarely needed": when to ask is a rule in `prompt.js`. `read_thread` now keeps to the 100 entries it names (`tools.js`) |
+| 10 | `toolset.js`, `verify.js`, `remote/files.js` | Descriptions of one line without results, limits or refusals | under-described tools | Added for `list_threads`, `read_thread`, `send_message`, `start_thread`, `wait_for_thread`, `delete_thread`, `run_command`, `ask_user`, `remember`, `forget`, `write_note`, `list_tasks`, `work`, `search`, `check`, and `read` and `edit` of remote files. `ask_user` lost "Rarely needed": when to ask is a rule in `prompt.js`. |
 | 11 | `prompt.js`, `remember`, `ask_user`, `reflect.js` | Code cuts off or refuses long texts, the prompts did not say at what length | strict limits | Lengths stated, most of them from the constants in the code; advice to aim for about 70 % |
 | 12 | `prompt.js`, "How you answer" | "Call your tools first, without announcing them" gives no reason | update suppressor | Gives it: the first line is taken for the headline |
 | 13 | `prompt.js`, "How you answer" | "Skip filler like …" | list of banned phrases | Removed; the rule for the headline says what is wanted |
@@ -32,6 +32,8 @@ The audit changed no code that enforces something: up to 4e93463, `policy.js`, `
 | 16 | `supervisor.js`, `RULES` | Tells the agent that tests are run again and another agent reviews | talk about the grader | Removed (below) |
 | 17 | `rules.js`, `publish.js` | "at most twelve words", "one to three short sentences", which nothing enforces | word counts | "short" |
 | 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: at the end of the audit, a deployment always waited for a yes. Within a job of Ultra that no longer holds (below) |
+| 19 | `prompt.js`, "How you work"; `send_message` | "A thread at rest can have a cold prompt cache" and then gets no task: `coldThread()` in `tools.js` holds back only conversations over 20,000 tokens | description differs from behaviour | Both say that it concerns long conversations, `send_message` with the number (f39dbdd) |
+| 20 | `toolset.js`, `read_thread` | "At most 100" entries, a limit stated with row 10: the code gave up to 200 when asked for more | description differs from behaviour | The code keeps to 100 (`tools.js`), with a test in `test/robust.test.js` (f39dbdd) |
 
 ### The two findings that touch safeguards
 
@@ -53,7 +55,7 @@ The deploy command runs with the rights of the host's user, and what the script 
 
 What still asks or prevents it: work with an accepted defect or without its review, a part that was left out, unchecked or uncommitted changes in the folder, earlier work that was kept back, a way that is unclear or that the job changed, and "do not deploy" from the user, which is found by words and can be missed. `"deploy": false` in `.vicar.json` switches it off for a project. A deployment outside of a job asks as before, and Ultra is off by default. All conditions: [security.md](security.md).
 
-To merge the audit without it, nothing of this branch is needed beyond 4e93463; later commits that are not about deployment only steady two tests (9721e6c, f47fcaa).
+To merge the audit without it, take the commits up to 4e93463 and then f39dbdd, which has rows 19 and 20 and applies there without conflicts. Without f39dbdd those two corrections are missing. Two more commits are not about deployment and only steady tests (9721e6c, f47fcaa). This report in its newest form describes the whole branch.
 
 ## Not applied
 
