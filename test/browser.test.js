@@ -631,6 +631,55 @@ test('Settings → Voice: the second pass can be turned off, then its model can 
   assert.deepEqual(b.errors, []);
 });
 
+test('Settings → Orchestrator: the model field and the status follow the chosen agent', opts, async () => {
+  const { infos } = world.agents;
+  const claude = infos.find((i) => i.id === 'claude');
+  const own = claude.models;
+  claude.models = [{ id: '', label: 'Default' }, { id: 'opus', label: 'Opus' }];
+  infos.push({ ...claude, id: 'agy', label: 'Antigravity', models: [{ id: '', label: 'Default' }, { id: 'gemini-x', label: 'Gemini X' }] });
+  const store = (code) => b.ev(`import('/js/store.js').then(({ state, set, agentsOf }) => { ${code} })`);
+  const says = (patch) => store(`set('orchestrator', { ...state.orchestrator, brainStarting: false, brainError: null, ...${JSON.stringify(patch)} })`);
+  const old = { brain: 'Claude Code on here', brainKind: 'claude', brainSession: 'local/t1' };
+  const field = () => b.ev(`(() => { const s = document.querySelector('#or-model'); return s && [document.querySelector('label[for=or-model]').textContent, ...[...s.options].map((x) => x.textContent)].join('|'); })()`);
+  const status = (text) => until(() => b.ev(`document.querySelector('.modal-content .callout[role=status]')?.textContent === ${JSON.stringify(text)}`));
+  const pick = (id, value) => b.ev(`(() => { const s = document.querySelector('#${id}'); s.focus(); s.value = '${value}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  try {
+    await store(`return agentsOf('local', { refresh: true }).then(() => null)`);
+    await says(old);
+    await b.ev(`import('/js/views/settings.js').then((m) => m.openSettings('orchestrator'))`);
+    await status('Running: Claude Code on here.');
+    await until(async () => (await field()) === 'Model for Claude Code|Default|Opus');
+
+    // The select keeps the focus; label and list follow all the same, and what still runs is no longer called right.
+    await pick('or-agent', 'agy');
+    await until(async () => (await field()) === 'Model for Antigravity|Default|Gemini X');
+    assert.equal(await b.ev(`document.activeElement.id`), 'or-agent');
+    await status('Your choice is not applied yet. Still running: Claude Code on here.');
+    if (process.env.SHOT_ORCHESTRATOR) await b.shot(process.env.SHOT_ORCHESTRATOR);
+    await says({ ...old, brainStarting: true });
+    await status('Starting Antigravity…');
+    await says({ brain: null, brainKind: null, brainSession: null, brainError: 'It is signed out.' });
+    await status('Antigravity is not running, and no other agent takes its place: It is signed out.');
+    await says({ brain: 'Antigravity on here', brainKind: 'agy', brainSession: 'local/t2' });
+    await status('Running: Antigravity on here.');
+
+    // The model is kept for that agent only.
+    await pick('or-model', 'gemini-x');
+    await until(() => store(`return state.settings.orchestrator.models.agy === 'gemini-x'`));
+    assert.equal(await store(`return state.settings.orchestrator.models.claude ?? ''`), '');
+
+    // And back.
+    await pick('or-agent', 'claude');
+    await until(async () => (await field()) === 'Model for Claude Code|Default|Opus');
+    assert.deepEqual(b.errors, []);
+  } finally {
+    claude.models = own;
+    infos.splice(infos.findIndex((i) => i.id === 'agy'), 1);
+    await b.ev(`document.querySelector('.modal-backdrop')?.click()`);
+    await store(`set('orchestrator', { ...state.orchestrator, brain: null, brainKind: null, brainSession: null, brainError: null, brainStarting: false }); return agentsOf('local', { refresh: true }).then(() => null)`);
+  }
+});
+
 test('after a restart you sign in again, and what did not get through is in the message box', opts, async () => {
   await b.ev(`location.hash = '#/'`);
   await b.focus('.composer-dock .composer-input');
