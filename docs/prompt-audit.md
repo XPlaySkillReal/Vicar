@@ -29,12 +29,16 @@ No code that enforces something was changed: `policy.js`, `approvals.js`, the ga
 | 15 | `supervisor.js`, defects go back | "check it yourself before you answer" names no check | generic self-check | Not removed, since that would weaken a safeguard (below); made specific: "with the project's tests where there are any" |
 | 16 | `supervisor.js`, `RULES` | Tells the agent that tests are run again and another agent reviews | talk about the grader | Removed (below) |
 | 17 | `rules.js`, `publish.js` | "at most twelve words", "one to three short sentences", which nothing enforces | word counts | "short" |
-| 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: a deployment always waits for a yes |
+| 18 | `prompt.js`, "Thinking along" | "and deploy when it works" was an example of a step to send at once; the same point says deploying waits for a yes | contradiction | Another example, "and write the docs when it works". The rule is stricter for it: the orchestrator waits for a yes before every deployment (see below for what the code can tell) |
 
 ### The two that touch safeguards
 
 - **15, checking a fix.** The guide says to delete such a line. That would weaken a safeguard: a thread of the user's that Ultra looks after never got `RULES`, so this sentence is the only place where Vicar asks its agent to test a fix. It stays, and `test/ultra.test.js` holds it.
 - **16, the notice about the check.** Its removal takes away one thing: agents no longer know beforehand that somebody looks at their work, which may have kept some from claiming too much. It was removed because the check does not depend on it, the rules still say to run the tests, not to weaken them, and to "say plainly in your answer what is not done or uncertain", and the notice was not always true: changes to texts only get no test run and no reviewer. To have it back, restore the sentence in `RULES`.
+
+### Deployments
+
+The audit changed nothing about when Vicar deploys. Deploying is no part of an Ultra job, it stays on the list of what the orchestrator asks the user about, and a push that looks as if it set off a deployment asks first. That last check reads the pipeline and hosting files of the project; a deployment set up only at the provider cannot be seen ([security.md](security.md)).
 
 ## Not applied
 
