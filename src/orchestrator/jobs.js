@@ -4,6 +4,8 @@
 //
 //   job   { id, title, goal, criteria, assumptions, machineId, cwd, source: 'user' | 'thread',
 //           request, grant: { merge, push, deploy }, hold: { merge, push, deploy }, merged, pushed, deploy (deploy.js), deployed, items, needs, wakes, notes, summary, over: 'done' | 'stopped' | null }
+//         base: the project's commit before the first agent began. merged: { into, commit, head, before, since?, root, trusted, at }:
+//         `commit` holds what was checked and nothing else, `before` is the project before the job, `since` where the copy began, if you merged it by hand
 //   item  { id, title, prompt, criteria, agent, after, kind, thread, threads, state, rounds, evidence }
 //         state: waiting | working | checking | passed | needs_you | stopped
 //   need  { id, kind, title, detail, options, item, data }: a decision of yours. It never expires.
