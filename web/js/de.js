@@ -55,6 +55,7 @@ export default {
   "Answer {label}": "{label} antworten",
   "Interrupt {label}": "{label} unterbrechen",
   "Stops the agent’s current turn.": "Bricht den laufenden Schritt des Agenten ab.",
+  "Add work to the job “{title}”": "Dem Auftrag „{title}“ Arbeit hinzufügen",
   "Run a command on {machine}": "Befehl auf {machine} ausführen",
   "the machine": "der Maschine",
   "Vicar is already set up.": "Vicar ist bereits eingerichtet.",

@@ -702,6 +702,11 @@ function describeRisk(name, input, ctx) {
       const p = checkPlan(input, ctx);
       return { title: tr('Plan “{command}”, {when}', { command: tr(p.command), when: ctx.plans.when(p) }), detail: [p.who, p.what].filter(Boolean).join('\n') };
     }
+    case 'job':
+      return {
+        title: tr('Add work to the job “{title}”', { title: ctx.ultra?.jobs.get(input.id)?.title ?? input.id }),
+        detail: [...(input.items ?? []).map((i) => `${i.title ?? ''}\n${i.prompt ?? ''}`.trim()), ...(input.assumptions ?? [])].join('\n\n'),
+      };
     case 'run_command':
       return { title: tr('Run a command on {machine}', { machine: input.machine ?? tr('the machine') }), detail: `${input.folder}$ ${input.command}` };
     default:
@@ -749,7 +754,7 @@ export class ToolRunner {
     const scope = turn.ultra ? ultra.scope : null;
     // What the events of this turn are about; a job's are about its project.
     const job = turn.job && ultra.jobs?.get(turn.job.id);
-    const about = turn.kind !== 'event' ? null : hooks.job ? (job ? [{ places: [{ machineId: job.machineId, cwd: job.cwd }] }] : null) : hooks.about;
+    const about = turn.kind !== 'event' ? null : hooks.job ? (job ? [{ places: [{ machineId: job.machineId, cwd: job.cwd }], job: job.id }] : null) : hooks.about;
     if (scope) {
       turn.reachesJob = (id) => scope.reachesJob(id, about);
       turn.mayRetry = (i) => this.mayRetry(i, turn, about);

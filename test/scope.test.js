@@ -276,6 +276,81 @@ test('a wake of yours goes on by itself; one planned in an event turn does no mo
   play.orchestrator = null;
 });
 
+test('a wake reaches a job only when you planned it or a turn about that job did, and new work is judged', async () => {
+  const { ultra } = o;
+  const root = repo('wake-job');
+  const a = await finished(root, 'Bystander');
+  const make = (title) => ultra.jobs.create({ title, goal: 'a', criteria: ['a'], machineId: 'local', cwd: root, root, items: [{ title, prompt: 'a', state: 'stopped' }] });
+  const [job, other] = [make('Mine'), make('Other')];
+  const real = { recheck: ultra.recheck, finish: ultra.finish, soon: ultra.soon };
+  const did = [];
+  Object.assign(ultra, { recheck: (j) => did.push(`verify ${j.title}`), finish: async (j) => (did.push(`finish ${j.title}`), 'ok'), soon() {} });
+  let calls;
+  let results;
+  play.orchestrator = async ({ text, tool }) => {
+    if (!/You planned this for now: job-look/.test(text)) return;
+    const out = [];
+    for (const c of calls) out.push(await tool(...c));
+    results = out;
+  };
+  /** Plans a wake in such a turn, lets it come through the real orchestrator, and gives what its calls came to. */
+  const wake = async (hooks, ...list) => {
+    const res = await o.runner.run('automate', { in: '3h', run: { do: 'wake', text: 'job-look' } }, hooks);
+    assert.equal(res.ok, true, res.text);
+    const p = o.runner.ctx.plans.items.at(-1);
+    o.runner.ctx.plans.remove(p.id);
+    [calls, results] = [list, null];
+    await o.runPlan(JSON.parse(JSON.stringify(p))); // as after a restart
+    await until(() => results);
+    return results.map((r) => r.ok);
+  };
+  const add = (prompt = 'Run the tests', j = job) => ['job', { id: j.id, items: [{ title: 'More', prompt }] }];
+  const all = (j) => [add(undefined, j), ['verify_job', { job: j.id }], ['finish_job', { job: j.id, summary: 's' }]];
+  const agent = { turnKind: 'event', about: of(a), sessions: [a] };
+  const ofJob = { turnKind: 'event', job: job.id };
+  const yours = { turnKind: 'user', turnText: 'go' };
+  const again = (j) => ['job', { need: ultra.jobs.need(j, { kind: 'merge', title: 'Again?', options: ['Try again', 'Leave it'], retry: 0 }).id, answer: 'Try again' }];
+  try {
+    const n = asked.length;
+    for (const [tool, args] of all(job)) assert.equal((await o.runner.run(tool, args, agent)).ok, false, `${tool} in the event turn itself`);
+    assert.deepEqual(await wake(agent, ...all(job)), [false, false, false], 'planned when another agent reported');
+    assert.deepEqual([did, job.items.length, asked.length], [[], 1, n], 'refused, without a question');
+
+    assert.deepEqual(await wake(ofJob, ...all(job)), [true, true, true]);
+    assert.deepEqual([did.splice(0), job.items.length], [['verify Mine', 'finish Mine'], 2]);
+    assert.deepEqual(await wake(ofJob, ...all(other), again(other)), [false, false, false, false], 'another job of the same project');
+    assert.deepEqual([did, other.items.length], [[], 1]);
+
+    assert.deepEqual(await wake(yours, ...all(other)), [true, true, true], 'a wake of yours');
+    for (const hooks of [ofJob, yours]) {
+      const before = asked.length;
+      assert.deepEqual(await wake(hooks, add('Deploy it')), [false]);
+      assert.equal(asked.length, before + 1, 'risky work asks');
+      assert.deepEqual([/Mine/.test(asked.at(-1).title), asked.at(-1).detail], [true, 'More\nDeploy it']);
+    }
+    // The steps, and that you had work given out there.
+    ultra.jobs.asked.find((x) => x.cwd === root).left = 1;
+    assert.deepEqual(await wake(ofJob, add(), add()), [true, false]);
+    ultra.jobs.asked = [];
+    assert.deepEqual(await wake(ofJob, add()), [false]);
+
+    // Several events in one turn, planned on from there: never more than each of them.
+    const { scope } = ultra;
+    const places = [{ machineId: 'local', cwd: root }];
+    const [mine, theirs] = [job, other].map((j) => ({ places, job: j.id }));
+    for (const [about, reaches] of [[[mine], true], [[mine, { by: 'user' }], true], [[mine, theirs], false], [[mine, ...of(a)], false], [[mine, null], false], [[{ places }], false]]) {
+      assert.equal(scope.reachesJob(job.id, about), reaches);
+      assert.equal(scope.reachesJob(job.id, [scope.handOn(about)]), reaches, 'handed on');
+      assert.equal(scope.reachesJob(job.id, [scope.handOn([scope.handOn(about)])]), reaches, 'twice');
+    }
+    assert.equal(scope.has([scope.handOn([mine, theirs])], other), false);
+  } finally {
+    Object.assign(ultra, real);
+    for (const j of [job, other]) j.over = 'stopped';
+    play.orchestrator = null;
+  }
+});
+
 test('a plan is judged by the machine it will run on, and once more when it runs', async () => {
   const root = repo('machines');
   const a = await finished(root, 'Here');

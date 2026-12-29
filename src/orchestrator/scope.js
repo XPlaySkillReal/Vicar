@@ -134,7 +134,9 @@ export class Scope {
   //
   // `about` has one entry per event of the turn: { session } an agent said
   // something, { by: 'user' } you planned it, { places } planned or run for
-  // these, null for anything else, which opens nothing.
+  // these, null for anything else, which opens nothing. `job` next to the
+  // places: of the jobs only this one, the one whose turn planned it; null: of
+  // several, so none.
 
   /** Whether all of it was planned by you: then the turn carries out your own words. */
   byUser(about) {
@@ -151,9 +153,17 @@ export class Scope {
     return lists[0].filter((p, i, all) => all.findIndex(same(p)) === i && lists.every((l) => l.some(same(p))));
   }
 
-  /** What a plan made in this turn may be about later: { by: 'user' } or { places }. */
+  /** What a plan made in this turn may be about later: { by: 'user' } or { places, job? }, never more than the turn itself. */
   handOn(about) {
-    return this.byUser(about) ? { by: 'user' } : { places: this.projects(about).map(({ machineId, root }) => ({ machineId, cwd: root })) };
+    if (this.byUser(about)) return { by: 'user' };
+    const bound = (about ?? []).filter((a) => a?.job !== undefined);
+    const job = bound.length ? (bound.find((a) => this.onlyJob(about, a.job))?.job ?? null) : undefined;
+    return { places: this.projects(about).map(({ machineId, root }) => ({ machineId, cwd: root })), ...(job === undefined ? {} : { job }) };
+  }
+
+  /** Whether all of it is your own words or comes from the turns of this one job. */
+  onlyJob(about, id) {
+    return Boolean(id && about?.length) && about.every((a) => a?.by === 'user' || a?.job === id);
   }
 
   /** The projects where this turn may go on by itself. */
@@ -175,8 +185,14 @@ export class Scope {
       return this.follows(args.run.do, args.run.args ?? {}, about);
     }
     const open = planned ? this.projects(about) : this.open(about);
-    if (!open.length || isRisky(`${args.title ?? ''}\n${args.prompt ?? ''}`)) return null;
     const { fleet, jobs, settings, worktrees } = this.ultra;
+    if (tool === 'job') {
+      const job = jobs.get(args.id);
+      const words = [...(args.items ?? []).flatMap((i) => Object.values(i)), ...(args.assumptions ?? [])].flat();
+      if (!job || !this.reachesJob(job.id, about) || words.some(isRisky)) return null;
+      return open.find((p) => p.machineId === job.machineId && p.root === this.rootOf(job)) ?? null;
+    }
+    if (!open.length || isRisky(`${args.title ?? ''}\n${args.prompt ?? ''}`)) return null;
     if (tool === 'start_thread') {
       const machine = this.machine(args.machine);
       // One that is away cannot be looked at.
@@ -193,13 +209,19 @@ export class Scope {
     return open.find((p) => p.machineId === session.machineId && p.root === root) ?? null;
   }
 
-  /** Whether something planned may go on with this job. An agent's own event may not, unless it is one of the job (supervisor.js, context). */
+  /**
+   * Whether something planned may go on with this job: you planned it, or a
+   * turn about this very job did. An agent's own event may not, nor what was
+   * planned in one, even in the same project.
+   */
   reachesJob(id, about) {
     const job = this.ultra.jobs.get(id);
-    return Boolean(job) && !job.over && Boolean(about?.length) && about.every((a) => a && !a.session) && this.has(about, job);
+    return Boolean(job) && !job.over && this.onlyJob(about, id) && this.has(about, job);
   }
 
+  /** Whether the turn is about the project of this job, and not bound to another job. */
   has(about, job) {
+    if (about?.some((a) => a?.job !== undefined && a.job !== job.id)) return false;
     const root = this.rootOf(job);
     return this.projects(about).some((p) => p.machineId === job.machineId && p.root === root);
   }

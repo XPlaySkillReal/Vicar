@@ -74,7 +74,7 @@ const FOLLOWS = new Set(['send_message', 'start_thread', 'settle_thread', 'autom
  * @param {boolean} [turn.follows]  whether this very call only follows through on what you asked for
  * @param {boolean} [turn.disposable]  whether the thread to delete is finished and nothing is lost with it
  * @param {(input: object) => boolean} [turn.mayRetry]  whether the answer to a decision about a job is only to try again
- * @param {(job: string) => boolean} [turn.reachesJob]  whether something planned is about the project of that job
+ * @param {(job: string) => boolean} [turn.reachesJob]  whether something planned by you, or in a turn about that job, may go on with it
  * @param {(session: string) => boolean} [turn.reports]  whether the event is about that session
  */
 export function decide(tool, input, turn) {
@@ -83,7 +83,8 @@ export function decide(tool, input, turn) {
     if (yours(turn)) return null;
     if (tool === 'job' && input.need !== undefined) return turn.mayRetry?.(input) ? null : { refuse: 'Not done: that is for the user to decide, in a message of theirs. In a turn like this you can only choose to try again, where the snapshot says so.' };
     const id = input[tool === 'job' ? 'id' : 'job'];
-    if (!turn.job && id && turn.reachesJob?.(id)) return null;
+    // New work for it is judged like any other task given without you.
+    if (!turn.job && id && turn.reachesJob?.(id)) return tool === 'job' && (input.items || input.assumptions) && !turn.follows ? 'confirm' : null;
     return turn.job && id === turn.job.id ? null : { refuse: turn.job ? `Not done: this turn is about job ${turn.job.id} only.` : NOT_ASKED };
   }
   if (turn.ultra && turn.kind === 'user' && (tool === 'interrupt_thread' || (tool === 'run_command' && turn.routine?.(input)))) return null;
