@@ -460,7 +460,8 @@ export class MemoryView {
           steps: h('textarea.input', { rows: 6 }, i.steps ?? ''),
         }
       : { text: h('textarea.input', { rows: 3 }, i.text ?? ''), title: h('input.input', { value: i.title ?? '', maxLength: 80, placeholder: i.shownAs ?? '' }) };
-    const full = isPb ? null : h('input', { type: 'checkbox', checked: i.full === true });
+    const full = isPb ? null : h('input', { type: 'checkbox', checked: i.guards || i.full !== false, disabled: i.guards });
+    const wasFull = full?.checked;
     const close = () => backdrop.remove();
     const backdrop = h(
       'div.modal-backdrop',
@@ -471,7 +472,7 @@ export class MemoryView {
           onsubmit: async (ev) => {
             ev.preventDefault();
             const body = Object.fromEntries(Object.entries(fields).map(([k, el]) => [k, el.value]));
-            if (full) body.full = full.checked;
+            if (full && full.checked !== wasFull) body.full = full.checked; // untouched: not judged
             try {
               await put(`/api/memory/${i.id}`, body);
             } catch (err) {

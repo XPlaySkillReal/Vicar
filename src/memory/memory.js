@@ -120,7 +120,8 @@ export class Memory extends EventEmitter {
 
   /**
    * Add a memory item after passing the gate. `actor` is user | live | reflection.
-   * `full`: always say it in full, never only its title.
+   * `full`: true, it guards something: always say it in full; false, judged that
+   * the title is enough; left out, nobody has judged it, so it is said in full.
    * Returns { item } or { error }.
    */
   add({ kind, text, title, when, steps, full, actor = 'live', evidence = [], status, replaces = null }) {
@@ -143,7 +144,7 @@ export class Memory extends EventEmitter {
       // Same idea already known: refresh it instead of adding a near-copy.
       // Said again by you, a proposal counts, unless it would replace something you pinned.
       const counts = dup.status === 'proposed' && actor !== 'reflection' && !this.items.some((i) => i.id === dup.replaces && i.pinned);
-      return this.update(dup.id, { ...(kind === 'playbook' ? { steps, when } : { text, title: title ?? undefined, full: full === true || undefined }), ...(counts ? { status: 'active' } : {}) }, { actor, reason: 'merged near-duplicate' });
+      return this.update(dup.id, { ...(kind === 'playbook' ? { steps, when } : { text, title: title ?? undefined, full }), ...(counts ? { status: 'active' } : {}) }, { actor, reason: 'merged near-duplicate' });
     }
     const now = Date.now();
     const item = {
@@ -155,7 +156,7 @@ export class Memory extends EventEmitter {
       steps: steps ?? null,
       status: status ?? (actor === 'reflection' ? 'candidate' : 'active'),
       pinned: false,
-      ...(full === true || this.items.find((i) => i.id === replaces)?.full ? { full: true } : {}),
+      ...(this.items.find((i) => i.id === replaces)?.full === true ? { full: true } : typeof full === 'boolean' ? { full } : {}),
       source: actor,
       evidence,
       ...(replaces ? { replaces } : {}),
@@ -182,6 +183,9 @@ export class Memory extends EventEmitter {
       // A title stands for its text: new words without a new title have none.
       if (patch.title === undefined && next.text !== item.text) next.title = null;
       else if (patch.title !== undefined) next.title = titleFor(next, actor);
+      // So does the word that the title is enough. A mark goes only when you take it away.
+      if (typeof patch.full !== 'boolean') next.full = item.full === false && next.text !== item.text ? undefined : item.full;
+      if (item.full === true && actor !== 'user') next.full = true;
     }
     if (patch.text !== undefined || patch.steps !== undefined || patch.title !== undefined || patch.when !== undefined) {
       const why = checkWrite(next);
@@ -202,15 +206,15 @@ export class Memory extends EventEmitter {
     return { item };
   }
 
-  /** Give an entry that has no title one, from the review. The entry itself stays as it is. */
-  entitle(id, title) {
+  /** What the review says about an entry nobody has judged: its title, if it has none, and whether that is enough. */
+  entitle(id, title, full) {
     const item = this.items.find((i) => i.id === id);
-    if (!item || !needsTitle(item) || item.pinned) return false;
-    const named = titleFor({ ...item, title }, 'reflection');
+    if (!item || !unjudged(item) || typeof full !== 'boolean') return false;
+    const named = item.title ?? titleFor({ ...item, title }, 'reflection');
     if (!named || checkWrite({ ...item, title: named })) return false;
     const before = structuredClone(item);
-    item.title = named;
-    this.ledger({ actor: 'reflection', op: 'update', itemId: id, before, after: structuredClone(item), reason: 'title added' });
+    Object.assign(item, { title: named, full });
+    this.ledger({ actor: 'reflection', op: 'update', itemId: id, before, after: structuredClone(item), reason: full ? 'title added, always in full' : 'title added' });
     this.saveItems();
     return true;
   }
@@ -250,12 +254,12 @@ export class Memory extends EventEmitter {
     return this.active().filter(isCore).reduce((s, i) => s + i.text.length + 3, 0);
   }
 
-  /** Keep the always-loaded core small: demote the weakest unpinned items to notes, but never a safeguard. */
+  /** Keep the always-loaded core small: demote the weakest unpinned items to notes, but none that guards something or may. */
   enforceCoreBudget() {
     const core = this.active().filter(isCore);
     let size = this.coreSize();
     if (size <= CORE_BUDGET) return;
-    const victims = core.filter((i) => !i.pinned && !i.full && !safeguard(i.text)).sort((a, b) => this.rank(a) - this.rank(b));
+    const victims = core.filter((i) => !i.pinned && !mayGuard(i)).sort((a, b) => this.rank(a) - this.rank(b));
     for (const v of victims) {
       if (size <= CORE_BUDGET) break;
       const before = structuredClone(v);
@@ -366,7 +370,7 @@ export class Memory extends EventEmitter {
    * conversation, again when it changed, and taken back when it is gone. The
    * core is repeated in long conversations, whose start the agent may have
    * compacted away. Entries come as titles with their id, for `recall`; short
-   * ones and those that guard something in full (saidInFull).
+   * ones and those that guard something, or may, in full (saidInFull).
    */
   contextBlock(utterance, { fresh = false } = {}) {
     if (this.config.enabled === false) return null;
@@ -379,11 +383,15 @@ export class Memory extends EventEmitter {
     const live = this.active();
     const say = (i, line) => {
       lines.push(line);
-      conv.shown.set(i.id, { saying: sayingOf(i), of: contentOf(i) });
+      conv.shown.set(i.id, { saying: sayingOf(i), text: i.text, title: titleOf(i), full: saidInFull(i) });
       i.shown += 1;
     };
     // Also when only the text behind a title changed: it may have been opened before.
-    const news = (i) => conv.shown.get(i.id)?.of !== contentOf(i);
+    // Said in full before, a title adds nothing.
+    const news = (i) => {
+      const old = conv.shown.get(i.id);
+      return !old || old.text !== i.text || (!old.full && (saidInFull(i) || old.title !== titleOf(i))) || (i.kind === 'playbook' && old.saying !== sayingOf(i));
+    };
 
     const gone = [...conv.shown].filter(([id]) => !live.some((i) => i.id === id));
     if (gone.length) {
@@ -584,7 +592,7 @@ export class Memory extends EventEmitter {
 
   publicState() {
     return {
-      items: this.items.map((i) => ({ ...i, rank: Number(this.rank(i).toFixed(2)), ...(i.kind === 'playbook' ? {} : { inFull: saidInFull(i), shownAs: titleOf(i) }) })),
+      items: this.items.map((i) => ({ ...i, rank: Number(this.rank(i).toFixed(2)), ...(i.kind === 'playbook' ? {} : { inFull: saidInFull(i), guards: safeguard(i.text), shownAs: titleOf(i) }) })),
       projects: [...this.projects].sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0)).slice(0, 100),
       review: {
         waiting: this.unreviewed().filter((r) => r.kind === 'user').length,
@@ -603,11 +611,19 @@ const newConversation = () => ({ shown: new Map(), projects: new Set(), turns: 0
 
 const ONLY_TITLES = 'a line that starts with an id is only a title, recall the id before you do something it may bear on';
 
-/** Said in full: what guards something, what you or the orchestrator marked, and what is no longer than a title. */
-const saidInFull = (i) => i.full === true || i.text.length <= SHORT || safeguard(i.text);
+/**
+ * Guards something, or nobody can say that it does not. Only what somebody
+ * judged harmless (`full: false`) and what shows no sign of a safeguard is not:
+ * a mistake of the one is caught by the other, and without a judgement nothing
+ * is held back.
+ */
+export const mayGuard = (i) => i.full !== false || safeguard(i.text);
 
-/** Has only a title cut from its text so far. */
-export const needsTitle = (i) => i.kind !== 'playbook' && !i.title && !saidInFull(i);
+/** Said in full: what may guard something, and what is no longer than a title. */
+const saidInFull = (i) => i.kind === 'playbook' || i.text.length <= SHORT || mayGuard(i);
+
+/** Still to be judged by the review. What you pinned is yours to judge. */
+export const unjudged = (i) => i.kind !== 'playbook' && !i.pinned && typeof i.full !== 'boolean' && !safeguard(i.text);
 
 /** The title to keep for a new or changed entry, or null: then it is made from the text. */
 function titleFor({ kind, text, title }, actor) {
@@ -619,7 +635,7 @@ function titleFor({ kind, text, title }, actor) {
 
 /** The title of an entry: its own, else its first sentence or, when that is too long, its first words. */
 export function titleOf(i) {
-  if (i.title) return i.title;
+  if (i.title || i.kind === 'playbook') return i.title;
   const text = i.text.replace(/\s+/g, ' ').trim();
   if (text.length <= SHORT) return text;
   const head = text.slice(0, SHORT);
@@ -632,7 +648,6 @@ export function titleOf(i) {
 
 /** The one line that stands for an item in a conversation. */
 const sayingOf = (i) => (i.kind === 'playbook' ? `${i.title}${i.when ? ` (when ${i.when})` : ''}` : saidInFull(i) ? i.text : `${i.id}: ${titleOf(i)}`);
-const contentOf = (i) => (i.kind === 'playbook' ? sayingOf(i) : `${sayingOf(i)}\n${i.text}`);
 
 /** The last `n` records of a JSON-lines file; none when it cannot be read. */
 function readJsonlTail(file, n) {

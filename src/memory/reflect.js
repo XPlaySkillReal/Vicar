@@ -5,7 +5,7 @@
 // rest on the user's own words, which are checked here, and pass gate.js.
 
 import { LIMITS, scanText, similarity } from './gate.js';
-import { CORE_BUDGET, needsTitle } from './memory.js';
+import { CORE_BUDGET, mayGuard, unjudged } from './memory.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
 
@@ -18,7 +18,7 @@ const RETRY_MS = 30 * 60 * 1000;
 const TIMEOUT_MS = 150 * 1000;
 const MAX_USER_TURNS = 30; // per review; the rest is read in the next one
 const MAX_OPS = 5;
-const MAX_TITLES = 20;
+const MAX_TITLES = 40;
 
 const SYSTEM = `You look back at conversations between a user and Vicar, a voice assistant that directs coding agents (Claude Code, Codex, ...), which work in threads on several machines, and keep Vicar's long-term memory. The goal: next time the user should not have to say, correct or explain the same thing again.
 
@@ -41,7 +41,9 @@ For every change give:
 Prefer "update" (with the full new text) to a second entry on the same matter. Merge entries that overlap: update one, archive the other. "archive" also what turned out wrong. "core" says how full the always-loaded part (preference, rule, fact) is; above 80 percent make room first. At most ${MAX_OPS} changes, the most useful first. Write entries in the language the user speaks, short (at most 200 characters, notes ${LIMITS.note}; a playbook's title ${LIMITS.playbookTitle}, "when" ${LIMITS.playbookWhen}, steps ${LIMITS.playbookSteps}), as instructions or facts for Vicar.
 Give every preference, rule, fact and note a "title" as well, at most ${LIMITS.title} characters, also with an update: the orchestrator sees only the title and opens the text when it needs it. So the title says what the entry is about and when it matters, with the names in it, above all misheard ones ('"Shob", "Chop" = project shop').
 
-In "titles" give such a title to entries marked "needs_title", at most ${MAX_TITLES}. This is no change and needs no basis.
+With it goes "full": true if the entry guards something, so that the orchestrator must never overlook a word of it: it forbids or limits something, asks for a check or a question first, or is about private data, secrets, names and addresses, what becomes public or goes live, what could get lost or break, money, or other people. false only if nothing bad can come of acting on the title alone. In doubt true. Entries that have "full": true are safeguards: do not archive one unless what it guards is completely in another entry, and give that one "full": true as well.
+
+In "titles" judge the entries marked "to_judge" in the same way, at most ${MAX_TITLES}: "title" and "full". This is no change and needs no basis.
 
 In "credit" name the memory entries that made a visible difference in these turns: "helped" if Vicar acted on one and the user was content, "hurt" if following it was wrong. Leave out entries that merely were there.
 
@@ -58,13 +60,14 @@ const SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['op', 'kind', 'id', 'text', 'title', 'when', 'steps', 'basis', 'turns', 'quote', 'why'],
+        required: ['op', 'kind', 'id', 'text', 'title', 'full', 'when', 'steps', 'basis', 'turns', 'quote', 'why'],
         properties: {
           op: { type: 'string', enum: ['add', 'update', 'archive'] },
           kind: { type: ['string', 'null'], enum: ['preference', 'rule', 'fact', 'note', 'playbook', null] },
           id: { ...text, description: 'The entry to update or archive.' },
           text,
           title: text,
+          full: { type: ['boolean', 'null'], description: 'Not for a playbook. true: it guards something and is always shown whole.' },
           when: text,
           steps: text,
           basis: { type: 'string', enum: ['said', 'pattern', 'outcome'] },
@@ -85,7 +88,7 @@ const SCHEMA = {
     },
     titles: {
       type: 'array',
-      items: { type: 'object', additionalProperties: false, required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } },
+      items: { type: 'object', additionalProperties: false, required: ['id', 'title', 'full'], properties: { id: { type: 'string' }, title: { type: 'string' }, full: { type: 'boolean' } } },
     },
   },
 };
@@ -100,7 +103,7 @@ function digest(memory, records) {
   return {
     memory: memory.active().map((i) => {
       const { id, kind, text, title, when, steps, pinned, helped, hurt } = i;
-      return { id, kind, ...(kind === 'playbook' ? { title, when, steps } : { ...(title ? { title } : {}), text }), ...(pinned ? { pinned } : needsTitle(i) ? { needs_title: true } : {}), helped, hurt };
+      return { id, kind, ...(kind === 'playbook' ? { title, when, steps } : { ...(title ? { title } : {}), text }), ...(kind !== 'playbook' && !unjudged(i) ? { full: mayGuard(i) } : {}), ...(pinned ? { pinned } : unjudged(i) ? { to_judge: true } : {}), helped, hurt };
     }),
     core: `${memory.coreSize()} of ${CORE_BUDGET} characters`,
     turned_down: memory.turnedDown().map((t) => safe(t, 220)),
@@ -188,21 +191,32 @@ export class Reflector {
     // Credit first: it is about the entries as they were.
     for (const c of Array.isArray(out.credit) ? out.credit : []) this.memory.credit(c.id, c.effect);
     const { applied, rejected } = this.apply(out.changes, records);
-    if (this.mode === 'auto') for (const t of (Array.isArray(out.titles) ? out.titles : []).slice(0, MAX_TITLES)) this.memory.entitle(t?.id, t?.title);
+    if (this.mode === 'auto') for (const t of (Array.isArray(out.titles) ? out.titles : []).slice(0, MAX_TITLES)) this.memory.entitle(t?.id, t?.title, t?.full);
     // A good lesson in the wrong words gets one more chance.
     if (rejected.length) {
       try {
         const again = await ask({ rejected });
-        if (Array.isArray(again?.changes)) applied.push(...this.apply(again.changes.slice(0, rejected.length), records).applied);
+        if (Array.isArray(again?.changes)) applied.push(...this.apply(again.changes.slice(0, rejected.length), records, { again: true }).applied);
       } catch (err) {
         log.info(`not reworded: ${err.message}`);
       }
     }
+    this.keepGuards(applied);
     this.memory.maintain();
     this.memory.saveState({ lastReview: { ts: Date.now(), turns: yours.length, changes: applied.length }, reviewError: null });
     this.memory.markReviewed(last.ts);
     log.info(`read ${yours.length} message(s): ${applied.length} change(s) of ${out.changes.length} proposed`);
     return { applied, turns: yours.length };
+  }
+
+  /** What took in an archived safeguard is one, whether the model said so or not. */
+  keepGuards(applied) {
+    const itemOf = ({ id }) => this.memory.items.find((i) => i.id === id);
+    if (!applied.some((a) => a.op === 'archive' && itemOf(a) && itemOf(a).kind !== 'playbook' && mayGuard(itemOf(a)))) return;
+    for (const a of applied) {
+      const item = a.op === 'archive' ? null : itemOf(a);
+      if (item && item.kind !== 'playbook' && item.full !== true) this.memory.update(item.id, { full: true }, { actor: 'reflection', reason: 'merged with a safeguard' });
+    }
   }
 
   /** Why a change does not rest on the turns it names, or null. */
@@ -225,13 +239,20 @@ export class Reflector {
     return c.basis === 'outcome' && !records.some((r) => c.turns?.includes(r.id) && r.kind === 'user' && r.tools?.length);
   }
 
-  apply(changes, records) {
+  apply(changes, records, { again = false } = {}) {
     const { memory } = this;
     const down = memory.turnedDown();
     const applied = [];
     const rejected = []; // by the gate, for its wording
-    for (const c of changes.slice(0, MAX_OPS)) {
-      const no = (why) => log.info(`turned away (${c?.op}): ${why}`);
+    // A safeguard goes last, and only when everything that may take it in counts by then.
+    const guard = (c) => c?.op === 'archive' && memory.items.some((i) => i.id === c.id && i.kind !== 'playbook' && mayGuard(i));
+    const all = changes.slice(0, MAX_OPS);
+    let missing = again; // reworded, one may still fall short: the next review can tidy up
+    for (const c of [...all.filter((x) => !guard(x)), ...all.filter(guard)]) {
+      const no = (why) => {
+        log.info(`turned away (${c?.op}): ${why}`);
+        if (c?.op !== 'archive') missing = true;
+      };
       const propose = this.mode === 'propose' || this.unasked(c, records);
       const founded = this.unfounded(c, records);
       if (founded) {
@@ -244,7 +265,7 @@ export class Reflector {
         continue;
       }
       const kind = item?.kind ?? c.kind;
-      const content = kind === 'playbook' ? { title: c.title ?? item?.title, when: c.when ?? item?.when, steps: c.steps ?? item?.steps } : { text: c.text ?? item?.text, title: c.title ?? undefined };
+      const content = kind === 'playbook' ? { title: c.title ?? item?.title, when: c.when ?? item?.when, steps: c.steps ?? item?.steps } : { text: c.text ?? item?.text, title: c.title ?? undefined, full: c.full ?? undefined };
       const saying = content.text ?? content.title;
       if (c.op !== 'archive' && down.some((t) => similarity(t, saying) >= 0.6)) {
         no('turned down before');
@@ -254,12 +275,18 @@ export class Reflector {
       let res;
       if (c.op === 'archive') {
         if (propose) continue; // asking first: you decide what goes
+        if (missing && guard(c)) {
+          no('a safeguard, and what may replace it was not saved');
+          continue;
+        }
         res = memory.archive(item.id, about);
       } else if (c.op === 'add' || propose) {
         res = memory.add({ kind, ...content, actor: 'reflection', evidence: c.turns, replaces: item?.id, status: propose ? 'proposed' : undefined });
       } else res = memory.update(item.id, content, about);
-      if (res.item) applied.push({ op: c.op, id: res.item.id, why: c.why });
-      else {
+      if (res.item) {
+        applied.push({ op: c.op, id: res.item.id, why: c.why });
+        if (res.item.status === 'proposed') missing = true; // you have not approved it yet
+      } else {
         no(res.error);
         rejected.push({ change: c, reason: res.error });
       }

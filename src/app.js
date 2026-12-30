@@ -1240,7 +1240,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   r.on('DELETE', '/api/notes/:title', (ctx) => ({ ok: notes.remove(ctx.params.title) }));
   r.on('POST', '/api/memory', (ctx) => {
     const b = ctx.body;
-    const res = memory.add({ kind: b.kind, text: b.text, title: b.title, when: b.when, steps: b.steps, full: b.full === true, actor: 'user' });
+    const res = memory.add({ kind: b.kind, text: b.text, title: b.title, when: b.when, steps: b.steps, full: b.full, actor: 'user' });
     if (res.error) throw httpError(400, res.error);
     return res.item;
   });

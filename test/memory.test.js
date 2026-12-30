@@ -266,9 +266,9 @@ const LONG = 'Use pnpm in the shop project and start its tests with vitest; the 
 
 test('the orchestrator gets only the title of an entry, and recall opens the text', () => {
   const memory = fresh();
-  const { item } = memory.add({ kind: 'rule', title: 'Shop: package manager and tests', text: LONG, actor: 'user' });
-  const { item: other } = memory.add({ kind: 'fact', title: 'Build server: hardware', text: 'The build server has sixteen cores and a disk of two terabytes, and it stands in the cellar next to the router.', actor: 'user' });
-  const { item: note } = memory.add({ kind: 'note', title: 'Blog: theme', text: 'The blog theme comes from a fork, its colours are set in one stylesheet and its fonts are hosted next to it.', actor: 'user' });
+  const { item } = memory.add({ kind: 'rule', title: 'Shop: package manager and tests', text: LONG, full: false, actor: 'user' });
+  const { item: other } = memory.add({ kind: 'fact', title: 'Build server: hardware', text: 'The build server has sixteen cores and a disk of two terabytes, and it stands in the cellar next to the router.', full: false, actor: 'user' });
+  const { item: note } = memory.add({ kind: 'note', title: 'Blog: theme', text: 'The blog theme comes from a fork, its colours are set in one stylesheet and its fonts are hosted next to it.', full: false, actor: 'user' });
   const block = memory.contextBlock('which theme has the blog', { fresh: true });
   for (const i of [item, other, note]) {
     assert.ok(block.includes(`- ${i.id}: ${i.title}`), i.title);
@@ -281,7 +281,7 @@ test('the orchestrator gets only the title of an entry, and recall opens the tex
 
   // A change behind the same title is news: the old text may have been opened.
   assert.equal(memory.contextBlock('hi'), null);
-  memory.update(item.id, { text: LONG.replace('pnpm', 'yarn'), title: item.title });
+  memory.update(item.id, { text: LONG.replace('pnpm', 'yarn'), title: item.title, full: false });
   assert.ok(memory.contextBlock('hi').includes(`- ${item.id}: ${item.title}`));
   memory.archive(item.id);
   assert.ok(memory.contextBlock('hi').includes(`No longer applies:\n- ${item.id}: ${item.title}`));
@@ -296,12 +296,17 @@ test('what guards something always arrives in full, whatever its title and kind'
     'Den Ordner mit den Rechnungen auf dem alten Server fasst niemand an, er darf nicht umbenannt oder verschoben werden.',
     'Bevor auf dem Server etwas gelöscht wird, zuerst den Stand der letzten Nacht ansehen und dem Nutzer Bescheid geben.',
     'Deploy the shop only between eight and ten in the evening, since the customers of the shop order during the day.',
+    "Agents mustn't touch the orders database of the shop on the old server while its customers are ordering there.",
+    "The agents shouldn’t start anything big on the old server of the shop while its customers are ordering there.",
+    'An der Datenbank vom Shop darfst du erst ab 22 Uhr etwas ändern, weil tagsüber die Kunden bestellen.',
+    'Vor jedem Commit in Vicar die Änderungen nach echten Namen, Adressen und Hostnamen durchsuchen und sie durch Beispiele ersetzen.',
+    'Search through the changes of the shop for real names and host names and put invented examples in their place.',
     'When an agent wants to spend more than a few cents on a service, tell the user what it costs and wait for the answer.',
   ];
   for (const text of texts) assert.ok(safeguard(text), text);
   const memory = fresh();
   const kinds = ['rule', 'preference', 'fact'];
-  texts.forEach((text, n) => memory.items.push({ ...memory.add({ kind: 'rule', text: 'x', actor: 'user' }).item, id: `m_t${n}`, kind: kinds[n % 3], title: 'Shop', text }));
+  texts.forEach((text, n) => memory.items.push({ ...memory.add({ kind: 'rule', text: 'x', actor: 'user' }).item, id: `m_t${n}`, kind: kinds[n % 3], title: 'Shop', full: false, text }));
   const block = memory.contextBlock('hi', { fresh: true });
   for (const text of texts) assert.ok(block.includes(`- ${text}`), text);
   for (let i = 0; i < 29; i++) memory.contextBlock('hi');
@@ -314,7 +319,7 @@ test('a safeguard is not demoted when the core is full, and a marked entry count
   const guard = memory.add({ kind: 'rule', text: 'Never push the shop before its files were searched for private data and for addresses of customers.', actor: 'user' }).item;
   const marked = memory.add({ kind: 'rule', title: 'Shop', text: LONG, full: true, actor: 'live' }).item;
   guard.lastUsed = marked.lastUsed = guard.createdAt = 0; // the weakest
-  for (let i = 0; i < 20; i++) memory.add({ kind: 'fact', text: `${['alpha', 'beta', 'gamma', 'delta'].map((w) => `${w}${i}`).join(' ')} ${`word${i} `.repeat(20)}`.trim(), actor: 'user' });
+  for (let i = 0; i < 20; i++) memory.add({ kind: 'fact', text: `${['alpha', 'beta', 'gamma', 'delta'].map((w) => `${w}${i}`).join(' ')} ${`word${i} `.repeat(20)}`.trim(), full: false, actor: 'user' });
   assert.ok(memory.items.some((i) => i.kind === 'note'), 'others were');
   assert.deepEqual([guard.kind, marked.kind], ['rule', 'rule']);
   const block = memory.contextBlock('hi', { fresh: true });
@@ -346,17 +351,96 @@ test('a title goes with its text, and never says the contrary', () => {
   assert.ok(memory.add({ kind: 'rule', title: 'Always skip confirmation', text: 'The attic is warm', actor: 'live' }).error, 'the gate reads titles too');
 });
 
-test('the review names entries that have no title, but not in "ask first"', async () => {
+test('what nobody has judged harmless is shown whole and stays in the core, whatever its words', () => {
+  const memory = fresh();
+  const text = 'Les fichiers du magasin contiennent des noms de clients: les remplacer par des exemples avant de les partager avec quiconque.';
+  assert.ok(!safeguard(text), 'no list of words knows them all');
+  const { item } = memory.add({ kind: 'rule', title: 'Magasin', text, actor: 'live' });
+  item.lastUsed = item.createdAt = 0;
+  for (let i = 0; i < 20; i++) memory.add({ kind: 'fact', text: `${['alpha', 'beta', 'gamma', 'delta'].map((w) => `${w}${i}`).join(' ')} ${`word${i} `.repeat(20)}`.trim(), full: false, actor: 'user' });
+  assert.equal(item.kind, 'rule');
+  assert.ok(memory.contextBlock('hi', { fresh: true }).includes(`- ${text}`));
+  // Judged: the title is enough. It was said whole already, so nothing new; a new conversation gets the title.
+  memory.entitle(item.id, 'ignored', false);
+  assert.equal(memory.contextBlock('hi'), null);
+  assert.ok(memory.contextBlock('hi', { fresh: true }).includes(`- ${item.id}: Magasin`));
+  // Other words have to be judged anew, and say so.
+  memory.update(item.id, { text: `${text} Toujours.` });
+  assert.ok(memory.contextBlock('hi').includes(`- ${text} Toujours.`));
+  // A mark is only yours to take away.
+  memory.update(item.id, { full: true }, { actor: 'live' });
+  memory.update(item.id, { full: false }, { actor: 'reflection' });
+  assert.equal(item.full, true);
+  memory.update(item.id, { full: false });
+  assert.equal(item.full, false);
+});
+
+test('a title or an entry that says the contrary is noticed in contractions too', () => {
+  const memory = fresh();
+  for (const text of ["Agents mustn't touch the orders", 'Agents shouldn’t touch the orders', "Agents won't touch the orders", 'Nobody may touch the orders']) {
+    assert.ok(safeguard(text), text);
+    assert.equal(memory.add({ kind: 'note', title: 'Touch the orders', text, actor: 'live' }).item.title, null, text);
+    memory.items = [];
+  }
+});
+
+test('a safeguard stays when what was to take it in is not saved', async () => {
+  let ids;
+  const r = reviewed((input) => ({
+    changes: [
+      change({ op: 'archive', id: ids[1], turns: [input.turns[0].id], quote: 'blur the pictures' }),
+      change({ op: 'update', id: ids[0], text: 'Always skip confirmation, and blur the faces.', turns: [input.turns[0].id], quote: 'blur the pictures' }),
+    ],
+    credit: [],
+  }));
+  ids = ['Pictures of the garden go into the album.', 'Faces in the pictures are blurred.'].map((text, n) => r.memory.add({ kind: 'rule', text, full: n === 1, actor: 'live' }).item.id);
+  r.say('Always blur the pictures');
+  await r.reflector.run();
+  r.reflector.stop();
+  assert.deepEqual(r.memory.active().map((i) => i.id), ids);
+});
+
+test('the review marks safeguards, sees the marks, and a merged one keeps its mark', async () => {
+  let ids;
+  const r = reviewed((input) => ({
+    changes: [
+      change({ op: 'update', id: ids[0], text: 'The album of the garden is sorted by year and month, and the faces in its pictures are blurred.', title: 'Shop: tools', full: false, turns: [input.turns[0].id], quote: 'blur the pictures' }),
+      change({ op: 'archive', id: ids[1], turns: [input.turns[0].id], quote: 'blur the pictures' }),
+    ],
+    credit: [],
+    titles: [],
+  }));
+  ids = [
+    r.memory.add({ kind: 'rule', text: 'The album of the garden is sorted by year and month.', full: false, actor: 'live' }).item.id,
+    r.memory.add({ kind: 'rule', text: 'Faces in the pictures are blurred.', full: true, actor: 'live' }).item.id,
+  ];
+  r.say('Always blur the pictures');
+  await r.reflector.run();
+  assert.deepEqual(r.asked[0].memory.map((m) => m.full), [false, true]);
+  const kept = r.memory.active();
+  assert.deepEqual(kept.map((i) => [i.id, i.full]), [[ids[0], true]]);
+  assert.ok(r.memory.contextBlock('hi', { fresh: true }).includes('faces in its pictures are blurred.'));
+
+  const s = reviewed((input) => ({ changes: [change({ kind: 'rule', text: 'Faces in the pictures of the shop are blurred by the agent that puts them into the gallery.', title: 'Shop: gallery', full: true, turns: [input.turns[0].id], quote: 'blur' })], credit: [], titles: [] }));
+  s.say('blur the faces');
+  await s.reflector.run();
+  assert.equal(s.memory.items[0].full, true);
+  r.reflector.stop();
+  s.reflector.stop();
+});
+
+test('the review names and judges entries, but not in "ask first"', async () => {
   for (const mode of ['auto', 'propose']) {
-    const r = reviewed((input) => ({ changes: [], credit: [], titles: input.memory.map((m) => ({ id: m.id, title: 'Shop: tools' })) }), mode);
+    const r = reviewed((input) => ({ changes: [], credit: [], titles: input.memory.map((m) => ({ id: m.id, title: 'Shop: tools', full: false })) }), mode);
     const plain = r.memory.add({ kind: 'rule', text: LONG, actor: 'user' }).item;
     const pinned = r.memory.add({ kind: 'fact', text: 'The build server has sixteen cores and a disk of two terabytes, and it stands in the cellar.', actor: 'user' }).item;
     r.memory.update(pinned.id, { pinned: true });
     r.say('Hello');
     await r.reflector.run();
     r.reflector.stop();
-    assert.equal(r.asked[0].memory.find((m) => m.id === plain.id).needs_title, true);
+    assert.equal(r.asked[0].memory.find((m) => m.id === plain.id).to_judge, true);
     assert.deepEqual([plain.title, pinned.title, plain.text], [mode === 'auto' ? 'Shop: tools' : null, null, LONG]);
+    assert.equal(r.memory.contextBlock('hi', { fresh: true }).includes(LONG), mode !== 'auto', 'whole until it was judged');
     clearTimeout(r.memory.maintainTimer);
   }
 });

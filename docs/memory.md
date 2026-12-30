@@ -20,10 +20,14 @@ The orchestrator also has three tools: `remember` (which it uses on its own, too
 The `<vicar-memory>` block in front of a message (`contextBlock` in `src/memory/memory.js`) holds one line per entry:
 
 - **Only the title,** with the entry's id: `- m_ab12cd3: Shop: how releases are numbered`. `recall "m_ab12cd3"` gives the text, several ids in one call work too. The orchestrator is told to open what may bear on something before it does it.
-- **The whole text** of everything that guards something. `safeguard` in `gate.js` decides that by code, in English and German: whatever forbids ("never", "not", "nie", "kein") and whatever is about private data and secrets, publishing, pushing and deploying, deleting, money, asking first, or checking. It is broad on purpose, since a few words too many cost less than a safeguard that is missed. For anything it does not recognize, such as a rule in another language, tick *Always show Vicar the whole text* when you edit the entry; the orchestrator can set the same with `full` in `remember`.
+- **The whole text** of everything that guards something, or may (`mayGuard`). An entry is cut down to its title only when two looks agree that it is harmless:
+  1. *Somebody judged it so* (`full: false`): the orchestrator when it saves the entry, the review, or you. What nobody has judged is shown whole, which goes for every entry from before titles existed, in any language. `full: true` marks a safeguard; a model can set that mark but only you can take it away. When the text changes, the judgement "harmless" is void.
+  2. *Code finds no sign of a safeguard* (`safeguard` in `gate.js`, English and German): prohibitions and limits, private data and secrets, names and addresses, committing, publishing, pushing and deploying, deleting, money, asking first, checking. The list is broad on purpose but cannot be complete, so it never shortens anything alone. It overrules the first look.
 - **The whole text** when it has at most 60 characters: it is its own title.
 
-The title comes from whoever writes the entry: the orchestrator, the review, or you on the Memory page. An entry without one shows its first sentence or first words until the next review names it (only in *Automatic* mode, and not for pinned entries). When the text changes and no new title comes with it, the old title is dropped. A title that says the contrary of its text ("push" for "never push") is not taken from a model.
+The review judges what is still open, up to 40 entries each time, in *Automatic* mode only and never pinned entries. In the other modes, and for pinned ones, untick *Always show Vicar the whole text* when you edit an entry whose title is enough. When the review archives a safeguard, the entries it wrote or changed in the same go are marked as safeguards too, in case one took it in; when one of those changes was not saved, the safeguard stays.
+
+The title comes from whoever writes the entry: the orchestrator, the review, or you on the Memory page. For an entry without one it is the first sentence or first words. When the text changes and no new title comes with it, the old title is dropped. A title that says the contrary of its text ("push" for "never push") is not taken from a model.
 
 ## The second brain
 
@@ -59,7 +63,7 @@ They are separate on purpose. Memory shapes how the *orchestrator* acts; the Sou
 
 ## Why it's built this way
 
-- **Small and always cheap.** Preferences, rules and facts share a budget of 2,400 characters, counted by their full texts; what is over it becomes a note, the least useful first. Pinned entries and safeguards never do, even when they alone exceed it. Of the rest only titles are sent.
+- **Small and always cheap.** Preferences, rules and facts share a budget of 2,400 characters, counted by their full texts; what is over it becomes a note, the least useful first. Pinned entries, safeguards and entries nobody has judged never do, even when they alone exceed it. Of the rest only titles are sent.
 - **A model judges, code checks.** Whether something is worth remembering takes understanding, so no word list decides it. But a model reflecting on conversations tends to invent lessons, so code checks the quotes and the gate, and new items are on trial.
 - **Inspectable and reversible.** Everything is plain JSON in `data/memory/`, every change is in the ledger, and nothing is hidden from the UI.
 
