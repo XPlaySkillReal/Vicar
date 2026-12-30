@@ -3,7 +3,7 @@
 // "needs" means is decided here, by code, and in doubt a session stays:
 //
 //   - it works, waits, asks, has a plan, is planned for later, or its last
-//     answer ends with a question to you
+//     answer leaves a question to you
 //   - it was stopped or failed, unless a job finished its part with another agent
 //   - its prompt cache is still warm, or something happened in it lately
 //   - you have it open, have not read its answer, or said "hands off"
@@ -56,7 +56,8 @@ const cleanScript = (dir, more = ':') =>
     'echo safe',
   ].join('\n');
 
-const ASKS = 'its last answer asks the user something';
+/** With the agent's words: the end of its answer need not show them. */
+const asksWhy = (questions) => `its last answer asks the user something: ${questions.slice(-3).map((q) => `“${flat(q, 200)}”`).join(' ')}${questions.length > 3 ? ` (and ${questions.length - 3} before)` : ''}`;
 const RISKS = {
   dirty: 'changes in its folder are not committed',
   unmerged: 'commits there are not merged into the main branch',
@@ -100,11 +101,30 @@ const flat = (text, n) => {
   return s.length > n ? `${s.slice(0, n)} …` : s;
 };
 
-/** Whether an answer ends with a question to you. Goes by the question mark, in doubt it does. */
-export function endsAsking(text) {
-  const plain = String(text ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`|https?:\/\/\S+/g, ' ').trim();
-  return /[?\uff1f](?=["'”“»)\]*_]*(\s|$))/.test(plain.slice(-600));
+/**
+ * The questions an answer leaves to you, one after the other. Goes by the
+ * question mark, wherever it is: options and reasons can follow at any length.
+ * In doubt it is one; only a "Why? Because …" further up has its answer there.
+ * What stands in code does not count, unless the block never ends.
+ */
+export function questionsIn(text) {
+  const plain = String(text ?? '')
+    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\1[`~]*[ \t]*$/gm, ' ')
+    .replace(/`[^`\n]*`/g, ' … ')
+    .trim();
+  const out = [];
+  // Not the one in a link, a?b or a?.b.
+  for (const m of plain.matchAll(/\uff1f|\?(?!\.?[\p{L}\p{N}=&%/])/gu)) {
+    const end = m.index + 1;
+    if (plain.length - end > 600 && /^[\s*_]*(because|weil)\b/i.test(plain.slice(end, end + 40))) continue;
+    const words = plain.slice(0, end).split(/\n|[.!?\uff1f]\s+/).at(-1).replace(/^[\s#>*_-]+/, '');
+    if (/[\p{L}\p{N}]/u.test(words)) out.push(words);
+  }
+  return out;
 }
+
+/** Whether an answer leaves a question to you. */
+export const endsAsking = (text) => questionsIn(text).length > 0;
 
 export class Tidy {
   /**
@@ -231,22 +251,43 @@ export class Tidy {
     return Boolean(now) && !runs && isFinished(now, Date.now(), { warm, over: over || this.doneInJob(session, thread) }) && now.doneAt === thread.doneAt && (now.lastTurnAt ?? null) === (thread.lastTurnAt ?? null);
   }
 
-  /** Its agent's last answer. */
-  async lastAnswer(session) {
+  /**
+   * What its agent answered since the last message to it: the closing words of
+   * each turn, oldest first. An agent can go on by itself, for example when a
+   * command in the background ends; what it asked before that is still open.
+   */
+  async answers(session) {
     const { machine, thread } = this.ultra.fleet.locate(session);
-    const { items } = await machine.call('thread.read', { thread: thread.id, limit: 60 });
-    const last = items.findLast((i) => i.type === 'user' || (i.type === 'text' && !i.hidden));
-    return last?.type === 'text' ? String(last.text ?? '') : '';
+    const out = [];
+    let closing = true; // the next text, going back, is the last one of its turn
+    for (let before = null; ; ) {
+      const { items, more } = await machine.call('thread.read', { thread: thread.id, limit: 60, ...(before ? { before } : {}) });
+      for (const i of items.toReversed()) {
+        if (i.type === 'user') return out;
+        if (i.type === 'turn') closing = true;
+        else if (closing && i.type === 'text' && !i.hidden) {
+          out.unshift(String(i.text ?? ''));
+          closing = false;
+        }
+      }
+      if (!more || !items.length) return out;
+      before = items[0].id;
+    }
+  }
+
+  /** Whether what it said last leaves a question to you (see `openQuestions`). */
+  async asksYou(session) {
+    return (await this.openQuestions(session)).length > 0;
   }
 
   /**
-   * Whether its last answer leaves a question to you. A job that is done is no
-   * answer to it: the check looks at the work and passes no question on. A
-   * thread that was stopped has not given its last answer.
+   * The questions its answers leave to you. A job that is done is no answer to
+   * them: the check looks at the work and passes no question on. A thread that
+   * was stopped has not given its last answer.
    */
-  async asksYou(session) {
+  async openQuestions(session, answers = null) {
     const { thread } = this.ultra.fleet.locate(session);
-    return thread.lastState === 'done' && endsAsking(await this.lastAnswer(session));
+    return thread.lastState === 'done' ? (answers ?? (await this.answers(session))).flatMap(questionsIn) : [];
   }
 
   /**
@@ -263,7 +304,8 @@ export class Tidy {
     const inUse = () => this.inUse(session, { warm: true, asked, over })?.why ?? null;
     const used = inUse();
     if (used) return used;
-    if (!over && (await this.asksYou(session))) return ASKS;
+    const questions = over ? [] : await this.openQuestions(session);
+    if (questions.length) return asksWhy(questions);
     return (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true, over })) ? inUse() : 'its agent still has something running, or went on just now');
   }
 
@@ -278,7 +320,12 @@ export class Tidy {
     if (found?.kind === 'busy' || (found && !t)) return { ...found, why: [found.why], answer: '' };
     if (t.background) return { kind: 'busy', why: ['something it started still runs'], answer: '' };
     const failed = (err) => `it could not be looked at: ${flat(err.message, 200)}`;
-    const [answer, asks, risk] = await Promise.all([this.lastAnswer(session).catch(() => ''), this.asksYou(session).then((yes) => (yes ? ASKS : null), failed), this.atRisk(session).catch(failed)]);
+    const look = async () => {
+      const answers = await this.answers(session);
+      const questions = await this.openQuestions(session, answers);
+      return { answer: answers.at(-1) ?? '', asks: questions.length ? asksWhy(questions) : null };
+    };
+    const [{ answer, asks }, risk] = await Promise.all([look().catch((err) => ({ answer: '', asks: failed(err) })), this.atRisk(session).catch(failed)]);
     const why = [...new Set([found?.why, asks, risk])].filter(Boolean);
     return { kind: found?.kind ?? (asks ? 'needs' : risk ? 'kept' : 'finished'), why, answer };
   }

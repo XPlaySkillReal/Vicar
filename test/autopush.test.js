@@ -18,7 +18,7 @@ const { findPrivate, readLog } = await import('../src/fleet/leaks.js');
 const { routineGit } = await import('../src/orchestrator/approvals.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { forbidden, wantsPush } = await import('../src/orchestrator/words.js');
-const { Tidy, endsAsking, isFinished, plannedThreads } = await import('../src/orchestrator/tidy.js');
+const { Tidy, endsAsking, isFinished, questionsIn, plannedThreads } = await import('../src/orchestrator/tidy.js');
 const { LocalTransport } = await import('../src/fleet/transports.js');
 const transport = new LocalTransport();
 const machine = { id: 'local', label: 'here', exec: (script, { timeoutMs, input } = {}) => transport.exec(script, timeoutMs, input) };
@@ -368,6 +368,34 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
 test('whether an answer ends with a question', () => {
   for (const t of ['Done. Shall I merge it?', 'Which one do you want?\n\n1. This\n2. That', '**Soll ich das auch umbauen?**', 'Is that fine? Else tell me.']) assert.equal(endsAsking(t), true, t);
   for (const t of ['', 'Done.', 'The filter `a?b` works.', 'See https://example.com/x?y=1 for more', '```\nwhat?\n```\nDone.', `Why did it fail? ${'Because of this. '.repeat(60)}`]) assert.equal(endsAsking(t), false, t);
+});
+
+test('a question counts however much follows it', () => {
+  const long = 'This one keeps the format and needs a migration. '.repeat(6);
+  const options = `1. ${long}\n2. ${long}\n3. ${long}`;
+  for (const t of [`Done.\n\nWhich variant do you want?\n\n${options}`, `**Which variant do you want?** ${options}`, `Soll ich A oder B nehmen?\n${options}`, `Which one?\n\`\`\`js\na ? b : c\n\`\`\`\n${options}`, `\`\`\`\nnever closed\n\nWhich one? ${options}`, 'Shall I deploy to https://example.com?', '_Shall I go on?_', 'Shall I rename `a`?']) assert.equal(endsAsking(t), true, t);
+  for (const t of [options, `See https://example.com/x?y=1\n${options}`, `\`\`\`js\na ? b : c\n\`\`\`\n${options}`, `~~~\nwhat?\n~~~\n${options}`, 'It is `a ? b : c` now, and x?.y there.']) assert.equal(endsAsking(t), false, t);
+  assert.deepEqual(questionsIn(`Done. **Which variant do you want?**\n${options}\n- And when?`), ['Which variant do you want?', 'And when?']);
+});
+
+test('what an agent asked is open until somebody writes to it, also when it went on by itself', async () => {
+  let items = [];
+  const page = ({ limit, before }) => {
+    const end = before ? items.findIndex((i) => i.id === before) : items.length;
+    return { items: items.slice(Math.max(0, end - limit), end), more: end > limit };
+  };
+  const tidy = new Tidy({ ultra: { fleet: { locate: () => ({ machine: { call: async (_, p) => page(p) }, thread: { id: 't', lastState: 'done' } }) } } });
+  const asks = (...list) => {
+    items = list.flat().map((i, n) => ({ id: `i${n}`, ...i }));
+    return tidy.openQuestions('t');
+  };
+  const [you, end] = [{ type: 'user', text: 'Why?' }, { type: 'turn' }];
+  const says = (text) => ({ type: 'text', text });
+  const tools = Array.from({ length: 150 }, () => ({ type: 'tool' }));
+  assert.deepEqual(await asks(you, says('Which one?'), end, says('The build is through.'), end), ['Which one?']);
+  assert.deepEqual(await asks(you, says('Which one?'), end, tools, says('The build is through.'), end), ['Which one?'], 'far back');
+  assert.deepEqual(await asks(you, says('Which one?'), end, you, says('Done.'), end), [], 'answered');
+  assert.deepEqual(await asks(you, says('Is it the cache?'), tools, says('It was.'), end), [], 'thinking aloud on the way');
 });
 
 test('a copy somebody took away by hand counts by its branch', async () => {

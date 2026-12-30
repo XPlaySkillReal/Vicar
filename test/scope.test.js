@@ -207,6 +207,17 @@ test('"which sessions still need something, and delete the finished ones": all a
   await until(() => told(/At the limit \(done in another thread\)/));
 });
 
+test('a question with long options after it keeps the session, and is named in its words', async () => {
+  const root = repo('options');
+  const option = 'keeps the format and needs a migration, '.repeat(7);
+  const id = await finished(root, 'Long options', `say "Done. Which variant do you want? A ${option} B ${option} C ${option}"`);
+  assert.match((await user('check_threads', {})).text, /Need something[\s\S]*Long options[\s\S]*why: .*asks the user something: “Which variant do you want\?”/);
+  assert.match((await user('delete_finished', { threads: [id] })).text, /Not deleted \(1\)[\s\S]*Which variant do you want\?/);
+  assert.equal(await asks(user('delete_thread', { thread: id })), 'asked');
+  assert.equal(has(id), true);
+  assert.match((await user('delete_finished', { elsewhere: [{ thread: id, why: 'answered in another thread' }] })).text, /Deleted \(1\)/);
+});
+
 test('a finished turn whose command still runs in the background is not finished: deleting it asks', async () => {
   const root = repo('behind');
   const id = await finished(root, 'Builds', 'build behind');
