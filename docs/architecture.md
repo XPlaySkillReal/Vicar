@@ -125,6 +125,8 @@ Its standing instructions are its system prompt (`prompt.js`). A changed version
 
 ### Ultra
 
+*To be replaced: see the [design of a new orchestrator](orchestrator-design.md).*
+
 With `orchestrator.ultra` on, a request becomes a job that Vicar carries through to a checked result. The orchestrator's agent plans, answers and judges; what happens when is decided by code:
 
 - `orchestrator/jobs.js` keeps the jobs (`data/jobs.json`): goal, criteria, items, evidence, and the decisions that wait for you ("needs"), which never expire.
