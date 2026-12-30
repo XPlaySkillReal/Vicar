@@ -121,6 +121,10 @@ function digest(memory, records) {
   };
 }
 
+const wording = (i) => JSON.stringify([i.text, i.title, i.when, i.steps].map((s) => s ?? null));
+/** The wording of every entry, as the model is about to read it: id -> words. */
+const wordings = (memory) => new Map(memory.active().map((i) => [i.id, wording(i)]));
+
 export class Reflector {
   /** @param {{think: (job: {system, input, schema, timeoutMs, effort}) => Promise<object>}} opts */
   constructor({ memory, settings, think }) {
@@ -176,7 +180,13 @@ export class Reflector {
     // With the events between them, and what followed the last one if that is all.
     const last = all.filter((r) => r.kind === 'user').length > yours.length ? yours.at(-1) : all.at(-1);
     const records = all.filter((r) => r.ts <= last.ts);
-    const ask = (more) => this.think({ system: SYSTEM, input: { ...digest(this.memory, records), ...more }, schema: SCHEMA, timeoutMs: TIMEOUT_MS, effort: 'medium' });
+    // The answer takes minutes, and you or the orchestrator may change an entry meanwhile. What it
+    // says about one holds only for the words it read.
+    let read;
+    const ask = (more) => {
+      read = wordings(this.memory);
+      return this.think({ system: SYSTEM, input: { ...digest(this.memory, records), ...more }, schema: SCHEMA, timeoutMs: TIMEOUT_MS, effort: 'medium' });
+    };
     let out;
     try {
       out = await ask();
@@ -190,13 +200,19 @@ export class Reflector {
     this.retryAt = 0;
     // Credit first: it is about the entries as they were.
     for (const c of Array.isArray(out.credit) ? out.credit : []) this.memory.credit(c.id, c.effect);
-    const { applied, rejected } = this.apply(out.changes, records);
-    if (this.mode === 'auto') for (const t of (Array.isArray(out.titles) ? out.titles : []).slice(0, MAX_TITLES)) this.memory.entitle(t?.id, t?.title, t?.full);
+    const { applied, rejected } = this.apply(out.changes, records, read);
+    // Also not for what the changes above have just reworded.
+    if (this.mode === 'auto') {
+      for (const t of (Array.isArray(out.titles) ? out.titles : []).slice(0, MAX_TITLES)) {
+        const item = this.memory.items.find((i) => i.id === t?.id);
+        if (item && read.get(item.id) === wording(item)) this.memory.entitle(item.id, t.title, t.full);
+      }
+    }
     // A good lesson in the wrong words gets one more chance.
     if (rejected.length) {
       try {
         const again = await ask({ rejected });
-        if (Array.isArray(again?.changes)) applied.push(...this.apply(again.changes.slice(0, rejected.length), records, { again: true }).applied);
+        if (Array.isArray(again?.changes)) applied.push(...this.apply(again.changes.slice(0, rejected.length), records, read, { again: true }).applied);
       } catch (err) {
         log.info(`not reworded: ${err.message}`);
       }
@@ -239,8 +255,10 @@ export class Reflector {
     return c.basis === 'outcome' && !records.some((r) => c.turns?.includes(r.id) && r.kind === 'user' && r.tools?.length);
   }
 
-  apply(changes, records, { again = false } = {}) {
+  /** `read`: the entries as the model read them (`wordings`). */
+  apply(changes, records, read, { again = false } = {}) {
     const { memory } = this;
+    const known = new Map(read); // and as its own changes leave them
     const down = memory.turnedDown();
     const applied = [];
     const rejected = []; // by the gate, for its wording
@@ -264,6 +282,10 @@ export class Reflector {
         no('not there, pinned, or written by the user');
         continue;
       }
+      if (item && known.get(item.id) !== wording(item)) {
+        no('changed since the model read it');
+        continue;
+      }
       const kind = item?.kind ?? c.kind;
       const content = kind === 'playbook' ? { title: c.title ?? item?.title, when: c.when ?? item?.when, steps: c.steps ?? item?.steps } : { text: c.text ?? item?.text, title: c.title ?? undefined, full: c.full ?? undefined };
       const saying = content.text ?? content.title;
@@ -284,6 +306,7 @@ export class Reflector {
         res = memory.add({ kind, ...content, actor: 'reflection', evidence: c.turns, replaces: item?.id, status: propose ? 'proposed' : undefined });
       } else res = memory.update(item.id, content, about);
       if (res.item) {
+        known.set(res.item.id, wording(res.item));
         applied.push({ op: c.op, id: res.item.id, why: c.why });
         if (res.item.status === 'proposed') missing = true; // you have not approved it yet
       } else {

@@ -444,3 +444,55 @@ test('the review names and judges entries, but not in "ask first"', async () => 
     clearTimeout(r.memory.maintainTimer);
   }
 });
+
+test('what the review says about an entry does not count once the entry reads differently', async () => {
+  const French = 'Les fichiers du magasin contiennent des noms de clients: les remplacer par des exemples avant de les partager avec quiconque.';
+  assert.ok(!safeguard(French), 'only the judgement decides here');
+  const edits = {
+    'changed by you': (memory, item) => memory.update(item.id, { text: French }),
+    'merged with a near-duplicate': (memory, item) => assert.equal(memory.add({ kind: 'rule', text: LONG.replace('pnpm', 'yarn'), actor: 'live' }).item.id, item.id),
+  };
+  const answers = {
+    title: (input, id) => ({ changes: [], credit: [], titles: [{ id, title: 'Shop: pnpm', full: false }] }),
+    'update without a text': (input, id) => ({ changes: [change({ op: 'update', id, title: 'Shop: pnpm', full: false, turns: [input.turns[0].id], quote: 'Hello' })], credit: [], titles: [] }),
+    'update with a text': (input, id) => ({ changes: [change({ op: 'update', id, text: `${LONG} Really.`, title: 'Shop: pnpm', full: false, turns: [input.turns[0].id], quote: 'Hello' })], credit: [], titles: [] }),
+    archive: (input, id) => ({ changes: [change({ op: 'archive', id, turns: [input.turns[0].id], quote: 'Hello' })], credit: [], titles: [] }),
+  };
+  for (const [how, edit] of Object.entries(edits)) {
+    for (const [what, answer] of Object.entries(answers)) {
+      let item;
+      let text;
+      const r = reviewed((input) => {
+        edit(r.memory, item);
+        text = item.text;
+        return answer(input, item.id);
+      });
+      item = r.memory.add({ kind: 'rule', text: LONG, actor: 'live' }).item;
+      r.say('Hello');
+      await r.reflector.run();
+      r.reflector.stop();
+      clearTimeout(r.memory.maintainTimer);
+      const name = `${what}, ${how}`;
+      assert.notEqual(text, LONG, name);
+      assert.deepEqual([item.text, item.title, item.full, item.status], [text, null, undefined, 'active'], name);
+      assert.ok(r.memory.contextBlock('hi', { fresh: true }).includes(`- ${text}`), name);
+    }
+  }
+});
+
+test('a title the review gives for the old words does not go to its own new ones', async () => {
+  let item;
+  const old = 'The greenhouse is watered by two pumps, and the timetable of both hangs next to the door of the shed.';
+  const text = `${old} It is laminated.`;
+  const r = reviewed((input) => ({
+    changes: [change({ op: 'update', id: item.id, text, turns: [input.turns[0].id], quote: 'Hello' })],
+    credit: [],
+    titles: [{ id: item.id, title: 'Shop: tools', full: false }],
+  }));
+  item = r.memory.add({ kind: 'rule', text: old, actor: 'live' }).item;
+  r.say('Hello');
+  await r.reflector.run();
+  r.reflector.stop();
+  clearTimeout(r.memory.maintainTimer);
+  assert.deepEqual([item.text, item.title, item.full], [text, null, undefined]);
+});
