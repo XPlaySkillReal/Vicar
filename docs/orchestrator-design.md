@@ -1,6 +1,6 @@
 # Design: a new orchestrator
 
-Status: design, 30 December 2026. Nothing of it is built yet; [architecture.md](architecture.md) describes what runs today. It replaces **Ultra** entirely: jobs, rounds, *Try again*, the independent review and everything around them.
+Status: built, 30 December 2026. [architecture.md](architecture.md) describes how it works now; this document says why. It replaced **Ultra** entirely: jobs, rounds, *Try again*, the independent review and everything around them. "Today" below means the time before the change. Where the code showed something better than the design, the text was changed; [what became different](#what-became-different-when-it-was-built) lists it.
 
 **In one paragraph.** One wish is one thread. The orchestrator passes the wish on in one short turn and is done. When the agent finishes, code runs the project's checks, a small model takes one look at the diff, and what either finds goes back to the same agent once. Then you get the result, with one button to bring it in. Nobody plans, supervises, reviews in rounds or reports in between, and there is no mode to switch on.
 
@@ -69,7 +69,7 @@ you ─► orchestrator ─► thread in its own copy ─► checks ─► one l
    - run the project's `check` commands that you allowed;
    - if they pass, one look at the diff.
 4. **Back, once.** A failed check or the look's defects go to the same thread as one message: "Fix what is right, say what is wrong about the rest." The gate runs again after it. What is left then is shown to you. A new message of yours is a new instruction and gives the gate its one message back.
-5. **Ready.** The card shows the agent's sentence, the changed files, the checks and what is still open. The sentence is spoken, and phones get it. This costs no orchestrator turn: it sees the line in its next snapshot, when you speak to it.
+5. **Ready.** The card shows the agent's sentence, the changed files, the checks and what is still open. The sentence is spoken, and phones get it. This costs no orchestrator turn: it sees the results in its next snapshot, with what Vicar told you meanwhile, when you speak to it.
 6. **Land.** *Merge*, *Push* or *Deploy*, each including the ones before, as a button or by saying so. Code does it, step by step, and stops at the first thing that is not plain.
 
 The orchestrator only ever runs because you said something, or because something you planned for later is due. So no text of an agent can start a turn.
@@ -86,10 +86,13 @@ The orchestrator only ever runs because you said something, or because something
 The state is not stored but read from the thread and these fields of its entry in `data/tasks.json`, so it cannot disagree with reality after a restart:
 
 ```
-gate:  { head, tree, checks: [{ name, ok, tail }], look: 'clean' | 'skipped' | [defect] }
-sent:  true once findings went back
-land:  { to, step, commit, run, error }
+gate:   { turn, at, head, tree, files, checks: [{ name, ok, flaky, tail }], look: 'clean' | 'skipped' | [defect], ask, problems }
+sent:   true once findings went back
+land:   { to, step, merged, pushed, deployed, run, error | ask }
+merges: [{ commit, head, since }]   what of the project's history was checked
 ```
+
+`gate` is `null` while the check is due, and missing on tasks Vicar does not look after. `web/js/results.js` works out the state, for the server, the page and the notifications.
 
 No supervisor and no minute tick. The gate begins when a turn ends. After a restart, the hosts already report what ended meanwhile, and a finished turn without a `gate` for its state gets one.
 
@@ -97,7 +100,7 @@ No supervisor and no minute tick. The gate begins when a turn ends. After a rest
 
 `work`, `look` (a thread or its changes), `answer`, `thread` (stop, settle, rename, delete), `land`, and as today `run_command`, `ask_user`, `automate`, `remember`, `recall`, `forget`, `write_note`, `usage_limits`, `list_tasks`. That is 14 instead of 27.
 
-Its conversation starts afresh by itself when its cache is cold and it is long, with the last six exchanges as text; the rest is in the snapshot, the memory and `recall`. The question "send it anyway?" goes away for the orchestrator. For agents it stays.
+Its conversation starts afresh by itself when its cache is cold and it has more than 20,000 tokens, with the last six exchanges as text; the rest is in the snapshot, the memory and `recall`. The question "send it anyway?" goes away for the orchestrator. For agents it stays.
 
 ## Quality
 
@@ -111,8 +114,8 @@ What it rests on, cheapest first:
 Is the look worth it? It found six of six defects that passing tests had let through, for about 7 % of the tokens and 2 % of the cost of the work. The reviewer found the same six for about 2.5 times the tokens and 17 times the money. Fixing one missed defect later costs a new message, and usually more than ten looks.
 
 - It uses the call that Souffleur uses (`think` in the host): Claude Code without tools or a saved session, with a JSON schema. The model is a setting, *Small* by default; *Off* is possible.
-- It gets the task, your messages in the thread and the diff. Diffs over 200,000 characters and changes to texts only are skipped, and the card says so. The same when Claude Code is not signed in on that machine or is at its limit: nothing waits for it.
-- With another agent as author, the diff goes to your Claude account. The setting says that.
+- It gets the task, your messages in the thread and the diff. Diffs over 200,000 characters and changes to texts only are skipped, and the card says so. Where Claude Code is not ready on that machine, Codex takes the look. When neither can, or at a usage limit, it is skipped: nothing waits for it.
+- With another agent as author, the diff goes to your Claude or Codex account all the same. The setting says that.
 - `leaks.js` looks at the diff first. If it finds credentials, the diff is not sent, and the card names the file.
 
 A *Look again* button does the same on demand, also in threads you started yourself, which the gate otherwise leaves alone. If you want a deep review, start a thread for it: that is a wish like any other.
@@ -122,7 +125,7 @@ A *Look again* button does the same on demand, also in threads you started yours
 - **Merge** takes only the state the gate saw; if files changed since, the checks run again first. If the project moved on, its commits are merged into the copy and the checks run again. A conflict stops it, with *Let the agent solve it* as a button.
 - **Push** uses `fleet/autopush.js` and `fleet/leaks.js` as they are: never by force, and never with private data in it.
 - **Deploy** runs the project's `deploy` command once, in the host, noted before it begins. The card shows how it ended, and `health` if the project has one. Nothing is tried again. After a restart Vicar reads the outcome from the thread; if there is none, it says that it does not know.
-- **By itself** only if you chose *Always for this project* on a card. That is kept in Vicar's data, not in the repository, where an agent could change it. It holds only when the checks passed, nothing is open from the look, and every commit that would go out belongs to this task. Otherwise the card asks and lists the commits. This one rule replaces the parser for your words and the memory of merges that were kept back.
+- **By itself** only if you chose *Always for this project* in the menu of a card, which asks for the password. That is kept in Vicar's data, not in the repository, where an agent could change it. It holds only when checks ran and passed, none was unreliable, nothing is open from the look, and every commit that would go out belongs to this task. Otherwise the card asks and lists the commits. This one rule replaces the parser for your words and the memory of merges that were kept back.
 - One landing per project at a time.
 
 What you lose against Ultra: work goes live on its own only where you set that, and a service is not watched after a deployment beyond its one `health` check.
@@ -143,7 +146,7 @@ With the work itself (421,000 on average), a request with one part goes from abo
 
 **Basis.** Measured: both prefixes, the reviewer (72,000 on average), the look with the small model (28,000) and the work. Counted from the code, at the least possible: 4 orchestrator calls today (start the job, say so, finish it, say so), 2 more for the look after 10 minutes, 5 reviews for four parts; 2 calls in the design. Assumed: the length of the conversation. The fix itself after a round costs the same in both and is left out. Most of these tokens are cache reads, which cost less than others, so money falls by other percentages. Real use of an installation was not read for this.
 
-**Limits that keep it small**, as tests: instructions and tools of the orchestrator together at most 13,000 characters (the draft has 11,400, today 41,200); a finished agent causes no orchestrator turn; the gate makes at most one model call per turn and sends at most one message per instruction.
+**Limits that keep it small**, as tests: instructions and tools of the orchestrator together at most 13,000 characters (built: 12,691, the draft had 11,400, before 41,200); a finished agent causes no orchestrator turn; the gate makes at most one model call per turn and sends at most one message per instruction.
 
 ## Compared with T3 Code
 
@@ -196,7 +199,7 @@ Vicar adds what fits its use by voice and phone, and otherwise stays with that m
 
 **Stays:** hosts, threads, worktrees, voice, memory, Souffleur, plans and schedules, `autopush.js`, `leaks.js`. `tidy.js` stays without its rules about jobs: `thread` with `delete` asks it, and the snapshot shows its reasons. Deleting after some hours no longer depends on a mode.
 
-**Comes:** `gate.js` and `land.js`, new instructions and tools. The aim is under 700 lines, so the change removes about five lines for each one it adds.
+**Comes:** `gate.js` and `land.js`, new instructions and tools. The aim was under 700 lines; the numbers are [below](#what-became-different-when-it-was-built).
 
 ## Update of an installation
 
@@ -220,13 +223,29 @@ At its first start the new version reads `data/jobs.json` once. It writes the re
 
 Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHours` is kept where Ultra was on and set to *never* where it was off, so that no installation begins to delete sessions with the update. An answer from an old notification on a phone gets "no longer open", as today. The host needs no new version. To go back to the old version, rename `jobs.old.json` to `jobs.json`.
 
-## Order of the work
+## What became different when it was built
 
-1. `gate.js` with its fields in `tasks.json`, and the states in the page.
-2. `land.js` and the buttons.
-3. New instructions, tools and policy; reports without the orchestrator.
-4. Take over `jobs.json`, then remove the old files, tests, texts and docs.
+| Design | Built | Why |
+|---|---|---|
+| Only Claude Code takes the look | Codex where Claude Code is not ready | An installation with Codex alone would have none |
+| Every `work` in a copy | In the folder itself with `here`, without git or before the first commit | There is nothing to copy, or nothing is to change |
+| Checks you did not allow yet were not mentioned | They hold nothing up; the card offers to allow them, or to never ask again | Else the first result of every project would wait |
+| The gate runs after every turn | After a turn that changed no file the earlier findings stand, without checks or a look | A question to the agent would cost a look |
+| *Always for this project* as a box on the card | In the card's menu, with the password | It is the one setting that lets Vicar act without you, and should not be hit by accident |
+| Old merges that were kept back: one message | Also `merges` on each task | A push has to know which commits were checked |
+| Permission questions | Always go to you | The list of harmless commands was a safeguard of its own to maintain; *Auto* is the agent's own |
+| Reports on agents you started yourself were left open | A plain notice, spoken unless you switch it off | It costs no model call |
 
-These go to `main` together: between 1 and 4 two systems would look after the same threads. `vicar/memory-nur-titel` changes the memory section of the instructions and `recall`; step 3 starts from whatever `main` has then and shortens it without dropping a rule about safeguards that are shown in full.
+**Size.** Lines of JavaScript:
 
-**To watch when it is built:** how often the look is wrong on real work. If more than one finding in four is turned down by the agents, the look becomes a button only. Also whether a first sentence written by the agent is good enough to be spoken; if not, the small model can write it with the look.
+| | Before | After |
+|---|---|---|
+| `src/orchestrator/` | 7,402 | 3,979 |
+| Tests | 13,197 | 10,901 |
+| New files: `gate.js`, `land.js`, `report.js` | | 615 |
+| New file `takeover.js`, only for the update | | 113 |
+| Stored states of a piece of work | 6 per part, 8 per job, 8 per deployment | none; 4 are worked out |
+| Tools | 27 | 14 |
+| Instructions and tools | 41,200 characters | 12,691 characters |
+
+**To watch:** how often the look is wrong on real work. If more than one finding in four is turned down by the agents, the look becomes a button only. Also whether a first sentence written by the agent is good enough to be spoken; if not, the small model can write it with the look.

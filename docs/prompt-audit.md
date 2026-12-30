@@ -1,5 +1,7 @@
 # Prompt audit
 
+*A record of 28 December 2026. The orchestrator it looked at, with Ultra, has been [replaced since](orchestrator-design.md); the files and tools it names no longer exist in that form.*
+
 Report of `/doctor prompt-audit` in Claude Code 2.1.358, run on 28 December 2026 over the prompts of the orchestrator, of Ultra and of the rest of Vicar.
 
 **Did the command run?** Yes, it was available. It is not a program with an output of its own: it loads a guide with patterns of dated prompting, which the agent works through. The findings below are what that gave; there is no separate list or count from the command to compare them with.
