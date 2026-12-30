@@ -5,7 +5,7 @@
 // rest on the user's own words, which are checked here, and pass gate.js.
 
 import { LIMITS, scanText, similarity } from './gate.js';
-import { CORE_BUDGET } from './memory.js';
+import { CORE_BUDGET, needsTitle } from './memory.js';
 import { logger } from '../log.js';
 import { tr } from '../../web/js/i18n.js';
 
@@ -18,6 +18,7 @@ const RETRY_MS = 30 * 60 * 1000;
 const TIMEOUT_MS = 150 * 1000;
 const MAX_USER_TURNS = 30; // per review; the rest is read in the next one
 const MAX_OPS = 5;
+const MAX_TITLES = 20;
 
 const SYSTEM = `You look back at conversations between a user and Vicar, a voice assistant that directs coding agents (Claude Code, Codex, ...), which work in threads on several machines, and keep Vicar's long-term memory. The goal: next time the user should not have to say, correct or explain the same thing again.
 
@@ -38,16 +39,19 @@ For every change give:
 - "quote": for "said" and "pattern", words copied exactly from one of these user turns; otherwise "".
 - "why": one short sentence.
 Prefer "update" (with the full new text) to a second entry on the same matter. Merge entries that overlap: update one, archive the other. "archive" also what turned out wrong. "core" says how full the always-loaded part (preference, rule, fact) is; above 80 percent make room first. At most ${MAX_OPS} changes, the most useful first. Write entries in the language the user speaks, short (at most 200 characters, notes ${LIMITS.note}; a playbook's title ${LIMITS.playbookTitle}, "when" ${LIMITS.playbookWhen}, steps ${LIMITS.playbookSteps}), as instructions or facts for Vicar.
+Give every preference, rule, fact and note a "title" as well, at most ${LIMITS.title} characters, also with an update: the orchestrator sees only the title and opens the text when it needs it. So the title says what the entry is about and when it matters, with the names in it, above all misheard ones ('"Shob", "Chop" = project shop').
+
+In "titles" give such a title to entries marked "needs_title", at most ${MAX_TITLES}. This is no change and needs no basis.
 
 In "credit" name the memory entries that made a visible difference in these turns: "helped" if Vicar acted on one and the user was content, "hurt" if following it was wrong. Leave out entries that merely were there.
 
-If there is a "rejected" list, you already did all this, and these changes were not saved for the reason given. Return only them, worded so that the reason no longer applies: for a safety reason, keep what is meant and drop the part about not asking or approving. Leave out what is nothing without that part. "credit" is then empty.`;
+If there is a "rejected" list, you already did all this, and these changes were not saved for the reason given. Return only them, worded so that the reason no longer applies: for a safety reason, keep what is meant and drop the part about not asking or approving. Leave out what is nothing without that part. "credit" and "titles" are then empty.`;
 
 const text = { type: ['string', 'null'] };
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['changes', 'credit'],
+  required: ['changes', 'credit', 'titles'],
   properties: {
     changes: {
       type: 'array',
@@ -79,6 +83,10 @@ const SCHEMA = {
         properties: { id: { type: 'string' }, effect: { type: 'string', enum: ['helped', 'hurt'] } },
       },
     },
+    titles: {
+      type: 'array',
+      items: { type: 'object', additionalProperties: false, required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } },
+    },
   },
 };
 
@@ -90,7 +98,10 @@ const plain = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 
 function digest(memory, records) {
   return {
-    memory: memory.active().map(({ id, kind, text, title, when, steps, pinned, helped, hurt }) => ({ id, kind, ...(kind === 'playbook' ? { title, when, steps } : { text }), ...(pinned ? { pinned } : {}), helped, hurt })),
+    memory: memory.active().map((i) => {
+      const { id, kind, text, title, when, steps, pinned, helped, hurt } = i;
+      return { id, kind, ...(kind === 'playbook' ? { title, when, steps } : { ...(title ? { title } : {}), text }), ...(pinned ? { pinned } : needsTitle(i) ? { needs_title: true } : {}), helped, hurt };
+    }),
     core: `${memory.coreSize()} of ${CORE_BUDGET} characters`,
     turned_down: memory.turnedDown().map((t) => safe(t, 220)),
     projects: memory.projects.map((p) => `${p.name} on ${p.machine}`).slice(0, 60),
@@ -177,6 +188,7 @@ export class Reflector {
     // Credit first: it is about the entries as they were.
     for (const c of Array.isArray(out.credit) ? out.credit : []) this.memory.credit(c.id, c.effect);
     const { applied, rejected } = this.apply(out.changes, records);
+    if (this.mode === 'auto') for (const t of (Array.isArray(out.titles) ? out.titles : []).slice(0, MAX_TITLES)) this.memory.entitle(t?.id, t?.title);
     // A good lesson in the wrong words gets one more chance.
     if (rejected.length) {
       try {
@@ -232,7 +244,7 @@ export class Reflector {
         continue;
       }
       const kind = item?.kind ?? c.kind;
-      const content = kind === 'playbook' ? { title: c.title ?? item?.title, when: c.when ?? item?.when, steps: c.steps ?? item?.steps } : { text: c.text ?? item?.text };
+      const content = kind === 'playbook' ? { title: c.title ?? item?.title, when: c.when ?? item?.when, steps: c.steps ?? item?.steps } : { text: c.text ?? item?.text, title: c.title ?? undefined };
       const saying = content.text ?? content.title;
       if (c.op !== 'archive' && down.some((t) => similarity(t, saying) >= 0.6)) {
         no('turned down before');

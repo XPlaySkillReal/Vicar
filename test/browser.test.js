@@ -818,6 +818,22 @@ test('Memory: a piece of the bar leads to its entry, the map opens notes, also o
   await b.type(' sentence');
   assert.equal(await b.ev(`document.querySelector('.mem-add input').value`), 'Half a sentence');
 
+  // An entry shows the title Vicar sees; it can be given one, or be marked to be shown in full.
+  const { body: long } = await v.api('POST', '/api/memory', { kind: 'rule', text: 'Start the tests of the shop with vitest and keep its snapshots in the folder next to each component.' });
+  const row = `document.querySelector('[data-id="${long.id}"]')`;
+  await until(() => b.ev(`${row}?.textContent.includes('Title: Start the tests of the shop')`));
+  const edit = async (change) => {
+    await b.ev(`${row}.querySelector('[aria-label="Edit"]').click()`);
+    await b.ev(`{ const d = document.querySelector('.modal-backdrop .dialog'); ${change}; d.requestSubmit(); }`);
+    await until(() => b.ev(`!document.querySelector('.modal-backdrop')`));
+  };
+  await edit(`d.querySelector('input.input').value = 'Shop: tests'`);
+  await until(() => b.ev(`${row}?.textContent.includes('Title: Shop: tests')`));
+  await edit(`d.querySelector('[type=checkbox]').checked = true`);
+  await until(() => b.ev(`!${row}?.textContent.includes('Title:')`));
+  const saved = (await v.api('GET', '/api/memory')).body.items.find((i) => i.id === long.id);
+  assert.deepEqual([saved.title, saved.full, saved.inFull], ['Shop: tests', true, true]);
+
   await b.ev(`location.hash = '#/memory/brain'`);
   await until(() => b.ev(`document.querySelectorAll('.v-node').length === 2`));
   await b.ev(`document.querySelector('.v-node.missing').dispatchEvent(new MouseEvent('click'))`);

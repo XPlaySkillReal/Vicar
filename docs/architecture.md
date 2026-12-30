@@ -104,7 +104,7 @@ The orchestrator is a thread like any other, on the machine chosen in the settin
 
 `Orchestrator` serializes messages: what you say, and events such as "an agent finished your task", go into one queue. For each one it
 
-1. builds a compact message: the memory block (only if changed), a snapshot of machines and threads (whole at first and every 30 turns, in between only changed lines), and your words;
+1. builds a compact message: the memory block (only if changed; titles, and safeguards in full, see [memory](memory.md#titles-first-details-on-demand)), a snapshot of machines and threads (whole at first and every 30 turns, in between only changed lines), and your words;
 2. sends it into the thread and waits for the turn to end;
 3. runs the tools the agent calls. `policy.js` decides whether one runs, asks you first or is refused;
 4. shows what the agent writes, speaks its headline, and notes the turn in the memory journal.

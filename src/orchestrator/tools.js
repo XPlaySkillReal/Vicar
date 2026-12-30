@@ -480,9 +480,9 @@ const IMPL = {
     }
   },
 
-  async remember({ kind, text, title, when, steps }, { memory, turnKind }) {
+  async remember({ kind, text, title, when, steps, full }, { memory, turnKind }) {
     if (!memory) throw new Error('Memory is not available');
-    const res = memory.add({ kind, text, title, when, steps, actor: 'live', ...(turnKind === 'user' ? {} : { status: 'proposed' }) });
+    const res = memory.add({ kind, text, title, when, steps, full, actor: 'live', ...(turnKind === 'user' ? {} : { status: 'proposed' }) });
     if (res.error) throw new Error(res.error);
     // Learned from an agent's words, or against something pinned: the user decides.
     if (res.item.status === 'proposed') return `Proposed (${res.item.id}): it counts once the user approves it in Vicar under Memory.`;

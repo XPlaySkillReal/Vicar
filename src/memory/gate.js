@@ -46,6 +46,7 @@ const UNSAFE_RULE_PATTERNS = [
 export const LIMITS = {
   core: 220,
   note: 300,
+  title: 80,
   playbookTitle: 80,
   playbookWhen: 160,
   playbookSteps: 900,
@@ -97,6 +98,26 @@ export function opposed(a, b) {
   return NEGATION.test(String(a ?? '')) !== NEGATION.test(String(b ?? ''));
 }
 
+// What a safeguard is about: private data and secrets, going public or live,
+// losing something, money, being asked first, checking. Deliberately broad: an
+// entry shown in full without need costs a few words, a safeguard cut down to
+// its title could be missed.
+const GUARDED = [
+  /privat|privacy|confidential|vertraulich|personal (?:data|info|details)|personenbezogen|persönliche (?:daten|angaben)|secret|geheim|passw|credential|zugangsdat|token|schlüssel|\b(?:api|ssh|private)?[ _-]?keys?\b|secur|sicherheit|safe(?:ty|guard)|datenschutz|\bleak|\.env\b/iu,
+  /public|publish|öffentlich|push(?!.to.talk)|\bmerg|\bforce|deploy|ausroll|\brelease|\bgo(?:es)? live\b|\blive (?:bring|stell|schalt|nehm|geh)|production|\bprod\b|produktiv|produktion/iu,
+  /delet|\bremov|\berase|\bwip(?:e|ing)\b|overwrit|\breset|\bdrop\b|lösch|entfern|überschreib|zurücksetz|backup|sicherung|restart|reboot|neustart|neu start|shut ?down|herunterfahr|\bkill/iu,
+  /\bpay|\bbuy|purchas|money|\bspend|bezahl|\bkauf|\bgeld|\bkosten/iu,
+  /\bask(?:s|ed|ing)?\b|permission|approv|confirm|consent|\b(?:nach|rück)?frag|erlaub|genehmig|bestätig|freigabe|freigeb|zustimm|absprach|rücksprach/iu,
+  /\bcheck|verif|\bmake sure|\bensure|careful|caution|warn|forbid|prohibit|prüf|kontrollier|sicherstell|vorsicht|verbot|verbiet|\btabu\b/iu,
+  /\b(?:nobody|no one|nothing|neither|nowhere|niemand\p{L}*|nichts|nirgends|weder|darf|dürfen|may only|must only|only (?:after|when|if|with)|nur (?:nach|wenn|mit)|erst (?:nach|wenn)|hands off|finger weg|leave alone|in ruhe)\b/iu,
+];
+
+/** An entry that guards something, or forbids: a title could lose exactly the word that matters. */
+export function safeguard(text) {
+  const t = String(text ?? '').normalize('NFC');
+  return NEGATION.test(t) || GUARDED.some((p) => p.test(t));
+}
+
 export function similarity(a, b) {
   const A = new Set(tokens(a));
   const B = new Set(tokens(b));
@@ -129,6 +150,7 @@ export function checkWrite({ kind, text, title, when, steps }) {
     return null;
   }
   if (!text?.trim()) return 'empty';
+  if ((title ?? '').length > LIMITS.title) return 'title too long';
   const max = kind === 'note' ? LIMITS.note : LIMITS.core;
   if (text.length > max) return `too long (max ${max} characters), state it more compactly`;
   return null;

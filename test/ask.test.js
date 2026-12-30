@@ -172,7 +172,7 @@ test('what its tools say about limits and permission is what the code does', asy
   const { LIMITS: gate } = await import('../src/memory/gate.js');
   const tool = (name) => TOOLS.find((t) => t.name === name);
   const { text, title, when, steps } = tool('remember').inputSchema.properties;
-  for (const [p, max] of [[text, gate.core], [text, gate.note], [title, gate.playbookTitle], [when, gate.playbookWhen], [steps, gate.playbookSteps]]) assert.match(p.description, new RegExp(`\\b${max}\\b`));
+  for (const [p, max] of [[text, gate.core], [text, gate.note], [title, gate.title], [title, gate.playbookTitle], [when, gate.playbookWhen], [steps, gate.playbookSteps]]) assert.match(p.description, new RegExp(`\\b${max}\\b`));
 
   // Ultra stops an agent without a question in these turns, and nowhere else.
   assert.match(tool('interrupt_thread').description, /Asks the user first, but not while Ultra is on/);
