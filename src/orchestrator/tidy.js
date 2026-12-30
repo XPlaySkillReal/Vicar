@@ -126,6 +126,14 @@ export function questionsIn(text) {
 /** Whether an answer leaves a question to you. */
 export const endsAsking = (text) => questionsIn(text).length > 0;
 
+/**
+ * Whether a message in a thread was written by code: go on after a restart or a
+ * usage limit, or what the supervisor sends (the findings of a check, "go on").
+ * It answers nothing. What the orchestrator writes with send_message has `show`,
+ * its own words; the supervisor's messages have not.
+ */
+export const isAutomatic = (i) => ['restart', 'limit', 'vicar'].includes(i.source) || (i.source === 'orchestrator' && i.show === undefined);
+
 export class Tidy {
   /**
    * @param {object} o
@@ -224,18 +232,28 @@ export class Tidy {
     if (!copy && t.copy) return 'its copy of the project is unknown here';
     if (!copy) return ask(t.cwd, mergedScript(t.branch));
     const at = await worktrees.look(machine, copy);
-    if (!at) return copy.gone ? null : this.branchAtRisk(machine, copy); // gone: cleaned up after its work was merged
-    if (at.dirty) return 'its copy of the project has changes or files that are nowhere else';
-    if (!at.merged) return `the commits on its branch ${at.ref || copy.branch} are not merged`;
-    return ask(copy.path);
+    if (at?.dirty) return 'its copy of the project has changes or files that are nowhere else';
+    if (at && !at.merged) return `the commits on its branch ${at.ref || copy.branch} are not merged`;
+    // Its agent may have worked on another branch than the one the copy was made with, or is on now.
+    // What `look` found merged, now or before Vicar took the copy away (gone), is settled. If
+    // somebody else took it away, nothing is: then each branch has to be there still.
+    const looked = at ? at.ref : copy.gone ? copy.ref : null;
+    for (const branch of new Set([copy.branch, t.branch])) {
+      if (!branch || branch === looked) continue;
+      const risk = await this.branchAtRisk(machine, copy, branch, { needed: !at && !copy.gone });
+      if (risk) return risk;
+    }
+    return at ? ask(copy.path) : null;
   }
 
-  /** Somebody else took its copy away: then its branch has to be there still, and merged. */
-  async branchAtRisk(machine, { root, branch }) {
+  /** Why the commits on a branch of a copy could be lost, or null. `needed`: also when there is no such branch any more. */
+  async branchAtRisk(machine, { root, from }, branch, { needed }) {
     const ref = shQuote(`refs/heads/${branch}`);
-    const word = await askGit(machine, root, ['export LC_ALL=C', ...inRepo(root), `${GIT} show-ref -q --verify ${ref} || ${say('none')}`, `for b in HEAD refs/remotes/origin/HEAD refs/heads/main refs/heads/master; do ${GIT} rev-parse -q --verify "$b" >/dev/null && ${GIT} merge-base --is-ancestor ${ref} "$b" && ${say('safe')}; done`, 'echo unmerged'].join('\n'));
+    const into = ['HEAD', 'refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master', ...(from && from !== branch ? [shQuote(`refs/heads/${from}`)] : [])].join(' ');
+    const word = await askGit(machine, root, ['export LC_ALL=C', ...inRepo(root), `${GIT} show-ref -q --verify ${ref} || ${say('none')}`, `for b in ${into}; do ${GIT} rev-parse -q --verify "$b" >/dev/null && ${GIT} merge-base --is-ancestor ${ref} "$b" && ${say('safe')}; done`, 'echo unmerged'].join('\n'));
     if (word.trim() === 'safe') return null;
-    return word.trim() === 'none' ? 'its copy of the project and its branch are gone, so nothing says whether its work was merged' : `the commits on its branch ${branch} are not merged`;
+    if (word.trim() === 'none') return needed ? `its copy of the project and its branch ${branch} are gone, so nothing says whether its work was merged` : null;
+    return `the commits on its branch ${branch} are not merged`;
   }
 
   /**
@@ -252,9 +270,10 @@ export class Tidy {
   }
 
   /**
-   * What its agent answered since the last message to it: the closing words of
-   * each turn, oldest first. An agent can go on by itself, for example when a
-   * command in the background ends; what it asked before that is still open.
+   * What its agent answered since somebody last wrote to it: the closing words
+   * of each turn, oldest first. An agent can go on by itself, for example when a
+   * command in the background ends, or be sent on by Vicar's code (`isAutomatic`);
+   * what it asked before that is still open.
    */
   async answers(session) {
     const { machine, thread } = this.ultra.fleet.locate(session);
@@ -263,8 +282,8 @@ export class Tidy {
     for (let before = null; ; ) {
       const { items, more } = await machine.call('thread.read', { thread: thread.id, limit: 60, ...(before ? { before } : {}) });
       for (const i of items.toReversed()) {
-        if (i.type === 'user') return out;
-        if (i.type === 'turn') closing = true;
+        if (i.type === 'user' && !isAutomatic(i)) return out;
+        if (i.type === 'user' || i.type === 'turn') closing = true;
         else if (closing && i.type === 'text' && !i.hidden) {
           out.unshift(String(i.text ?? ''));
           closing = false;

@@ -19,6 +19,7 @@ const { routineGit } = await import('../src/orchestrator/approvals.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { forbidden, wantsPush } = await import('../src/orchestrator/words.js');
 const { Tidy, endsAsking, isFinished, questionsIn, plannedThreads } = await import('../src/orchestrator/tidy.js');
+const { Worktrees } = await import('../src/fleet/worktrees.js');
 const { LocalTransport } = await import('../src/fleet/transports.js');
 const transport = new LocalTransport();
 const machine = { id: 'local', label: 'here', exec: (script, { timeoutMs, input } = {}) => transport.exec(script, timeoutMs, input) };
@@ -396,6 +397,9 @@ test('what an agent asked is open until somebody writes to it, also when it went
   assert.deepEqual(await asks(you, says('Which one?'), end, tools, says('The build is through.'), end), ['Which one?'], 'far back');
   assert.deepEqual(await asks(you, says('Which one?'), end, you, says('Done.'), end), [], 'answered');
   assert.deepEqual(await asks(you, says('Is it the cache?'), tools, says('It was.'), end), [], 'thinking aloud on the way');
+  // What Vicar's code sends by itself is no answer; what somebody wrote is.
+  for (const more of [{ source: 'orchestrator' }, { source: 'limit' }, { source: 'restart' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Fixed.'), end), ['Which one?'], more.source);
+  for (const more of [{ source: 'user' }, { source: 'orchestrator', show: 'The first.' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Done.'), end), [], more.source);
 });
 
 test('a copy somebody took away by hand counts by its branch', async () => {
@@ -410,7 +414,30 @@ test('a copy somebody took away by hand counts by its branch', async () => {
   git(root, 'checkout', '-q', 'main');
   assert.match(await tidy.atRisk('t'), /vicar\/x are not merged/);
   git(root, 'branch', '-D', copy.branch);
-  assert.match(await tidy.atRisk('t'), /its branch are gone/);
+  assert.match(await tidy.atRisk('t'), /its branch vicar\/x are gone/);
+});
+
+test('the branch the agent went on to counts too, whether its copy is there or not', async () => {
+  const { root } = repo('switched');
+  const copy = { machineId: 'local', root, path: `${root}-copy`, branch: 'vicar/x', base: git(root, 'rev-parse', 'HEAD').trim(), from: 'main' };
+  const t = { id: 't', cwd: copy.path, copy: { path: copy.path }, branch: 'feature/y' };
+  const worktrees = new Worktrees(path.join(dir, 'switched-copies.json'));
+  worktrees.of = () => copy;
+  const tidy = new Tidy({ ultra: { worktrees, fleet: { locate: () => ({ machine, thread: t }) } } });
+  git(root, 'worktree', 'add', '-qb', copy.branch, copy.path);
+  git(copy.path, 'checkout', '-qb', 'feature/y');
+  commit(copy.path, 'y.txt', 'y\n');
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/);
+  git(copy.path, 'checkout', '-q', copy.branch);
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/, 'another one is checked out now');
+  git(root, 'worktree', 'remove', copy.path);
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/, 'removed by hand');
+  git(root, 'merge', '-q', 'feature/y');
+  assert.equal(await tidy.atRisk('t'), null, 'merged');
+  git(root, 'branch', '-d', 'feature/y');
+  assert.match(await tidy.atRisk('t'), /its branch feature\/y are gone/);
+  Object.assign(copy, { gone: true, ref: 'feature/y' });
+  assert.equal(await tidy.atRisk('t'), null, 'Vicar took it away after the merge');
 });
 
 test('only a plain "clean and merged" from git lets a session go', async () => {
@@ -498,9 +525,13 @@ test('finished sessions go by themselves after a while, said in the conversation
 test('a thread of yours that passed the check by itself, but ends with a question, stays and is named', async () => {
   const { root } = repo('asks');
   play.worker = async ({ text, t }) => {
+    if (/^An independent check/.test(text)) {
+      commit(t.meta.cwd, 'fixed.txt', 'x\n');
+      return void t.item({ id: 'fixed', type: 'text', text: 'Fixed.' });
+    }
     const name = /Make (\S+)/.exec(text)[1];
     commit(t.meta.cwd, `${name}.txt`, 'x\n');
-    t.item({ id: 'end', type: 'text', text: name === 'asking' ? 'Done. Shall I also migrate the old data?' : 'Done.' });
+    t.item({ id: 'end', type: 'text', text: name !== 'plain' ? 'Done. Shall I also migrate the old data?' : 'Done.' });
   };
   const make = async (title) => {
     const id = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'claude', title, text: `Make ${title}` })).body.thread;
@@ -510,6 +541,13 @@ test('a thread of yours that passed the check by itself, but ends with a questio
     return id;
   };
   const [asking, plain] = [await make('asking'), await make('plain')];
+  // Its check finds something, and Vicar sends it back: "Fixed." is its last answer then.
+  const { reviewer } = play;
+  let found = 0;
+  play.reviewer = (o) => (found++ ? reviewer(o) : reviewer({ ...o, tool: (name, args) => o.tool(name, { ...args, problems: ['returned.txt:1 is wrong'] }) }));
+  const returned = await make('returned');
+  play.reviewer = reviewer;
+  assert.equal([...world.get(returned).items.values()].findLast((i) => i.type === 'text').text, 'Fixed.');
   const has = (id) => world.host.threads.has(id.replace('local/', ''));
 
   const use = async (name, args) => {
@@ -521,10 +559,11 @@ test('a thread of yours that passed the check by itself, but ends with a questio
   const list = await use('check_threads', {});
   const part = (id) => list.split('\n\n').find((p) => p.includes(`- ${id} |`));
   assert.match(part(asking), /^Need something[\s\S]*asks the user something/);
+  assert.match(part(returned), /asks the user something: “Shall I also migrate the old data\?”/);
   assert.match(part(plain), /^Finished/);
-  assert.match(await use('delete_finished', { threads: [asking] }), /Nothing was deleted[\s\S]*asks the user something/);
+  assert.match(await use('delete_finished', { threads: [asking, returned] }), /Nothing was deleted[\s\S]*asks the user something/);
 
-  for (const id of [asking, plain]) {
+  for (const id of [asking, returned, plain]) {
     await world.host.call('thread.seen', { thread: id.replace('local/', '') });
     await world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
     world.get(id).meta.updated = 0;
@@ -533,7 +572,7 @@ test('a thread of yours that passed the check by itself, but ends with a questio
   await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 24 } });
   await until(() => !has(plain), 12_000);
   await new Promise((r) => setTimeout(r, 1000)); // some more rounds
-  assert.equal(has(asking), true);
+  assert.deepEqual([has(asking), has(returned)], [true, true]);
   await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 0 } });
   play.orchestrator = undefined;
 });
