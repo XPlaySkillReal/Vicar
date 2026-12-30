@@ -16,7 +16,8 @@
 // In an event turn it may follow through in a project you gave it work in
 // (`turn.follows`, scope.js), and choose "Try again" for a job. Whichever turn
 // it is, a session that is finished, with nothing in it that would be lost, is
-// deleted without asking (`turn.disposable`, tidy.js).
+// deleted without asking (`turn.disposable`, tidy.js); of several at once
+// (delete_finished) only those go for which that holds.
 //
 // `null`: runs. 'confirm': Vicar asks you first. { refuse }: does not run, and
 // the agent is told why.
@@ -40,6 +41,8 @@ const POLICY = {
   answer_thread: (input, turn) => (turn.kind === 'user' && turn.askedBefore?.(input) !== false ? null : 'confirm'),
   interrupt_thread: always,
   delete_thread: always,
+  // tidy.js looks at each one, and leaves those that are not finished or have something to lose.
+  delete_finished: (_input, turn) => (!yours(turn) ? { refuse: NOT_ASKED } : turn.ultra ? null : 'confirm'),
   run_command: always,
   settle_thread: (_input, turn) => (yours(turn) ? null : 'confirm'),
   // Asked now, since you may be asleep when it runs: what always needs your

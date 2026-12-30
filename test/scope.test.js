@@ -44,8 +44,10 @@ Driver.prototype.send = async function send({ text }) {
   t.session('s1');
   if (t.meta.role) await play.orchestrator?.({ text, tool: (name, args) => world.host.callTool(t, name, args) });
   else if (/write (\S+)/.test(text)) fs.writeFileSync(path.join(t.meta.cwd, /write (\S+)/.exec(text)[1]), 'x\n');
+  const said = /say "(.*)"/.exec(text)?.[1];
+  if (/hit the limit/.test(text)) return void (await t.turnEnded({ state: 'error', error: 'Usage limit reached', code: 'limit', until: Date.now() + 3_600_000 }));
   if (/build behind/.test(text)) t.item({ id: 'bg', type: 'tool', kind: 'command', title: 'build', status: 'running', background: true });
-  t.item({ id: `m-${Math.random()}`, type: 'text', text: 'ok' });
+  t.item({ id: `m-${Math.random()}`, type: 'text', text: said ?? 'ok' });
   await t.turnEnded();
 };
 
@@ -65,11 +67,11 @@ async function asks(run) {
   return /^The user declined/.test(res.text) ? 'asked' : res.ok ? 'done' : res.text;
 }
 /** A thread that finished its turn. */
-async function finished(cwd, title, text = 'hello', more = {}) {
+async function finished(cwd, title, text = 'hello', { end = 'done', ...more } = {}) {
   const res = await user('start_thread', { agent: 'claude', folder: cwd, title, prompt: text, ...more });
   assert.equal(res.ok, true, res.text);
   const id = /\(thread (\S+)\)/.exec(res.text)[1];
-  await until(() => world.get(id).summary().doneAt && o.fleet.locate(id).thread?.lastState === 'done' && !o.tasks.items.some((t) => t.sessionId === id && ['sent', 'working'].includes(t.state)));
+  await until(() => world.get(id).summary().doneAt && o.fleet.locate(id).thread?.lastState === end && !o.tasks.items.some((t) => t.sessionId === id && ['sent', 'working'].includes(t.state)));
   return id;
 }
 
@@ -139,6 +141,63 @@ test('a finished session is deleted without a question and told about; work that
   assert.doesNotMatch(asked.at(-1).detail, /not finished, or/);
   assert.equal(has(kept), true);
   await set({ ultra: true });
+});
+
+test('"which sessions still need something, and delete the finished ones": all are looked at, only finished ones go', async () => {
+  const root = repo('overview');
+  const other = repo('overview-dirty');
+  const settle = (id) => world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
+  const [open, aside, question, copy, dirty] = [await finished(root, 'Open one'), await finished(root, 'Put aside'), await finished(root, 'Asks back', 'say "Done. Shall I merge it?"'), await finished(root, 'Not merged', 'write new.txt', { worktree: true }), await finished(other, 'Not committed', 'write x.txt')];
+  const { cwd } = world.get(copy).meta;
+  git(cwd, 'add', '.');
+  git(cwd, 'commit', '-qm', 'new');
+  const [limit, limited] = [await finished(root, 'At the limit', 'hit the limit', { end: 'error' }), await finished(root, 'Goes on', 'hit the limit', { end: 'error' })].map((id) => (settle(id), id));
+  world.get(limited).meta.queue = [{ id: 'u', text: 'go on', source: 'limit' }];
+  world.get(limited).changed();
+  for (const id of [aside, copy, dirty]) await settle(id);
+  await until(() => [aside, copy, dirty, limit, limited].every((id) => o.fleet.locate(id).thread.settled) && o.fleet.locate(limited).thread.queue.length);
+
+  const look = async () => {
+    const res = await user('check_threads', {});
+    assert.equal(res.ok, true, res.text);
+    const at = {};
+    for (const part of res.text.split('\n\n')) for (const m of part.matchAll(/^- (\S+) \|.*(?:\n  why: (.*))?/gm)) at[m[1]] = [part.split(/[ ,]/)[0], m[2] ?? ''];
+    return at;
+  };
+  const at = await look();
+  assert.deepEqual([at[open], at[aside]], [['Finished', ''], ['Finished', '']], 'also the settled one');
+  assert.equal(at[question][0], 'Need');
+  assert.match(at[question][1], /asks the user something/);
+  assert.equal(at[copy][0], 'Kept');
+  assert.match(at[copy][1], /not merged/);
+  assert.match(at[dirty].join(), /^Kept,.*not committed/);
+  assert.match(at[limit].join(), /^Need,.*usage limit/);
+  assert.match(at[limited].join(), /^At,.*goes on by itself/);
+
+  // An agent's words never start it, and with Ultra off you are asked once for all.
+  const all = [open, aside, question, copy, dirty, limit];
+  assert.match((await event('delete_finished', { threads: [open] }, of(open))).text, /started by an event/);
+  await set({ ultra: false });
+  const n = asked.length;
+  assert.equal(await asks(user('delete_finished', { threads: [open, aside] })), 'asked');
+  assert.equal(asked.length, n + 1);
+  assert.match(asked.at(-1).detail, /Open one[\s\S]*Put aside/);
+  assert.deepEqual([has(open), has(aside)], [true, true]);
+  await set({ ultra: true });
+
+  // Whatever it names, only what is finished goes.
+  const res = await user('delete_finished', { threads: all });
+  assert.deepEqual(all.map(has), [false, false, true, true, true, true], res.text);
+  for (const re of [/Deleted \(2\)/, /Not deleted \(4\)/, /Asks back.*asks the user/, /Not merged.*not merged/, /Not committed.*not committed/, /At the limit.*usage limit/]) assert.match(res.text, re);
+  await until(() => told(/Finished sessions deleted \(2\): Open one, Put aside/));
+
+  // Done elsewhere: what was stopped or asked may go, unmerged work still not.
+  const elsewhere = [limit, question, copy, dirty].map((thread) => ({ thread, why: 'done in another thread' }));
+  assert.equal((await user('delete_finished', { elsewhere: [{ thread: limit }] })).ok, false, 'not without saying why');
+  await user('delete_finished', { elsewhere });
+  assert.deepEqual([limit, question, copy, dirty].map(has), [false, false, true, true]);
+  assert.equal(fs.existsSync(path.join(cwd, 'new.txt')), true);
+  await until(() => told(/At the limit \(done in another thread\)/));
 });
 
 test('a finished turn whose command still runs in the background is not finished: deleting it asks', async () => {

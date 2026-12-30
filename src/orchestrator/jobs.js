@@ -155,7 +155,11 @@ export class Jobs extends EventEmitter {
       for (const thread of new Set([item.thread, ...(item.threads ?? [])])) {
         if (!thread) continue;
         const at = (job.source === 'thread' ? item.left?.[thread] : null) ?? job.endedAt ?? job.updatedAt ?? 0;
-        if (!(this.closed[thread]?.at >= at)) this.closed[thread] = { at, stopped: job.over === 'stopped' };
+        // Its part passed the check: whatever stopped this thread, its work is done.
+        const done = job.over === 'done' && item.state === 'passed';
+        const known = this.closed[thread];
+        if (!(known?.at >= at)) this.closed[thread] = { at, stopped: job.over === 'stopped', ...(done ? { done } : {}) };
+        else if (done && known.at === at) known.done = true;
       }
     }
   }
