@@ -56,6 +56,7 @@ const cleanScript = (dir, more = ':') =>
     'echo safe',
   ].join('\n');
 
+const ASKS = 'its last answer asks the user something';
 const RISKS = {
   dirty: 'changes in its folder are not committed',
   unmerged: 'commits there are not merged into the main branch',
@@ -238,25 +239,32 @@ export class Tidy {
     return last?.type === 'text' ? String(last.text ?? '') : '';
   }
 
-  /** Whether its last answer leaves a question to you. One in a job was answered there, and nobody waits for it any more. */
+  /**
+   * Whether its last answer leaves a question to you. A job that is done is no
+   * answer to it: the check looks at the work and passes no question on. A
+   * thread that was stopped has not given its last answer.
+   */
   async asksYou(session) {
     const { thread } = this.ultra.fleet.locate(session);
-    return !this.doneInJob(session, thread) && endsAsking(await this.lastAnswer(session));
+    return thread.lastState === 'done' && endsAsking(await this.lastAnswer(session));
   }
 
   /**
    * Whether the orchestrator may delete it now without asking you. `asked`: in
-   * a turn of yours that names it. Else only when you let sessions be deleted at all.
+   * a turn of yours. Else only when you let sessions be deleted at all.
    */
   async disposable(session, { asked = false } = {}) {
-    if (!this.ultra.enabled || (!asked && (!this.wait || (await this.asksYou(session))))) return false;
+    if (!this.ultra.enabled || (!asked && !this.wait)) return false;
     return !(await this.remains(session, { asked })) && this.ultra.enabled;
   }
 
-  /** Why it must not be deleted now, all in all; null when it may. `over` as in `inUse`. */
+  /** Why it must not be deleted now, all in all; null when it may. `over` as in `inUse`: then a question does not count either. */
   async remains(session, { asked = false, over = false } = {}) {
     const inUse = () => this.inUse(session, { warm: true, asked, over })?.why ?? null;
-    return inUse() ?? (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true, over })) ? inUse() : 'its agent still has something running, or went on just now');
+    const used = inUse();
+    if (used) return used;
+    if (!over && (await this.asksYou(session))) return ASKS;
+    return (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true, over })) ? inUse() : 'its agent still has something running, or went on just now');
   }
 
   /**
@@ -270,10 +278,9 @@ export class Tidy {
     if (found?.kind === 'busy' || (found && !t)) return { ...found, why: [found.why], answer: '' };
     if (t.background) return { kind: 'busy', why: ['something it started still runs'], answer: '' };
     const failed = (err) => `it could not be looked at: ${flat(err.message, 200)}`;
-    const [answer, risk] = await Promise.all([this.lastAnswer(session).catch(() => null), this.atRisk(session).catch(failed)]);
-    const asks = !found && (answer === null || (endsAsking(answer) && !this.doneInJob(session, t)));
-    const why = [found?.why, asks ? (answer === null ? 'its conversation could not be read' : 'its last answer asks the user something') : null, risk].filter(Boolean);
-    return { kind: found?.kind ?? (asks ? 'needs' : risk ? 'kept' : 'finished'), why, answer: answer ?? '' };
+    const [answer, asks, risk] = await Promise.all([this.lastAnswer(session).catch(() => ''), this.asksYou(session).then((yes) => (yes ? ASKS : null), failed), this.atRisk(session).catch(failed)]);
+    const why = [...new Set([found?.why, asks, risk])].filter(Boolean);
+    return { kind: found?.kind ?? (asks ? 'needs' : risk ? 'kept' : 'finished'), why, answer };
   }
 
   /** Deletes it; its copy stays when you wanted that. Gives what became of the copy. */

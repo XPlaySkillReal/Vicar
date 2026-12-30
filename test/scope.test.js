@@ -122,7 +122,7 @@ test('a finished session is deleted without a question and told about; work that
   const copy = await finished(root, 'Unmerged', 'write new.txt', { worktree: true });
   const { cwd } = world.get(copy).meta;
   assert.equal(await asks(user('delete_thread', { thread: copy })), 'asked', 'not committed');
-  assert.match(asked.at(-1).detail, /not finished, or because not everything/);
+  assert.match(asked.at(-1).detail, /it is not finished, or because not everything/);
   git(cwd, 'add', '.');
   git(cwd, 'commit', '-qm', 'new');
   assert.equal(await asks(user('delete_thread', { thread: copy })), 'asked', 'not merged');
@@ -130,6 +130,13 @@ test('a finished session is deleted without a question and told about; work that
   git(root, 'merge', '-q', world.get(copy).meta.copy.branch);
   assert.equal(await asks(user('delete_thread', { thread: copy })), 'done', 'merged');
   assert.deepEqual([has(copy), fs.existsSync(cwd)], [false, false]);
+
+  // Clean and merged, but it asks something: you are asked, with the reason, whatever kind of turn it is.
+  const question = await finished(root, 'Asks back', 'say "Done. Shall I do the rest?"');
+  assert.equal(await asks(user('delete_thread', { thread: question })), 'asked');
+  assert.match(asked.at(-1).detail, /its last answer asks you something/);
+  assert.equal(await asks(event('delete_thread', { thread: question }, of(question))), 'asked');
+  assert.equal(has(question), true);
 
   // Hands off, and Ultra off.
   const kept = await finished(root, 'Kept');

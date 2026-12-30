@@ -1505,7 +1505,7 @@ export default {
   "after {n} days": "nach {n} Tagen",
   "Counted from when something last happened in it. Never one that still works, waits or failed, that something is planned for, whose last answer asks you something, that you have neither read nor put aside, or whose changes are not committed and merged. “Ultra: hands off” in a thread’s menu keeps it.": "Gezählt ab der letzten Aktivität darin. Nie eine, die noch arbeitet, wartet oder fehlschlug, für die etwas geplant ist, deren letzte Antwort dich etwas fragt, die du weder gelesen noch weggelegt hast oder deren Änderungen nicht committet und gemergt sind. „Ultra: Finger weg“ im Menü eines Threads behält sie.",
   "Deleted without asking, since it was finished: {title}.": "Ohne Rückfrage gelöscht, weil sie fertig war: {title}.",
-  "You are asked because it is not finished, or because not everything it changed is committed and merged for sure.": "Du wirst gefragt, weil sie nicht fertig ist oder nicht sicher ist, dass alle ihre Änderungen committet und gemergt sind.",
+  "You are asked because its last answer asks you something, because it is not finished, or because not everything it changed is committed and merged for sure.": "Du wirst gefragt, weil ihre letzte Antwort dich etwas fragt, weil sie nicht fertig ist oder weil nicht sicher ist, dass alle ihre Änderungen committet und gemergt sind.",
   "“{title}”: tried again without asking you.": "„{title}“: ohne Rückfrage erneut versucht.",
   "Tidied up: {n} finished sessions deleted that nothing had happened in for a while ({titles}).": "Aufgeräumt: {n} fertige Sitzungen gelöscht, in denen länger nichts mehr passiert ist ({titles}).",
   "{title}: how is it going?": "{title}: wie läuft es?",

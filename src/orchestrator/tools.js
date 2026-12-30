@@ -512,7 +512,7 @@ const IMPL = {
         label = `${s.name ?? s.id} (${s.id})`;
         // Switched off meanwhile, nobody agreed to the rest.
         if (ultraOn && !confirmed && !ultra.enabled) throw new Error('Ultra was switched off');
-        const reason = (!why && (await ultra.tidy.asksYou(s.id)) ? 'its last answer asks the user something' : null) ?? (await ultra.tidy.remains(s.id, { asked: true, over: Boolean(why) }));
+        const reason = await ultra.tidy.remains(s.id, { asked: true, over: Boolean(why) });
         if (reason) throw new Error(reason);
         const note = worktreeNote(await ultra.tidy.remove(s.id));
         ultra.note('tidy', { thread: s.id, title: s.name ?? s.id, folder: s.cwd, ...(why ? { why } : {}) });
@@ -778,7 +778,7 @@ function describeRisk(name, input, ctx) {
     case 'interrupt_thread':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
     case 'delete_thread':
-      return { title: tr('Delete {label}', { label }), detail: [tr('Its conversation is deleted, too.'), ctx.ultra?.enabled ? tr('You are asked because it is not finished, or because not everything it changed is committed and merged for sure.') : ''].filter(Boolean).join(' ') };
+      return { title: tr('Delete {label}', { label }), detail: [tr('Its conversation is deleted, too.'), ctx.ultra?.enabled ? tr('You are asked because its last answer asks you something, because it is not finished, or because not everything it changed is committed and merged for sure.') : ''].filter(Boolean).join(' ') };
     case 'delete_finished': {
       const names = (safe(() => finishedOnes(input)) ?? []).map(({ ref, why }) => `${safe(() => labelOf(fleet.resolve(ref).session)) ?? ref}${why ? `: ${why}` : ''}`);
       return { title: tr('Delete {n} finished sessions', { n: names.length }), detail: [...names, tr('Their conversations are deleted, too. One that is not finished, or whose changes are not committed and merged, stays.')].join('\n') };

@@ -338,7 +338,12 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   assert.equal(tidy.free('t'), true);
   kept('a message of yours waits there', () => (threads.get('t').queue = [...queue, { id: 'v' }]), () => (threads.get('t').queue = queue));
   kept('it went on after the job', () => (jobs.closed.t.at = old - 1), () => (jobs.closed.t.at = old + 1));
+  const { call } = m;
+  m.call = async () => ({ items: [{ type: 'text', text: 'Shall I do the rest?' }] });
+  assert.equal(await tidy.asksYou('t'), false, 'stopped in the middle: no last answer');
   Object.assign(threads.get('t'), { lastState: 'done', limitedUntil: null, queue: [] });
+  assert.equal(await tidy.asksYou('t'), true, 'the job being done answers nothing');
+  m.call = call;
   jobs.closed = {};
 
   assert.deepEqual(plannedThreads({ plans: [{ run: { args: { thread: 'a' } } }, { done: { id: 'b' } }], schedules: [{ last: { session: 'c' } }], fleet: { resolve: () => assert.fail() } }), new Set(['a', 'b', 'c']));
@@ -460,4 +465,47 @@ test('finished sessions go by themselves after a while, said in the conversation
   assert.deepEqual([has(off), has(copy), has(question)], [true, true, true]);
   assert.equal(await told(/Tidied up: .*(?:Leave me|Unmerged|Question)/), false);
   await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 0 } });
+});
+
+test('a thread of yours that passed the check by itself, but ends with a question, stays and is named', async () => {
+  const { root } = repo('asks');
+  play.worker = async ({ text, t }) => {
+    const name = /Make (\S+)/.exec(text)[1];
+    commit(t.meta.cwd, `${name}.txt`, 'x\n');
+    t.item({ id: 'end', type: 'text', text: name === 'asking' ? 'Done. Shall I also migrate the old data?' : 'Done.' });
+  };
+  const make = async (title) => {
+    const id = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'claude', title, text: `Make ${title}` })).body.thread;
+    await until(() => world.get(id).summary().doneAt);
+    await over(title); // adopted, checked and done, without a job of the orchestrator's
+    assert.equal((await job(title)).source, 'thread');
+    return id;
+  };
+  const [asking, plain] = [await make('asking'), await make('plain')];
+  const has = (id) => world.host.threads.has(id.replace('local/', ''));
+
+  const use = async (name, args) => {
+    let out;
+    play.orchestrator = async ({ text, tool }) => void (/User: tidy/.test(text) && (out = await tool(name, args)));
+    await say('tidy');
+    return (await until(() => out)).text;
+  };
+  const list = await use('check_threads', {});
+  const part = (id) => list.split('\n\n').find((p) => p.includes(`- ${id} |`));
+  assert.match(part(asking), /^Need something[\s\S]*asks the user something/);
+  assert.match(part(plain), /^Finished/);
+  assert.match(await use('delete_finished', { threads: [asking] }), /Nothing was deleted[\s\S]*asks the user something/);
+
+  for (const id of [asking, plain]) {
+    await world.host.call('thread.seen', { thread: id.replace('local/', '') });
+    await world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
+    world.get(id).meta.updated = 0;
+    world.host.closeIdle();
+  }
+  await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 24 } });
+  await until(() => !has(plain), 12_000);
+  await new Promise((r) => setTimeout(r, 1000)); // some more rounds
+  assert.equal(has(asking), true);
+  await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 0 } });
+  play.orchestrator = undefined;
 });
