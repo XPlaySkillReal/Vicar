@@ -10,7 +10,7 @@
 // Vicar watches them itself, so waiting costs no model call. A plan runs at
 // most once per time: it is taken off the list before its command starts. One
 // that only had a time and is over an hour late (Vicar was off) does not run;
-// the orchestrator hears of it, as of one that failed or never came true.
+// you are told, as of one that failed or never came true.
 // Repeating plans use up your quota unseen: at most every 15 minutes, not while
 // the last run still works, not close to the usage limit, and three failures
 // in a row end them. What needs your OK is asked when it is planned (tools.js).
@@ -143,7 +143,7 @@ export class Plans extends EventEmitter {
     this.items = [];
     try {
       const saved = file ? readKept(file, [], Array.isArray) : [];
-      if (Array.isArray(saved)) this.items = saved.filter((p) => p && typeof p.id === 'string' && p.run?.do);
+      if (Array.isArray(saved)) this.items = saved.filter((p) => p && typeof p.id === 'string' && p.run?.do).map(renamed);
     } catch (err) {
       log.warn(err.message);
     }
@@ -161,7 +161,7 @@ export class Plans extends EventEmitter {
   }
 
   list() {
-    return this.items.map(({ run, from, follow, ...p }) => p);
+    return this.items.map(({ run, ...p }) => p);
   }
 
   /** The conditions out of what `automate` was given. Throws with what is wrong. */
@@ -206,7 +206,7 @@ export class Plans extends EventEmitter {
     return w;
   }
 
-  /** `run`: { do, text?, args? }, what it does; `command` and `what`: that in short, for you to read. `from`: whose words it is (scope.js), `follow`: planned without asking you. */
+  /** `run`: { do, text?, args? }, what it does; `command` and `what`: that in short, for you to read. */
   add({ run, command, what, ...conditions }) {
     if (this.items.length >= MAX_PLANS) throw new Error(`There are already ${MAX_PLANS} plans.`);
     const plan = { id: `p_${randomToken(4)}`, run, command, what: String(what).slice(0, 400), createdAt: this.now(), ...conditions };
@@ -358,10 +358,24 @@ export class Plans extends EventEmitter {
   }
 }
 
+const kept = (args, names) => Object.fromEntries(names.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));
+
+/** A plan of an earlier version, whose commands had other names. */
+function renamed(p) {
+  const { do: tool, args = {} } = p.run;
+  const to = {
+    start_thread: ['work', { ...kept(args, ['folder', 'prompt', 'title', 'machine', 'agent', 'model', 'effort', 'mode', 'plan', 'attachments']), here: args.worktree !== true }],
+    send_message: ['work', kept(args, ['thread', 'prompt', 'now', 'attachments', 'anyway'])],
+    interrupt_thread: ['thread', { do: 'stop', threads: [args.thread] }],
+    delete_thread: ['thread', { do: 'delete', threads: [args.thread] }],
+  }[tool];
+  return to ? { ...p, run: { do: to[0], args: to[1] }, command: to[0] } : p;
+}
+
 /** Something besides the clock. */
 const waits = (p) => Boolean(p.online || p.offline || p.reach || p.done || p.after);
 
-const CHAINS = new Set(['start_thread', 'send_message']);
+const CHAINS = new Set(['work']);
 /** The session a planned `send` goes to. */
 const targetOf = (p) => p.target ?? null;
 

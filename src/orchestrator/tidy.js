@@ -1,12 +1,13 @@
-// With Ultra on, finished sessions do not pile up: one that nobody needs any
+// If you want that, finished sessions do not pile up: one that nobody needs any
 // more is deleted after a while (orchestrator.tidyHours, 0 = never). What
 // "needs" means is decided here, by code, and in doubt a session stays:
 //
 //   - it works, waits, asks, has a plan, is planned for later, or it
 //     asked you something nobody answered, however it went on or ended
-//   - it was stopped or failed, unless a job finished its part with another agent
+//   - it was stopped or failed
+//   - its result has open points, or did not come into the project yet
 //   - its prompt cache is still warm, or something happened in it lately
-//   - you have it open, have not read its answer, or said "hands off"
+//   - you have it open, or have not read its answer
 //   - git does not say that everything in its folder is committed and merged,
 //     whoever wrote it, or cannot be asked there
 //
@@ -17,15 +18,17 @@
 // hold for what the orchestrator deletes when you ask for it (remains).
 
 import { GIT, SAFE_GIT, askGit, inRepo, lookOnly } from '../fleet/changes.js';
-import { stateOf } from './jobs.js';
+import { readKept, writeFileAtomic } from '../config.js';
 import { removeThread } from './tools.js';
 import { shFolder, shQuote } from '../shell.js';
+import { resultState } from '../../web/js/results.js';
 import { logger } from '../log.js';
 
 const log = logger('tidy');
 const HOUR = 3_600_000;
 export const TIDY_HOURS = [0, 6, 24, 72, 168];
 const AT_ONCE = 10; // sessions per round
+const ROUND = 10 * 60_000;
 
 const say = (word) => `{ echo ${word}; exit 0; }`;
 
@@ -67,28 +70,26 @@ const RISKS = {
 };
 
 /** When something last happened in it. */
-export const lastSign = (t, touched = 0) => Math.max(t.created ?? 0, t.lastTurnAt ?? 0, t.doneAt ?? 0, t.seenAt ?? 0, touched);
+export const lastSign = (t) => Math.max(t.created ?? 0, t.lastTurnAt ?? 0, t.doneAt ?? 0, t.seenAt ?? 0);
 
 /**
  * What is still open in the thread itself, or null: { kind, why }, the kind
  * being "busy" (it goes on by itself) or "needs" (somebody has to do something).
- * `over`: its work is done elsewhere, so it does not matter that it was stopped,
- * nor that it would go on after a usage limit.
  */
-export function openIn(t, now = Date.now(), { warm = false, over = false } = {}) {
+export function openIn(t, now = Date.now(), { warm = false } = {}) {
   const busy = (why) => ({ kind: 'busy', why });
   const needs = (why) => ({ kind: 'needs', why });
   if (t.asks?.length || t.status === 'waiting') return needs('it waits for an answer');
   if (t.status !== 'idle') return busy('it is at work');
   if (t.agents?.length || t.runs?.length) return busy('something it started still runs');
   if (t.plan || t.proposed) return needs('its plan waits for approval');
-  const queue = (t.queue ?? []).filter((q) => !(over && q.source === 'limit'));
-  const limited = !over && t.limitedUntil > now;
+  const queue = t.queue ?? [];
+  const limited = t.limitedUntil > now;
   if (limited && queue.length) return busy('it stopped at a usage limit and goes on by itself after the reset');
   if (limited) return needs('it stopped at a usage limit');
   if (queue.length) return needs('messages to it were not sent yet');
   if (!t.lastState) return needs('it never had a turn');
-  if (t.lastState !== 'done' && !over) return needs(t.lastState === 'interrupted' ? 'it was stopped in the middle of its work' : `it stopped with an error${t.error ? `: ${flat(t.error, 160)}` : ''}`);
+  if (t.lastState !== 'done') return needs(t.lastState === 'interrupted' ? 'it was stopped in the middle of its work' : `it stopped with an error${t.error ? `: ${flat(t.error, 160)}` : ''}`);
   if (!warm && t.cache?.until > now) return busy('its prompt cache is still warm');
   return null;
 }
@@ -128,79 +129,88 @@ export const endsAsking = (text) => questionsIn(text).length > 0;
 
 /**
  * Whether a message in a thread was written by code: go on after a restart or a
- * usage limit, or what the supervisor sends (the findings of a check, "go on").
- * It answers nothing. What the orchestrator writes with send_message has `show`,
- * its own words; the supervisor's messages have not.
+ * usage limit, or what a check found (gate.js). It answers nothing. What the
+ * orchestrator writes has `show`, its own words; what older versions of Vicar
+ * wrote in its name has not.
  */
 export const isAutomatic = (i) => ['restart', 'limit', 'vicar'].includes(i.source) || (i.source === 'orchestrator' && i.show === undefined);
 
 export class Tidy {
   /**
    * @param {object} o
-   * @param {import('./supervisor.js').Supervisor} o.ultra
+   * @param {string} o.file  since when it tidies
+   * @param {(session: string) => boolean} o.watched  you have it open
    * @param {() => Set<string>} o.planned  threads that something planned is about
    * @param {(machineId: string, dir: string) => boolean} o.wanted  something planned starts in that copy
    */
-  constructor({ ultra, planned = () => new Set(), wanted = () => false, wait = null }) {
-    Object.assign(this, { ultra, planned, wanted, fixedWait: wait });
+  constructor({ file = null, fleet, settings, tasks, worktrees, gate = null, audit = null, watched = () => false, planned = () => new Set(), wanted = () => false, wait = null }) {
+    Object.assign(this, { file, fleet, settings, tasks, worktrees, gate, audit, watched, planned, wanted, fixedWait: wait });
+    this.since = (file && readKept(file, {}).since) || null;
+  }
+
+  /** `gone`: gets the names of what it deleted. */
+  begin(gone, every = ROUND) {
+    this.timer = setInterval(() => {
+      this.running ??= this.run()
+        .then((names) => names.length && gone(names))
+        .catch((err) => log.warn(err.message))
+        .finally(() => (this.running = null));
+    }, every);
+    this.timer.unref?.();
+  }
+
+  stop() {
+    clearInterval(this.timer);
+  }
+
+  from(since) {
+    if (this.since === since) return;
+    this.since = since;
+    if (this.file) writeFileAtomic(this.file, JSON.stringify({ since }));
   }
 
   get wait() {
-    const hours = this.ultra.settings.get().orchestrator?.tidyHours ?? 24;
+    const hours = this.settings.get().orchestrator?.tidyHours ?? 0;
     return hours > 0 ? (this.fixedWait ?? hours * HOUR) : 0;
   }
 
   /** Whether it may go, as far as Vicar itself knows. Asked twice: before looking at its files and right before the end. */
   free(session, now = Date.now()) {
-    const { ultra } = this;
-    const { jobs } = ultra;
-    const { thread: t } = ultra.fleet.locate(session);
-    if (!t || !this.wait || !jobs.tidySince) return false;
+    const { thread: t } = this.fleet.locate(session);
+    if (!t || !this.wait || !this.since) return false;
     // What was there before counts from when this began, so nothing goes at once.
-    if (now - Math.max(lastSign(t, jobs.touched[session]), jobs.tidySince) < this.wait) return false;
+    if (now - Math.max(lastSign(t), this.since) < this.wait) return false;
     return this.unneeded(session, { now });
-  }
-
-  /** A job finished its part, maybe with another agent after this one was stopped, and nothing came since. */
-  doneInJob(session, t) {
-    const closed = this.ultra.jobs.closed?.[session];
-    return Boolean(closed?.done) && lastSign({ ...t, seenAt: 0, doneAt: 0 }, this.ultra.jobs.touched[session]) <= closed.at;
   }
 
   /** Finished, and nothing refers to it. */
   unneeded(session, how) {
-    return this.ultra.enabled && !this.inUse(session, how);
+    return !this.inUse(session, how);
   }
 
   /**
    * Why it is still needed, as far as Vicar itself knows: { kind, why } as in
    * openIn, or "kept" for what you or a plan want; null when it is not.
    * `warm`: also right after its last turn. `asked`: you said it should go, so
-   * it does not matter whether you read it. `over`: its work is done elsewhere.
+   * it does not matter whether you read it.
    */
-  inUse(session, { now = Date.now(), warm = false, asked = false, over = false } = {}) {
-    const { ultra } = this;
-    const { jobs } = ultra;
-    const { machine, thread: t } = ultra.fleet.locate(session);
+  inUse(session, { now = Date.now(), warm = false, asked = false } = {}) {
+    const { machine, thread: t } = this.fleet.locate(session);
     const kept = (why) => ({ kind: 'kept', why });
     if (!machine) return kept('its machine is not connected');
     if (!t || t.role) return kept('it is no session of yours');
-    const job = jobs.open().find((j) => j.items.some((i) => i.thread === session || i.threads?.includes(session)));
-    const open = openIn(t, now, { warm, over: over || this.doneInJob(session, t) });
-    // The job sees to it; what waits for you is said with the job.
-    if (job) {
-      if (t.asks?.length) return open;
-      const state = stateOf(job);
-      const yours = { needs_you: 'waits for a decision of the user', gave_up: 'rests with open defects until the user wants it to go on' }[state];
-      return { kind: yours ? 'needs' : 'busy', why: `its job "${flat(job.title, 80)}" (${job.id}) ${yours ?? 'is still open'}` };
-    }
+    const open = openIn(t, now, { warm });
     if (open) return open;
-    if (jobs.off.has(session)) return kept('the user said "hands off" for it');
-    if (!asked && ultra.watched(session)) return kept('the user has it open');
-    const tasks = (ultra.tasks?.items ?? []).filter((x) => x.sessionId === session);
+    if (!asked && this.watched(session)) return kept('the user has it open');
+    const tasks = this.tasks.items.filter((x) => x.sessionId === session);
     if (tasks.some((x) => ['sent', 'working', 'blocked', 'queued', 'running'].includes(x.state))) return { kind: 'busy', why: 'a task for it is not over yet' };
+    const task = this.tasks.of(session);
+    const state = task && resultState(task, t, now);
+    if (state === 'working') return { kind: 'busy', why: 'its result is being checked or brought in' };
+    if (state === 'needs_you') return { kind: 'needs', why: 'its result has open points' };
+    if (state === 'ready' && task.gate.files) return { kind: 'needs', why: 'its result is ready, but not in the project yet' };
     // A result you were told about, or put aside, needs no reading in the thread.
-    if (!asked && t.unread && !t.settled && !tasks.length && !jobs.madeFor(session)) return kept('the user has not read its answer');
+    if (!asked && t.unread && !t.settled && !tasks.length) return kept('the user has not read its answer');
     if ([...machine.threads.values()].some((x) => x.parent === t.id && x.status !== 'idle')) return { kind: 'busy', why: 'a thread that came out of it is at work' };
     if (this.planned().has(session)) return kept('something planned is about it');
     if (t.copy?.path && this.wanted(machine.id, t.copy.path)) return kept('something planned starts in its copy of the project');
@@ -220,7 +230,7 @@ export class Tidy {
 
   /** The reason why it is not (see `kept`), or null when nothing can be lost. */
   async atRisk(session) {
-    const { fleet, worktrees } = this.ultra;
+    const { fleet, worktrees } = this;
     const { machine, thread: t } = fleet.locate(session);
     // Only reached over SSH: its host is not there to vouch for that folder.
     if (!machine || !t || t.via || machine.kind === 'remote') return 'its machine is only reached over SSH, so Vicar cannot vouch for its folder';
@@ -262,24 +272,23 @@ export class Tidy {
    * something in the background. Right after a turn (`warm`) it always runs, so
    * the host says whether something else does; one too old for that leaves it open.
    */
-  async atRest(session, { warm = false, over = false } = {}) {
-    const { machine, thread } = this.ultra.fleet.locate(session);
+  async atRest(session, { warm = false } = {}) {
+    const { machine, thread } = this.fleet.locate(session);
     const now = (await machine.call('hello')).threads.find((t) => t.id === thread?.id);
     const runs = warm ? (now?.background ?? now?.running) : now?.running;
-    return Boolean(now) && !runs && isFinished(now, Date.now(), { warm, over: over || this.doneInJob(session, thread) }) && now.doneAt === thread.doneAt && (now.lastTurnAt ?? null) === (thread.lastTurnAt ?? null);
+    return Boolean(now) && !runs && isFinished(now, Date.now(), { warm }) && now.doneAt === thread.doneAt && (now.lastTurnAt ?? null) === (thread.lastTurnAt ?? null);
   }
 
   /**
    * What its agent said since somebody last wrote to it: { answer, questions },
    * its last words and every question it left to you, oldest first. Only the
-   * conversation decides that. How the thread stands (stopped, failed, its job
-   * done, its part done by another agent) answers no question and is not looked
-   * at here; nor does a message of Vicar's own code (`isAutomatic`) answer one.
+   * conversation decides that. How the thread stands (stopped, failed) answers
+   * no question and is not looked at here; nor does a message of Vicar's own code (`isAutomatic`) answer one.
    * Of each turn the closing words count, also of one that was cut off, and the
    * question cards that were taken back without an answer.
    */
   async said(session) {
-    const { machine, thread } = this.ultra.fleet.locate(session);
+    const { machine, thread } = this.fleet.locate(session);
     const questions = [];
     const answered = new Set(); // on a later card
     let answer = null;
@@ -304,23 +313,14 @@ export class Tidy {
     }
   }
 
-  /**
-   * Whether the orchestrator may delete it now without asking you. `asked`: in
-   * a turn of yours. Else only when you let sessions be deleted at all.
-   */
-  async disposable(session, { asked = false } = {}) {
-    if (!this.ultra.enabled || (!asked && !this.wait)) return false;
-    return !(await this.remains(session, { asked })) && this.ultra.enabled;
-  }
-
-  /** Why it must not be deleted now, all in all; null when it may. `over` as in `inUse`: then a question does not count either. */
-  async remains(session, { asked = false, over = false } = {}) {
-    const inUse = () => this.inUse(session, { warm: true, asked, over })?.why ?? null;
+  /** Why it must not be deleted now, all in all; null when it may. */
+  async remains(session, { asked = false } = {}) {
+    const inUse = () => this.inUse(session, { warm: true, asked })?.why ?? null;
     const used = inUse();
     if (used) return used;
-    const questions = over ? [] : (await this.said(session)).questions;
+    const questions = (await this.said(session)).questions;
     if (questions.length) return asksWhy(questions);
-    return (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true, over })) ? inUse() : 'its agent still has something running, or went on just now');
+    return (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true })) ? inUse() : 'its agent still has something running, or went on just now');
   }
 
   /**
@@ -329,7 +329,7 @@ export class Tidy {
    * folder could be lost. Deleting looks at everything once more.
    */
   async review(session) {
-    const { thread: t } = this.ultra.fleet.locate(session);
+    const { thread: t } = this.fleet.locate(session);
     const found = this.inUse(session, { warm: true, asked: true });
     if (found?.kind === 'busy' || (found && !t)) return { ...found, why: [found.why], answer: '' };
     if (t.background) return { kind: 'busy', why: ['something it started still runs'], answer: '' };
@@ -345,31 +345,28 @@ export class Tidy {
 
   /** Deletes it; its copy stays when you wanted that. Gives what became of the copy. */
   remove(session) {
-    const { ultra } = this;
-    const { machine, thread } = ultra.fleet.locate(session);
-    const copy = thread.copy ? ultra.worktrees.of(machine.id, thread.copy.path) : null;
-    return removeThread(ultra, { machine, thread, id: session, keepCopy: Boolean(copy?.keep) });
+    const { machine, thread } = this.fleet.locate(session);
+    const copy = thread.copy ? this.worktrees.of(machine.id, thread.copy.path) : null;
+    return removeThread(this, { machine, thread, id: session, keepCopy: Boolean(copy?.keep) });
   }
 
   /** One round. Gives the names of what is gone. */
   async run() {
-    const { ultra } = this;
-    const { jobs, fleet } = ultra;
-    if (!ultra.enabled || !this.wait) {
-      if (jobs.tidySince) Object.assign(jobs, { tidySince: null }).save();
+    if (!this.wait) {
+      this.from(null);
       return [];
     }
-    if (!jobs.tidySince) Object.assign(jobs, { tidySince: Date.now() }).save();
+    if (!this.since) this.from(Date.now());
     const gone = [];
-    for (const { id, name } of fleet.sessions()) {
+    for (const { id, name } of this.fleet.sessions()) {
       if (gone.length >= AT_ONCE) break;
       if (!this.free(id)) continue;
       try {
         if (!(await this.kept(id)) || (await this.said(id)).questions.length || !(await this.atRest(id)) || !this.free(id)) continue; // something may have come in meanwhile
-        const { thread } = fleet.locate(id);
+        const { thread } = this.fleet.locate(id);
         const r = await this.remove(id);
         const title = name ?? thread.id;
-        ultra.note('tidy', { thread: id, title, folder: thread.cwd, copy: r?.removed ?? null });
+        this.audit?.note({ tidy: id, title, folder: thread.cwd, copy: r?.removed ?? null });
         gone.push(title);
       } catch (err) {
         log.debug(`${id}: ${err.message}`);

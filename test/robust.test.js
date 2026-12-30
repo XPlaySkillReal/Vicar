@@ -91,33 +91,18 @@ test('a machine that sends nonsense gives an error, not a crash', async () => {
 test('what needs your OK depends on who started the turn', () => {
   const user = { kind: 'user' };
   const event = { kind: 'event' };
-  for (const tool of ['run_command', 'delete_thread', 'interrupt_thread']) assert.equal(decide(tool, {}, user), 'confirm');
-  assert.equal(decide('start_thread', {}, user), null);
-  assert.equal(decide('start_thread', { mode: 'full' }, user), 'confirm');
-  assert.equal(decide('automate', { run: { do: 'start_thread', args: { mode: 'full' } } }, user), 'confirm');
-  assert.equal(decide('answer_thread', {}, user), null);
-  assert.equal(decide('answer_thread', {}, event), 'confirm');
-  assert.equal(decide('answer_thread', {}, { ...user, askedBefore: () => false }), 'confirm');
+  assert.equal(decide('automate', { run: { do: 'work', args: { mode: 'full' } } }, user), 'confirm');
+  assert.equal(decide('answer', {}, user), null);
+  assert.equal(decide('answer', {}, { ...user, askedBefore: () => false }), 'confirm');
   assert.equal(decide('forget', {}, user), null);
-  assert.ok(decide('forget', {}, event).refuse);
-  assert.ok(decide('write_note', { replace: true }, event).refuse);
   assert.equal(decide('write_note', {}, event), null);
-
-  // An event may go on with the agent it is about, and with nothing else.
-  const about = { ...event, reports: (s) => s === 'api' };
-  for (const tool of ['send_message', 'implement_plan']) {
-    assert.equal(decide(tool, { thread: 'api' }, about), null);
-    assert.equal(decide(tool, { thread: 'shop' }, about), 'confirm');
-    assert.equal(decide(tool, { thread: 'api' }, {}), 'confirm', 'outside any turn');
-    assert.equal(decide(tool, { thread: 'shop' }, user), null);
-  }
-  assert.equal(decide('start_thread', {}, event), 'confirm');
-  const start = { run: { do: 'start_thread', args: {} } };
-  assert.equal(decide('automate', start, event), 'confirm');
-  assert.equal(decide('automate', start, user), null);
+  assert.equal(decide('automate', { run: { do: 'work', args: {} } }, user), null);
   assert.equal(decide('automate', { run: { do: 'say', text: 'x' } }, event), null);
   assert.equal(decide('automate', { run: { do: 'say', text: 'x' }, reach: 'router:80' }, event), 'confirm');
   assert.equal(decide('automate', { cancel: 'p_1' }, event), null);
+  // What you agreed to when it was planned runs without another question.
+  const plan = { kind: 'plan' };
+  assert.deepEqual([decide('work', {}, plan), decide('thread', { do: 'stop' }, plan)], [null, null]);
 });
 
 test('a look at a thread gives at most the 100 entries its description names', async () => {
@@ -126,11 +111,11 @@ test('a look at a thread gives at most the 100 entries its description names', a
     settings: { get: () => ({ orchestrator: {} }) },
     fleet: { resolve: (id) => ({ session: { id, agent: 'codex', machine: 'dev', status: 'idle' }, thread: { id }, machine: { call: async (_m, p) => ({ items: items.slice(-p.limit) }) } }) },
   });
-  const entries = async (count) => (await runner.run('read_thread', { thread: 'a', items: count }, { turnKind: 'user' })).text.match(/^\[agent\]/gm).length;
+  const entries = async (count) => (await runner.run('look', { thread: 'a', items: count }, { turnKind: 'user' })).text.match(/^\[agent\]/gm).length;
   assert.deepEqual([await entries(3), await entries(150)], [3, 100]);
 });
 
-test('a task from an event turn: only for the one agent that reported, and no answer is not a no', async () => {
+test('work in a turn that nobody asked for waits for a yes, and no answer is not a no', async () => {
   const sent = [];
   let answer = null;
   const asked = [];
@@ -141,15 +126,15 @@ test('a task from an event turn: only for the one agent that reported, and no an
     tasks: { create: () => ({ id: 't1' }) },
     confirm: async (a) => (asked.push(a), answer),
   });
-  const send = (id, sessions) => runner.run('send_message', { thread: id, prompt: 'go on' }, { turnKind: 'event', sessions });
-  assert.equal((await send('a', ['a'])).ok, true);
+  const send = (id, turnKind) => runner.run('work', { thread: id, prompt: 'go on' }, { turnKind });
+  assert.equal((await send('a', 'user')).ok, true);
   assert.deepEqual([sent, asked], [['a'], []]);
-  assert.match((await send('b', ['a'])).text, /have not answered/);
+  assert.match((await send('b', 'event')).text, /have not answered/);
   assert.equal(asked[0].detail, 'go on');
   answer = false;
-  assert.match((await send('a', ['a', 'b'])).text, /declined/, 'two reports in one turn: one could steer the other');
+  assert.match((await send('b', 'event')).text, /declined/);
   answer = true;
-  assert.equal((await send('b', ['a'])).ok, true);
+  assert.equal((await send('b', 'event')).ok, true);
   assert.deepEqual(sent, ['a', 'b']);
 });
 
@@ -191,13 +176,14 @@ test('a no that says more is passed on; confirmations are asked one after the ot
 });
 
 test('odd arguments of a tool say what is wrong', () => {
-  assert.deepEqual(checkInput('read_thread', { thread: 'local/t1', items: '5' }), { thread: 'local/t1', items: 5 });
+  assert.deepEqual(checkInput('look', { thread: 'local/t1', items: '5' }), { thread: 'local/t1', items: 5 });
   for (const [input, why] of [
     [null, /Missing: thread/], [{ thread: '  ' }, /Missing: thread/], [{ thread: 5 }, /must be text/],
-    [{ thread: 'a', items: 'many' }, /must be a number/], [{ thread: 'a', session: 'b' }, /has no "session"/], [{ thread: 'a', constructor: 'b' }, /has no "constructor"/],
-  ]) assert.throws(() => checkInput('read_thread', input), why, JSON.stringify(input));
+    [{ thread: 'a', session: 'b' }, /has no "session"/], [{ thread: 'a', constructor: 'b' }, /has no "constructor"/],
+  ]) assert.throws(() => checkInput('answer', input), why, JSON.stringify(input));
+  assert.throws(() => checkInput('look', { items: 'many' }), /must be a number/);
   assert.throws(() => checkInput('toString', {}), /Unknown tool/);
-  assert.throws(() => checkInput('start_thread', { folder: '/srv', prompt: 'x', mode: 'root' }), /must be one of/);
+  assert.throws(() => checkInput('work', { folder: '/srv', prompt: 'x', mode: 'root' }), /must be one of/);
 });
 
 test('a prompt that did not arrive leaves the tasks as they were', () => {

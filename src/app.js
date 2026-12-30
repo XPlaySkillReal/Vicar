@@ -20,27 +20,28 @@ import { Usage } from './fleet/usage.js';
 import { commitChanges, discardFile, readChanges, readCommit } from './fleet/changes.js';
 import { Overlap } from './fleet/overlap.js';
 import { Projects } from './fleet/projects.js';
-import { Actions } from './fleet/actions.js';
+import { Actions, isPlain } from './fleet/actions.js';
 import { Worktrees, inside, worktreeNote } from './fleet/worktrees.js';
 import { History, perDay } from './orchestrator/history.js';
 import { checkPlan, removeThread } from './orchestrator/tools.js';
 import { mayInterrupt } from '../web/js/quiet.js';
+import { headline } from '../web/js/headline.js';
 import { auditOutcome, taskOutcome } from '../web/js/outcomes.js';
 import { Schedules } from './schedules.js';
 import { newKeyPair } from './fleet/keypair.js';
 import { STILL_OPEN, addRemote, listRemotes, plainFolder, remoteKey, removeRemote, testRemote, testShell } from './fleet/remotes.js';
 import { Tasks } from './orchestrator/tasks.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
-import { Jobs } from './orchestrator/jobs.js';
-import { Verifier } from './orchestrator/verify.js';
-import { Supervisor } from './orchestrator/supervisor.js';
-import { plannedThreads } from './orchestrator/tidy.js';
+import { Gate, LOOK_MODELS } from './orchestrator/gate.js';
+import { Land, waysOut } from './orchestrator/land.js';
+import { Tidy, plannedThreads } from './orchestrator/tidy.js';
+import { takeOver } from './orchestrator/takeover.js';
+import { checkedReport, choicesFor, landReport } from './orchestrator/report.js';
 import { AGENTS, sessionLabel } from './orchestrator/agents.js';
 import { Memory } from './memory/memory.js';
 import { Reflector } from './memory/reflect.js';
 import { Notes } from './memory/notes.js';
 import { Plans } from './orchestrator/plans.js';
-import { quoted } from './orchestrator/prompt.js';
 import { Souffleur } from './souffleur/souffleur.js';
 import { SouffleurStore } from './souffleur/store.js';
 import { claudeEngine } from './souffleur/engine.js';
@@ -68,7 +69,6 @@ export const VERSION = '0.2.0';
 const LIMITS_MS = 5 * 60_000; // how often the usage limits are read while a page is open
 const ON_ITS_WAY_MS = 10_000; // how long a new task may take to reach its agent
 const MISSED_SHOWN = 10; // threads without a task that ended while Vicar was away
-const PLAN_SHOWN = 6000; // characters of a plan the orchestrator gets with the news of it
 
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
@@ -80,8 +80,8 @@ const validZone = (zone) => {
   }
 };
 
-/** `ultraTimes`: how patient Ultra is, for tests. */
-export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
+/** `times`: how patient the check and the landing are, for tests. */
+export async function createApp({ times = {}, desktopProgram } = {}) {
   ensureDir(DATA_DIR);
   const settings = new Settings();
   setLanguage(settings.get().language);
@@ -124,33 +124,34 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     execute: (plan) => orchestrator.runPlan(plan),
     obstacle: ({ run }) => {
       const { args = {} } = run;
-      if (run.do === 'send_message') {
+      if (args.thread) {
         const s = fleet.sessions().find((x) => x.id === args.thread);
         if (s?.status === 'working' || s?.status === 'blocked') return tr('The last run is still working.');
         return s ? nearLimit({ kind: s.agent, machine: s.machineId }) : null;
       }
-      if (run.do !== 'start_thread') return null;
+      if (run.do !== 'work') return null;
       return nearLimit({ kind: args.agent === 'default' ? '' : args.agent, machine: fleet.findMachine(args.machine)?.id });
     },
   });
-  // Ultra: carries jobs through to a checked result (orchestrator/supervisor.js).
-  const ultra = new Supervisor({
-    settings,
+  // From "the agent has finished" to a checked result, and on into the project.
+  const look = claudeEngine({ machine: () => orchestrator.brain.machine(), model: () => LOOK_MODELS[settings.get().orchestrator.look] });
+  const gate = new Gate({ fleet, tasks, worktrees, actions, settings, think: look, ...times });
+  const land = new Land({ fleet, tasks, worktrees, actions, gate, ...times });
+  const tidy = new Tidy({
+    file: paths.tidy,
     fleet,
-    jobs: new Jobs(),
+    settings,
     tasks,
-    verifier: new Verifier({ fleet, actions, worktrees, usage, settings, times: ultraTimes }),
     worktrees,
-    actions,
-    usage,
+    gate,
     watched: (id) => hub.isWatched(id),
-    tell: (session, item) => tellAsk(session, item),
     planned: () => plannedThreads({ plans: plans.items, schedules: schedules.items, fleet }),
     wanted: (machineId, dir) => startsIn(machineId, dir),
-    times: ultraTimes,
+    wait: times.tidy,
   });
-  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit, ultra });
-  Object.assign(ultra, { orchestrator, runner: orchestrator.runner, audit: orchestrator.audit });
+  const orchestrator = new Orchestrator({ settings, fleet, tasks, memory, usage, attachments, souffleur, plans, notes, worktrees, actions, overlap, history, file: paths.transcript, audit: paths.audit, gate, land, tidy });
+  tidy.audit = orchestrator.audit;
+  takeOver({ tasks, plans, worktrees, orchestrator });
   // What waited in the time before threads was made for sessions that no longer exist.
   const left = [
     ...leftBehind(paths.plans, (p) => p && !p.run?.do).map((p) => (Array.isArray(p.argv) ? p.argv.join(' ') : p.command)),
@@ -223,44 +224,13 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     });
   }
   // Copies nobody needs any more go by themselves, if nothing is lost with that.
-  /** Something planned, or a job, starts in that copy of a project. */
-  const startsIn = (machineId, dir) => [...ultra.jobs.open().flatMap((j) => j.items.map((i) => [j.machineId, i.cwd])), ...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir));
+  /** Something planned starts in that copy of a project. */
+  const startsIn = (machineId, dir) => [...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir));
   worktrees.watch({ fleet, wanted: startsIn });
   for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
   }
   orchestrator.on('state', (state) => hub.broadcast({ type: 'orchestrator', state }));
-  let sentUltra = '';
-  const sendUltra = () => {
-    const now = JSON.stringify({ type: 'ultra', ultra: ultra.publicState() });
-    if (now === sentUltra) return;
-    sentUltra = now;
-    hub.broadcastText(now);
-  };
-  ultra.on('change', sendUltra);
-  fleet.on('change', sendUltra); // an agent's question was answered; sent only when something differs
-  // A decision about a job: said once, then it waits on its card and on the phone.
-  ultra.jobs.on('need', ({ job, need }) => {
-    if (!ultra.enabled) return;
-    orchestrator.tell([need.title, need.detail].filter(Boolean).join('\n\n'), { need: need.id, urgent: true, spoken: () => (need.kind === 'merge' || need.kind === 'tool' ? tr('{title} Say yes or no.', { title: need.title }) : need.title) });
-    phones.needs(job, need);
-  });
-  ultra.jobs.on('settled', ({ need }) => phones.settled(need));
-  // How it goes meanwhile: a line in the conversation, the milestones also spoken.
-  ultra.on('progress', ({ text, spoken }) => {
-    orchestrator.addEntry({ role: 'event', text });
-    if (spoken) orchestrator.emit('speech.say', { text, unasked: true });
-  });
-  // Given up with open defects: said once, no question.
-  ultra.on('gave_up', ({ job, item, text }) => {
-    orchestrator.tell(text);
-    phones.jobGaveUp(job, item, text);
-  });
-  ultra.on('done', ({ job, text, quiet }) => {
-    if (quiet) return orchestrator.addEntry({ role: 'event', text: text.replace(/\n+/g, ' · ') });
-    orchestrator.tell(text);
-    phones.jobDone(job, text);
-  });
   tasks.onChange(() => hub.broadcast({ type: 'tasks', tasks: tasks.recent() }));
   memory.on('learned', ({ item, actor, updated }) => {
     hub.broadcast({ type: 'learned', item: { id: item.id, kind: item.kind, text: item.text ?? item.title, status: item.status }, actor, updated: Boolean(updated) });
@@ -292,11 +262,6 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     lastNotice.set(key, Date.now());
     return false;
   }
-  // Whether the orchestrator reports this (it is the one you talk to), or a
-  // plain notice does: when reports are off for it, or the orchestrator
-  // cannot run right now.
-  const isWanted = ({ report }, task) => report === 'all' || (report === 'tasks' && Boolean(task));
-  const shouldReport = (n, task) => isWanted(n, task) && orchestrator.canReport();
   usage.on('change', () => hub.broadcast({ type: 'usage', usage: usage.list() }));
   fleet.on('machine-online', () => usage.refresh({ refresh: false }));
   const limitsTimer = setInterval(() => hub.clients.size && usage.refresh({ refresh: false }), LIMITS_MS);
@@ -308,48 +273,63 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
 
   const at = (session) => ({ label: sessionLabel(session), machine: session.machine, id: session.id });
 
-  /** A turn of an agent is over: the orchestrator reports to you, or a plain notice does. */
-  fleet.on('ended', ({ session, state, reply, error, code, tasks: ids, source, more, plan = null, turn = null }) => {
+  const reading = new Set(); // you had these open when their last turn ended
+
+  /** A turn of an agent is over. What Vicar looks after is checked first and told about then; the rest at once. */
+  fleet.on('ended', ({ session, state, reply, error, code, tasks: ids, source, more, plan = null }) => {
     // Its subagents still work in the background: it goes on by itself, and that is the end to tell about.
     if (more) hub.broadcast({ type: 'ended', session, state, code, task: null, more });
     // A plan is told about at once: it waits for you, whatever goes on besides.
     if (more && !plan) return;
     const { thread } = fleet.locate(session.id);
     const task = more ? (tasks.items.findLast((t) => thread?.turnTasks.includes(t.id)) ?? null) : tasks.ended(ids ?? [], state, reply || plan?.text);
-    // Work for a job of Ultra: it is checked first (a plan judged), and told about when the job is done.
-    const quiet = ultra.onEnded(session);
-    if (!more) hub.broadcast({ type: 'ended', session, state, code, task, ...(quiet ? { quiet } : {}) });
-    if (quiet) return;
+    const mine = tasks.of(session.id);
+    const looked = mine?.gate !== undefined && !more && state === 'done' && !plan;
+    if (!more) hub.broadcast({ type: 'ended', session, state, code, task, ...(looked ? { quiet: true } : {}) });
     // You read along in its thread: nothing to report, unless the orchestrator gave it the task.
-    const reading = !task && hub.isWatched(session.id);
-    if (!reading) phones.turnEnded(session, { state, error, plan }, task);
-    const n = settings.get().notifications;
-    if (state === 'interrupted' || reading || !(n.announceDone || (plan && n.announceBlocked))) return;
-    const label = (failed) => (plan && !failed ? tr('{label} on {machine} has a plan that waits for your approval.', at(session)) : failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
-    const failed = state === 'error';
-    const report = shouldReport(n, task);
-    if (!report && !noticedRecently(`${session.id}:${plan?.id ?? state}`)) {
-      if (failed || task || plan || source !== 'restart') notice(() => label(failed), { speak: Boolean(task || plan) || n.speakUntracked === true, level: failed ? 'warn' : 'info' });
+    const reads = !task && hub.isWatched(session.id);
+    reading[reads ? 'add' : 'delete'](session.id);
+    if (looked) {
+      if (mine !== task && reply) tasks.setResult(mine.id, reply);
+      return void gate.run(session.id);
     }
-    if (!isWanted(n, task)) return;
-    const text = voice.inSpoken(() => {
-      const where = tr('{label} on {machine} (thread {id})', at(session));
-      const what = task ? tr('the task "{task}"', { task: task.text.slice(0, 300) }) : tr('its work');
-      const lines = [failed ? `[Vicar event] ${tr('{where} stopped with an error while at {what}:', { where, what })}\n${quoted(error ?? '')}` : `[Vicar event] ${plan ? tr('{where} made a plan for {what}, and it waits for approval.', { where, what }) : tr('{where} finished {what}.', { where, what })}`];
-      if (code === 'limit') lines.push(tr('Its account is at the usage limit until {time}.', { time: new Date(thread?.limitedUntil ?? Date.now()).toISOString() }) + (thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''));
-      if (reply) lines.push(`${tr('Its last reply:')}\n${quoted(reply)}`);
-      if (plan) lines.push(`${tr('Its plan:')}\n${quoted(plan.text.length > PLAN_SHOWN ? `${plan.text.slice(0, PLAN_SHOWN)} …` : plan.text)}`, tr('Tell the user that a plan waits for their approval, with the gist of it. Only when they agree, use implement_plan (thread {id}); for changes, send_message.', { id: session.id }));
-      else lines.push(tr('Report to the user and think along.'));
-      if (task) lines.push(`(card: ${task.id})`);
-      return lines.join('\n');
-    });
-    // Already seen by the orchestrator itself (it waited for this agent): no second report.
-    // Nor about a plan you have decided on meanwhile.
-    const decided = () => plan && fleet.locate(session.id).thread?.proposed?.id !== plan.id;
-    const about = { valid: () => !orchestrator.sawEnd(turn) && !decided(), label: label(failed), session: session.id };
-    if (report) orchestrator.notify(text, about);
-    else orchestrator.tellLater([{ text, ...about }]); // its agent cannot run now: you got the notice
+    if (!reads) phones.turnEnded(session, { state, error, plan }, task);
+    const n = settings.get().notifications;
+    if (state === 'interrupted' || reads || !(n.announceDone || (plan && n.announceBlocked)) || (!task && noticedRecently(`${session.id}:${plan?.id ?? state}`))) return;
+    const failed = state === 'error';
+    const label = () => (plan && !failed ? tr('{label} on {machine} has a plan that waits for your approval.', at(session)) : failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
+    if (!task) {
+      if (failed || plan || source !== 'restart') notice(label, { speak: Boolean(plan) || n.speakUntracked, level: failed ? 'warn' : 'info' });
+      return;
+    }
+    const limit = code === 'limit' ? `\n\n${tr('Its account is at the usage limit until {time}.', { time: timeOf(thread?.limitedUntil) })}${thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''}` : '';
+    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan) });
   });
+
+  /** On your clock. */
+  const timeOf = (ms) => new Date(ms ?? Date.now()).toLocaleString(LANGUAGES[settings.get().language]?.locale, { dateStyle: 'short', timeStyle: 'short', timeZone: settings.get().ui.zone || undefined });
+
+  const tellResult = (session, task, text) => {
+    phones.result(session, task, text);
+    hub.broadcast({ type: 'result', session, title: 'Vicar', text: headline(text) });
+  };
+
+  // What the check found, and how far a result got into the project.
+  gate.on('done', async ({ session, task }) => {
+    const { thread } = fleet.locate(session);
+    if (await land.byItself(session).catch((err) => log.warn(err.message))) return; // that tells how it went
+    if (!thread || reading.has(session)) return;
+    const text = checkedReport(task, thread);
+    if (settings.get().notifications.announceDone) orchestrator.tell(text);
+    tellResult(session, task, text);
+  });
+  for (const ev of ['landed', 'stopped']) {
+    land.on(ev, ({ session, task }) => {
+      const text = landReport(task, fleet.locate(session).thread);
+      orchestrator.tell(text);
+      tellResult(session, task, text);
+    });
+  }
 
   // Agents work on while Vicar is not connected, or not running: what ended meanwhile.
   async function tellMissed(m, t, ids) {
@@ -379,6 +359,8 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   }
   fleet.on('machine-online', async (id) => {
     const m = fleet.machines.get(id);
+    // Reviewers of versions before the gate: Vicar's own, and nobody waits for them.
+    for (const t of m?.all.values() ?? []) if (t.role === 'reviewer') m.call('thread.delete', { thread: t.id }).catch(() => {});
     const missed = (m?.takeMissed?.() ?? []).map((t) => {
       const sessionId = `${fleet.ownerOf(m, t).id}/${t.id}`;
       return { t, ids: tasks.items.filter((x) => x.sessionId === sessionId && ['sent', 'working', 'blocked'].includes(x.state) && !t.queue.some((q) => q.taskId === x.id)).map((x) => x.id) };
@@ -392,32 +374,22 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
       await tellMissed(m, t, ids);
       for (const x of ids) telling.delete(x);
     }
+    land.resume(id);
+    gate.catchUp(id);
   });
 
   /** An agent needs you. */
   fleet.on('ask', ({ session, item }) => {
-    if (!ultra.onAsk(session, item)) tellAsk(session, item);
-  });
-
-  function tellAsk(session, item) {
-    sendUltra(); // whether the page shows it, too
     phones.look();
     const n = settings.get().notifications;
     const task = fleet.locate(session.id).thread?.turnTasks.length;
     if (!n.announceBlocked || (!task && hub.isWatched(session.id)) || noticedRecently(`${session.id}:${item.id}`)) return;
-    const title = askTitle(item);
-    if (!shouldReport(n, task)) return notice(() => shownAsk(sessionLabel(session), item), { level: 'warn', urgent: true, said: () => spokenAsk(sessionLabel(session), item) });
-    const ask = tr('Tell the user: in the headline only that it asks and what about, below it the details and the choices. Answer only after they decide, with answer_thread (thread {id}, ask {ask}).', { id: session.id, ask: item.id });
-    orchestrator.notify(voice.inSpoken(() => `[Vicar event] ${tr('{label} on {machine} (thread {id}) is waiting for an answer.', at(session))}\n${quoted(describeAsk(item))}\n${ask}`), {
-      // Answered before the orchestrator gets to it: nothing to report.
-      valid: () => Boolean(fleet.locate(session.id).thread?.asks.some((a) => a.id === item.id)),
-      label: tr('{label} on {machine} asks: {title}', { ...at(session), title }),
-      session: session.id,
-      urgent: true,
-      // A permission is announced in fixed words: the command is for reading.
-      said: item.kind === 'approval' ? () => spokenAsk(sessionLabel(session), item) : null,
-    });
-  }
+    const label = sessionLabel(session);
+    // Spoken in fixed words: a command is for reading.
+    const spoken = () => spokenAsk(label, item);
+    if (!task) return notice(() => shownAsk(label, item), { level: 'warn', urgent: true, said: spoken });
+    orchestrator.tell(`${tr('{label} on {machine} asks: {title}', { ...at(session), title: askTitle(item) })}\n\n${describeAsk(item)}`, { spoken, urgent: true });
+  });
 
   /** Start a thread as the page, or a schedule, describes it. Gives its id. */
   const startSession = (args) => orchestrator.runner.startForUser(args);
@@ -425,7 +397,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   /** Gives what became of the thread's copy of the project, if it had one. */
   async function closeSession(id, { keepCopy = false } = {}) {
     const { machine, thread } = findThread(id);
-    return removeThread({ tasks, worktrees }, { machine, thread, id, keepCopy });
+    return removeThread({ tasks, worktrees, gate }, { machine, thread, id, keepCopy });
   }
 
   /** Its usage limit is nearly used up, as last read: the rest is for you. */
@@ -441,10 +413,8 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
   });
   plans.on('change', (list) => hub.broadcast({ type: 'plans', plans: list }));
   plans.on('trouble', ({ plan, text }) => {
-    if (orchestrator.canReport()) return orchestrator.planTrouble(plan, text);
-    const title = tr('A plan did not work out');
-    notice(`${title}: ${text}`, { speak: false, level: 'warn' });
-    notifier.send({ kind: 'tasks', keep: true, key: `p:${plan.id}`, title, body: `${text}\n${plan.what.slice(0, 120)}` });
+    orchestrator.planTrouble(plan, text);
+    notifier.send({ kind: 'tasks', keep: true, key: `p:${plan.id}`, title: tr('A plan did not work out'), body: `${text}\n${plan.what.slice(0, 120)}` });
   });
   // A planned reminder also reaches the phone, in quiet hours too: you picked the time.
   orchestrator.on('reminder', ({ plan, text }) => notifier.send({ asked: true, kind: 'tasks', key: `p:${plan.id}`, title: tr('Reminder'), body: text }));
@@ -508,16 +478,9 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
       case 'confirm':
         orchestrator.resolveConfirm(msg.id, Boolean(msg.approve));
         break;
-      case 'held':
-        orchestrator.settleHeld(msg.id, msg.choice);
-        break;
       case 'answer':
         voice.silence();
         orchestrator.answerQuestion(msg.id, Number.isInteger(msg.option) ? msg.option : null);
-        break;
-      case 'need': // your decision about a job of Ultra
-        voice.silence();
-        ultra.answer(String(msg.id ?? ''), msg.option).catch((err) => client.send({ type: 'notice', level: 'warn', text: err.message }));
         break;
       case 'cancel':
         voice.silence();
@@ -642,7 +605,6 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
       overlaps: overlap.list(),
       transcript: orchestrator.transcript.slice(-80),
       orchestrator: orchestrator.publicState(),
-      ultra: ultra.publicState(),
       souffleur: souffleur.publicState(),
       voice: voiceStatus(),
       certificate: certificateState(tlsCert),
@@ -676,7 +638,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     if (!(fresh.get(who(ctx)) > Date.now())) throw Object.assign(httpError(403, tr('Enter your Vicar password for this.')), { code: 'password' });
   }
 
-  const phones = setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, kept: (session, item) => ultra.keeps(session, item) });
+  const phones = setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls: () => tlsCert, vault, tasks });
   setupDesktop({ r, auth, devices, vault, program: desktopProgram });
 
   // You have read which files were damaged at the start.
@@ -771,31 +733,36 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     return bootstrap();
   });
 
-  /** Every text in an answer, however deep. */
-  const wordsIn = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(wordsIn) : []);
   /** Your answer to a question of an agent, from wherever you give it. */
   const answerThread = ({ machine, thread }, session, ask, reply) => {
-    ultra.touch(session);
-    ultra.heard(wordsIn(reply).join('\n'), { thread: session, answers: reply?.answers });
+    tasks.renew(session);
     return machine.call('thread.answer', { thread: thread.id, ask, reply });
   };
 
   // The phone's notification buttons: one of the choices of what is asked (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
     const { session, option, id } = ctx.body ?? {};
-    if (session === 'ultra') {
-      if (!Number.isInteger(option) || !(await ultra.answer(String(id ?? ''), option))) throw httpError(409, tr('This question is no longer open.'));
-      return { ok: true };
+    const closed = () => httpError(409, tr('This question is no longer open.'));
+    if (session === 'ultra') throw closed(); // from a notification of an earlier version
+    if (session === 'result') {
+      const [taskId, seen] = String(id ?? '').split(':');
+      const task = tasks.items.find((t) => t.id === taskId);
+      const { thread } = task ? fleet.locate(task.sessionId) : {};
+      const choice = thread && tasks.of(task.sessionId) === task && String(task.gate?.at) === seen ? choicesFor(task, thread)[option] : null;
+      if (!choice) throw closed();
+      if (choice.fix) await gate.fix(task.sessionId);
+      else await land.start(task.sessionId, choice.to);
+      return { ok: true, answered: choice.label };
     }
     if (session === 'orchestrator') {
-      if (!orchestrator.answerQuestion(id, option)) throw httpError(409, tr('This question is no longer open.'));
+      if (!orchestrator.answerQuestion(id, option)) throw closed();
       return { ok: true };
     }
     if (typeof session !== 'string' || !Number.isInteger(option)) throw httpError(400, 'session and option are required');
     const found = findThread(session);
     const item = found.thread.asks.find((a) => a.id === id);
     const choice = item && choicesOf(item)[option];
-    if (!choice) throw httpError(409, tr('This question is no longer open.'));
+    if (!choice) throw closed();
     await answerThread(found, session, id, choice.reply);
     return { ok: true, answered: choice.label };
   });
@@ -1004,8 +971,8 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     if (!prompt) throw httpError(400, tr('Say what the agent should do.'));
     if (!b.thread && !/^[/~]/.test(b.cwd ?? '')) throw httpError(400, tr('Give the folder as a full path, or starting with ~.'));
     const run = b.thread
-      ? { do: 'send_message', args: { thread: b.thread, prompt, anyway: true } }
-      : { do: 'start_thread', args: { agent: b.agent || 'default', folder: b.cwd.trim(), prompt, machine: b.machine, title: b.title, model: b.model, effort: b.effort, worktree: b.worktree === true } };
+      ? { do: 'work', args: { thread: b.thread, prompt, anyway: true } }
+      : { do: 'work', args: { agent: b.agent || 'default', folder: b.cwd.trim(), prompt, machine: b.machine, title: b.title, model: b.model, effort: b.effort, here: b.worktree !== true } };
     try {
       const { run: _run, ...plan } = plans.add(checkPlan({ ...(b.after ? { after: b.after } : { done: b.done ?? '' }), run }, { plans, fleet }));
       return { plan };
@@ -1034,28 +1001,6 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     return { ok: true };
   }));
   r.on('GET', '/api/audit', (ctx) => orchestrator.audit.find(page(ctx)));
-
-  // Jobs of Ultra. Stopping is always possible, whatever the switch says.
-  r.on('POST', '/api/ultra/halt', async () => {
-    const next = settings.update({ orchestrator: { ultra: false } });
-    hub.broadcast({ type: 'settings', settings: next });
-    await ultra.halt();
-    return { ok: true };
-  });
-  r.on('POST', '/api/jobs/:id/stop', async (ctx) => ({ ok: await ultra.stopJob(ctx.params.id) }));
-  r.on('POST', '/api/jobs/:id/unreviewed', (ctx) => ({ ok: ultra.unreviewed(ctx.params.id) > 0 }));
-  // What rests with open defects: another go, or taken as it is.
-  r.on('POST', '/api/jobs/:id/defects', async (ctx) => {
-    const { action } = ctx.body;
-    if (action !== 'again' && action !== 'accept') throw httpError(400, 'action: again | accept');
-    return { ok: (await ultra.pickUp(ctx.params.id, { accept: action === 'accept' })) > 0 };
-  });
-  r.on('DELETE', '/api/jobs/:id', (ctx) => ({ ok: ultra.jobs.dismiss(ctx.params.id) }));
-  r.on('POST', '/api/threads/:id/ultra', (ctx) => {
-    findThread(ctx.params.id);
-    ultra.handsOff(ctx.params.id, ctx.body.off === true);
-    return { ok: true };
-  });
 
   // What the orchestrator planned (automate).
   r.on('DELETE', '/api/plans/:id', (ctx) => ({ ok: plans.remove(ctx.params.id) }));
@@ -1127,22 +1072,64 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     const ids = attachmentIds(body.attachments);
     const said = String(body.text ?? '');
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
-    ultra.touch(ctx.params.id);
-    ultra.wrote(ctx.params.id);
-    ultra.heard(said, { thread: ctx.params.id });
+    tasks.renew(ctx.params.id);
+    gate.stop(ctx.params.id);
     await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
     return machine.call('thread.send', { thread: thread.id, text, show: said, files: placed.map(({ id, name, type }) => ({ id, name, type })), steer: body.steer === true, source: 'user' });
   }));
   r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => answerThread({ machine, thread }, ctx.params.id, String(body.ask ?? ''), body.reply)));
-  r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body }) => {
+  r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body, ctx }) => {
+    if (body.fresh !== true) tasks.renew(ctx.params.id);
     const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };
   }));
   for (const [route, method] of Object.entries({ interrupt: 'thread.interrupt', compact: 'thread.compact' })) {
-    r.on('POST', `/api/threads/:id/${route}`, threadCall(async ({ machine, thread, ctx }) => ({ ok: ultra.touch(ctx.params.id) ?? true, done: await machine.call(method, { thread: thread.id }) })));
+    r.on('POST', `/api/threads/:id/${route}`, threadCall(async ({ machine, thread }) => ({ ok: true, done: await machine.call(method, { thread: thread.id }) })));
   }
+
+  // --- its result ---------------------------------------------------------------
+
+  /** The task the check belongs to; for a thread of yours there is none before you want one. */
+  const lookedAfter = (id, thread) => {
+    const task = tasks.of(id);
+    if (task?.gate !== undefined) return task;
+    const s = fleet.sessions().find((x) => x.id === id);
+    return tasks.create({ sessionId: id, sessionLabel: s ? sessionLabel(s) : id, text: thread.title ?? '', gate: null, state: 'done' });
+  };
+  // Checks and the look, now. It answers at once; the page sees the steps in the task.
+  r.on('POST', '/api/threads/:id/check', threadCall(({ thread, ctx }) => {
+    if (thread.status !== 'idle') throw new Error(tr('It is still at work.'));
+    if (tasks.of(ctx.params.id)?.land?.step) throw new Error(tr('It is just being brought in.'));
+    lookedAfter(ctx.params.id, thread);
+    gate.run(ctx.params.id, { asked: true });
+  }));
+  r.on('POST', '/api/threads/:id/fix', threadCall(({ ctx }) => gate.fix(ctx.params.id).then(() => null)));
+  // `commits` and `command`: what the card showed you and you said yes to.
+  r.on('POST', '/api/threads/:id/land', threadCall(({ body, ctx }) => land.start(ctx.params.id, body.to, { ...texts(body, ['commits', 'command']) }).then(() => null)));
+  // The commands the check needs, as you were shown them. Null: no, and never ask again for this project.
+  r.on('POST', '/api/threads/:id/checks', threadCall(({ machine, body, ctx }) => {
+    const { ask } = tasks.of(ctx.params.id)?.gate ?? {};
+    const { commands } = body;
+    if (commands !== null && !(Array.isArray(commands) && commands.length && commands.every(isPlain))) throw httpError(400, 'commands is a list of texts, or null');
+    if (!ask || (commands && !ask.suggested && !commands.every((c) => ask.commands.includes(c)))) throw new Error(tr('The project’s commands changed meanwhile. Look at them again.'));
+    actions.allowChecks(machine, ask.project, commands, { suggested: ask.suggested });
+    gate.run(ctx.params.id, { asked: !commands });
+  }));
+  // How far finished work of this project goes by itself: the one thing that lets Vicar act without you.
+  r.on('POST', '/api/threads/:id/always', threadCall(async ({ machine, thread, body, ctx }) => {
+    const copy = worktrees.of(machine.id, thread.cwd);
+    if (!copy) throw new Error(tr('There is no checked result here that could go into the project.'));
+    if (body.to !== null) {
+      const { to } = await waysOut(machine, copy.root, actions);
+      if (!to.includes(body.to)) throw httpError(400, `to: ${to.join(' | ')} | null`);
+      passwordFirst(ctx);
+    }
+    actions.remember(machine.id, copy.root, { always: body.to ?? undefined });
+    const task = tasks.of(ctx.params.id);
+    if (task?.gate?.at) tasks.set(task.id, { gate: { ...task.gate, always: body.to } });
+  }));
   r.on('POST', '/api/threads/:id/stop-agent', threadCall(async ({ machine, thread, body }) => void (await machine.call('thread.stopAgent', { thread: thread.id, item: String(body.item ?? '') }))));
   // A message that waits: send it now, or take it off (its text goes back into the box).
   r.on('POST', '/api/threads/:id/queue/:message', threadCall(async ({ machine, thread, ctx }) => void (await machine.call('thread.sendQueued', { thread: thread.id, id: ctx.params.message }))));
@@ -1437,7 +1424,7 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     orchestrator.start();
     schedules.begin();
     plans.begin();
-    ultra.begin();
+    tidy.begin((gone) => orchestrator.addEntry({ role: 'event', text: tr('Tidied up: {n} finished sessions deleted that nothing had happened in for a while ({titles}).', { n: gone.length, titles: gone.map((t) => t.slice(0, 60)).join(', ') }) }), times.tidy);
     await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve));
     const proto = useTls ? 'https' : 'http';
     log.info(`Vicar ${VERSION} listening on ${proto}://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
@@ -1447,7 +1434,9 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
 
   async function shutdown() {
     overlap.stop();
-    ultra.stop();
+    gate.stopAll();
+    land.stop();
+    tidy.stop();
     schedules.stop();
     worktrees.stop();
     plans.stop();

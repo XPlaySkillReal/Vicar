@@ -6,14 +6,14 @@ const step = (name, state = 'ok') => ({ name, state });
 const line = (...tools) => stepsLine(tools, (t) => t.name);
 
 test('the steps of a reply in one line: what changed something, not what only looked', () => {
-  assert.equal(line(step('list_threads'), step('read_thread'), step('send_message')), 'send_message');
-  assert.equal(line(step('read_thread')), 'read_thread');
-  assert.equal(line(step('list_threads'), step('read_thread')), 'Looked around (2 steps)');
-  assert.equal(line(step('send_message'), step('send_message'), step('start_thread')), 'send_message · start_thread');
-  assert.equal(line(step('send_message'), step('start_thread'), step('remember'), step('delete_thread')), 'send_message · start_thread · +2');
+  assert.equal(line(step('look'), step('recall'), step('work')), 'work');
+  assert.equal(line(step('look')), 'look');
+  assert.equal(line(step('look'), step('list_tasks')), 'Looked around (2 steps)');
+  assert.equal(line(step('work'), step('work'), step('answer')), 'work · answer');
+  assert.equal(line(step('work'), step('answer'), step('remember'), step('thread')), 'work · answer · +2');
 });
 
 test('the step under way goes first, then what failed', () => {
-  assert.equal(line(step('send_message', 'error'), step('read_thread', 'running')), 'read_thread');
-  assert.equal(line(step('send_message', 'error'), step('start_thread')), 'send_message');
+  assert.equal(line(step('work', 'error'), step('look', 'running')), 'look');
+  assert.equal(line(step('work', 'error'), step('answer')), 'work');
 });

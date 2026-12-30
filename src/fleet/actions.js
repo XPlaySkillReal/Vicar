@@ -7,21 +7,21 @@
 //     { "name": "Dev", "command": "npm run dev", "url": "http://localhost:5173" } ] }
 //
 // `onCopy` runs in a new copy of the project before its agent starts, `check`
-// is how Ultra checks finished work (orchestrator/verify.js), `deploy` how it
+// is how Vicar checks finished work (orchestrator/gate.js), `deploy` how it
 // brings it live and `health` (an address or a command) how it sees that the
-// service runs then (orchestrator/deploy.js). The rest runs when you press it.
-// "deploy": false next to "actions" says that the project is not deployed. The commands come from the repository, so they are
-// somebody else's until you allowed them: each one by its exact words, per
-// machine and project. A changed one asks again.
+// service runs then (orchestrator/land.js). The rest runs when you press it.
+// "deploy": false next to "actions" says that the project is not deployed. The
+// commands come from the repository, so they are somebody else's until you
+// allowed them: each one by its exact words, per machine and project. A changed
+// one asks again.
 
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { shFolder } from '../shell.js';
 import { tr } from '../../web/js/i18n.js';
 import { GIT, MARK } from './changes.js';
 
-export const ACTIONS_FILE = '.vicar.json';
+const ACTIONS_FILE = '.vicar.json';
 const MAX_BYTES = 64 * 1024;
 const MAX_ACTIONS = 30;
 // Nothing that shows as something else than it runs as.
@@ -119,15 +119,15 @@ const checkHints = (dir) =>
     'exit 0',
   ].join('\n');
 
-/** From what lies at the top of a project, the commands that would check it. */
-export function suggestChecks(text) {
+/** From what lies at the top of a project, the commands that would check it, or with `names` other scripts of its package.json. */
+export function suggestChecks(text, names = ['typecheck', 'lint', 'test']) {
   const [hints, pkg = ''] = text.split(MARK);
-  const has = (h) => hints.split('\n').includes(h);
+  const has = (h) => names.includes('test') && hints.split('\n').includes(h);
   const out = [];
   try {
     const scripts = JSON.parse(pkg || '{}').scripts ?? {};
-    const by = has('lock:pnpm-lock.yaml') ? 'pnpm' : has('lock:yarn.lock') ? 'yarn' : /lock:bun/.test(hints) ? 'bun' : 'npm';
-    for (const name of ['typecheck', 'lint', 'test']) {
+    const by = /lock:pnpm/.test(hints) ? 'pnpm' : /lock:yarn/.test(hints) ? 'yarn' : /lock:bun/.test(hints) ? 'bun' : 'npm';
+    for (const name of names) {
       const s = scripts[name];
       if (typeof s === 'string' && s.trim() && !/no test specified/.test(s)) out.push(`${by} run ${name}`);
     }
@@ -143,19 +143,7 @@ export function suggestChecks(text) {
 export class Actions {
   constructor(file = paths.actions) {
     this.file = file;
-    const there = fs.existsSync(file);
-    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none; deploy?, tried?, healthOf?, noDeploy?, noDeployAt?: what you said about deploying it (orchestrator/deploy.js)
-    // It was damaged: what you said about deploying is lost, and that must not read as "nothing said".
-    if (there && !fs.existsSync(file)) {
-      this.allowed = [{ lost: true }];
-      writeFileAtomic(file, JSON.stringify(this.allowed));
-    }
-  }
-
-  /** Whether something you said about deploying this project may be lost. */
-  unsure(machineId, project) {
-    const said = this.of(machineId, project);
-    return this.allowed.some((a) => a.lost) && !said?.deploy && !said?.tried && !said?.noDeploy;
+    this.allowed = readKept(file, [], Array.isArray); // [{ machineId, project, commands: [hash], checks: [command]?, noChecks?, deploy?, noDeploy?, healthOf?, always? }]: `checks` were suggested by Vicar and allowed, `noChecks` says you want none, `deploy` is the command you named, `always` how far finished work goes by itself (orchestrator/land.js)
   }
 
   of(machineId, project) {
@@ -170,6 +158,7 @@ export class Actions {
     });
     const [root, project, ...rest] = out.split(MARK);
     if (only === 'place') return { root, project };
+    if (only === 'text') return { root, project, text: rest.join(MARK) };
     const known = new Set(this.of(machine.id, project)?.commands);
     return { root, project, actions: parseActions(rest.join(MARK)).map((a) => ({ ...a, allowed: known.has(hash(a.command)) })) };
   }
@@ -221,26 +210,48 @@ export class Actions {
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 
-  /** What you said about deploying a project: { deploy, healthOf: { [way]: health }, noDeploy, noDeployAt }; `noDeployAt` is what .vicar.json declared then, `tried` is a command that failed: only offered. */
-  rememberDeploy(machineId, project, said) {
+  /** Keep something you decided about a project; undefined takes it back. */
+  remember(machineId, project, said) {
     let entry = this.of(machineId, project);
     if (!entry) this.allowed.push((entry = { machineId, project, commands: [] }));
     Object.assign(entry, said);
     writeFileAtomic(this.file, JSON.stringify(this.allowed, null, 1));
   }
 
-  /** The same for you to look at, or null: { command, health: [], never }. Also when the .vicar.json is broken. */
-  async saidOfDeploy(machine, dir) {
-    const { project } = await this.list(machine, dir, { only: 'place' });
-    const { deploy, tried, healthOf = {}, noDeploy } = this.of(machine.id, project) ?? {};
-    const command = deploy ?? tried ?? null;
-    return command || noDeploy || Object.keys(healthOf).length ? { command, health: [...new Set(Object.values(healthOf))], never: Boolean(noDeploy) } : null;
+  /**
+   * How the project in `dir` is deployed: { root, project, none, unclear, ways: [{ command, health, allowed }], suggested, always }.
+   * What it says itself goes first, then the command you named. `suggested` is only ever offered to you.
+   */
+  async deployment(machine, dir) {
+    const { root, project, text } = await this.list(machine, dir, { only: 'text' });
+    const said = this.of(machine.id, project) ?? {};
+    const { none, ways, unclear } = parseDeploy(text || undefined);
+    const known = new Set(said.commands);
+    const out = { root, project, always: said.always ?? null, none, unclear, ways: ways.map((w) => ({ ...w, allowed: known.has(hash(w.command)) })), suggested: null };
+    if (none || unclear || ways.length) return out;
+    if (said.deploy) return { ...out, ways: [{ command: said.deploy, health: Object.values(said.healthOf ?? {}).find(Boolean), allowed: true }] };
+    if (said.noDeploy) return { ...out, none: true };
+    return { ...out, suggested: suggestChecks(await machine.exec(checkHints(root)), ['deploy'])[0] ?? null };
   }
 
-  /** You take that back: the next deployment asks again. */
-  async forgetDeploy(machine, dir) {
+  /** You said yes to this command: one the project names, or your own. */
+  allowDeploy(machine, { project, ways }, command) {
+    if (!isPlain(command) || command.length > 1000) throw new Error(tr('“{name}” has characters that cannot be seen', { name: tr('Deploy') }));
+    if (ways.some((w) => w.command === command)) this.allowChecks(machine, project, [command]);
+    else this.remember(machine.id, project, { deploy: command.trim(), noDeploy: undefined });
+  }
+
+  /** What Vicar keeps about landing work of a project, for you to look at: { deploy, never, always }, or null. */
+  async saidOfLanding(machine, dir) {
     const { project } = await this.list(machine, dir, { only: 'place' });
-    if (this.of(machine.id, project)) this.rememberDeploy(machine.id, project, { deploy: undefined, tried: undefined, healthOf: undefined, noDeploy: undefined, noDeployAt: undefined });
+    const { deploy = null, noDeploy, always = null, healthOf } = this.of(machine.id, project) ?? {};
+    return deploy || noDeploy || always ? { deploy, health: (deploy && Object.values(healthOf ?? {}).find(Boolean)) || null, never: Boolean(noDeploy), always } : null;
+  }
+
+  /** You take that back. */
+  async forgetLanding(machine, dir) {
+    const { project } = await this.list(machine, dir, { only: 'place' });
+    if (this.of(machine.id, project)) this.remember(machine.id, project, { deploy: undefined, tried: undefined, healthOf: undefined, noDeploy: undefined, noDeployAt: undefined, always: undefined });
   }
 
   /** What to run in a new copy before its agent starts: { setup, note }, `note` for the orchestrator. */

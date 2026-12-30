@@ -14,7 +14,7 @@ const { Fleet } = await import('../src/fleet/fleet.js');
 const { Tasks } = await import('../src/orchestrator/tasks.js');
 const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
 
-test('at its usage limit the orchestrator says so once, then events are only shown until it answers again', async () => {
+test('at its usage limit the orchestrator says so once, then what is planned is only shown until it answers again', async () => {
   const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { asks: () => [], get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
   const turns = [];
   let limited = true;
@@ -32,18 +32,19 @@ test('at its usage limit the orchestrator says so once, then events are only sho
     await new Promise((r) => setTimeout(r, 20));
     for (let i = 0; i < 200 && (o.busy || o.queue.length); i++) await new Promise((r) => setTimeout(r, 5));
   };
-  o.notify('[Vicar event] one', { label: 'one' });
+  const wake = (text) => o.runPlan({ what: text, run: { do: 'wake', text } });
+  await wake('one');
   await idle();
-  assert.equal(o.canReport(), false);
-  o.notify('[Vicar event] two', { label: 'two' });
+  assert.equal(o.canWake(), false);
+  await wake('two');
   await idle();
-  assert.deepEqual(turns, ['[Vicar event] one']);
-  assert.deepEqual(o.transcript.filter((e) => e.role === 'event').map((e) => e.text), ['one', 'two']);
+  assert.deepEqual(turns, ['[Vicar] You planned this for now: one']);
+  assert.equal(o.transcript.at(-1).text, 'two');
   assert.equal(o.transcript.filter((e) => e.state === 'error').length, 1);
   // What you write is always tried.
   limited = false;
   await o.runTurn({ kind: 'user', text: 'hello', source: 'text' });
-  assert.equal(o.canReport(), true);
+  assert.equal(o.canWake(), true);
 });
 
 test('the conversation is still there after a restart; an answer it cut off counts as stopped', () => {
@@ -77,11 +78,10 @@ Driver.prototype.send = async function send({ text }) {
     t.delta(`${id}-${this.got.length}`, 'text', words);
     t.item({ id: `${id}-${this.got.length}`, text: words, streaming: undefined });
   };
-  if (text.includes('what runs')) say('a', `I see: ${(await tool('list_threads', {})).text.split(' | ')[2]}`);
+  if (text.includes('what runs')) say('a', `I see: ${(await tool('look', { thread: 'api' })).text.split('\n')[0].split(' | ')[2]}`);
   else if (text.includes('delete it')) {
-    const thread = (await tool('list_threads', {})).text.split(' | ')[0];
     say('a', 'One moment.');
-    say('b', (await tool('delete_thread', { thread })).text);
+    say('b', (await tool('thread', { do: 'delete', threads: ['api'] })).text);
   } else if (text.includes('hang')) return void (await new Promise(() => {}));
   else say('a', 'Hello from the agent.');
   await t.turnEnded();
@@ -124,16 +124,16 @@ test('the orchestrator is a thread of its own and acts through its tools', async
     assert.equal(result.text, 'I see: "api"');
     assert.doesNotMatch(world.got(id)[1], /Threads \(id/);
     const entry = orchestrator.transcript.find((e) => e.id === result.id);
-    assert.deepEqual(entry.tools.map((t) => [t.name, t.state]), [['list_threads', 'ok']]);
+    assert.deepEqual(entry.tools.map((t) => [t.name, t.state]), [['look', 'ok']]);
 
     // A call that comes outside of a turn has no turn's rights; other threads have none at all.
     const kinds = [];
     const { run } = orchestrator.runner;
     orchestrator.runner.run = (name, args, hooks) => (kinds.push(hooks.turnKind), run.call(orchestrator.runner, name, args, hooks));
     await say('what runs now?');
-    assert.equal((await world.host.callTool(world.get(id), 'list_threads', {})).ok, true);
+    assert.equal((await world.host.callTool(world.get(id), 'look', { thread: 'api' })).ok, true);
     assert.deepEqual(kinds, ['user', undefined]);
-    assert.equal((await world.host.callTool(world.get(api), 'list_threads', {})).ok, false);
+    assert.equal((await world.host.callTool(world.get(api), 'look', { thread: 'api' })).ok, false);
 
     // What cannot be undone asks first, and the answer comes in parts.
     orchestrator.once('confirm.request', (c) => (assert.match(c.title, /^Delete .*api/), orchestrator.resolveConfirm(c.id, false)));

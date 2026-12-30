@@ -9,6 +9,7 @@ import { saveSettings } from '../main.js';
 import { markdown } from '../markdown.js';
 import { menuItem, menuLine, popover } from '../menu.js';
 import { STATE_LABEL, allThreads, brainLabel, findThread, on, state, threadTitle, projectName } from '../store.js';
+import { resultsOf } from '../results.js';
 import { stepsLine } from '../steps.js';
 import { toastError } from '../toast.js';
 import { askCard } from './ask-card.js';
@@ -16,30 +17,20 @@ import { sentFiles } from './attach.js';
 import { planRows } from './automations.js';
 import { Composer } from './composer.js';
 import { copyButton } from './items.js';
-import { jobCard, openJobs } from './jobs.js';
-import { agentBadge, tokensText } from './parts.js';
+import { agentBadge } from './parts.js';
+import { resultCard, stepNow, stepper } from './result-card.js';
 import { souffleurStatus, toggleSouffleur } from './souffleur.js';
 import { agentsAtWork, endedTasks, taskEl } from './task-list.js';
 import { tr } from '../i18n.js';
 
 const TOOL_LABELS = {
-  list_threads: 'Looked at the threads',
-  read_thread: 'Read a thread',
-  thread_changes: 'Looked at the changes',
-  send_message: 'Sent a task',
-  start_thread: 'Started an agent',
-  answer_thread: 'Answered',
-  implement_plan: 'Had a plan implemented',
-  wait_for_thread: 'Waited',
-  interrupt_thread: 'Stopped an agent',
-  settle_thread: 'Put a thread aside',
-  delete_thread: 'Deleted a thread',
-  check_threads: 'Checked which sessions need something',
-  delete_finished: 'Deleted finished sessions',
-  rename_thread: 'Renamed a thread',
+  work: 'Gave out work',
+  look: 'Looked closer',
+  answer: 'Answered',
+  thread: 'Tidied up',
+  land: 'Brought it in',
   run_command: 'Ran a command',
   ask_user: 'Asked you',
-  card: 'Wrote a summary',
   automate: 'Planned',
   remember: 'Remembered',
   recall: 'Recalled',
@@ -47,13 +38,12 @@ const TOOL_LABELS = {
   write_note: 'Wrote a note',
   usage_limits: 'Looked at the usage limits',
   list_tasks: 'Checked tasks',
-  job: 'Worked on a job',
-  verify_job: 'Had a job checked',
-  finish_job: 'Finished a job',
 };
+const DID = { stop: 'Stopped an agent', settle: 'Put a thread aside', activate: 'Brought a thread back', rename: 'Renamed a thread', delete: 'Deleted a thread' };
+const LANDED_SHOWN = 3; // results that are in the project already
 
 function toolLabel(t) {
-  const base = tr(TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' '));
+  const base = tr((t.name === 'thread' && DID[t.input?.do]) || (TOOL_LABELS[t.name] ?? t.name.replace(/_/g, ' ')));
   const thread = t.input?.thread && findThread(String(t.input.thread));
   const target = thread ? threadTitle(thread) : (t.input?.title ?? t.input?.machine ?? null);
   return target ? `${base}: ${target}` : base;
@@ -84,7 +74,6 @@ export class OrchestratorView {
     this.jump = h('button.jump', { type: 'button', hidden: true, onclick: () => this.toEnd(true) }, icon('chevron'), tr('Latest'));
 
     this.handsfree = h('button.chip.toggle-chip', { type: 'button', onclick: () => this.toggleHandsfree() }, icon('mic'), h('span.chip-text', tr('Hands-free')));
-    this.ultra = h('button.chip.toggle-chip', { type: 'button', onclick: () => saveSettings({ orchestrator: { ultra: !state.settings.orchestrator.ultra } }).catch(toastError) }, icon('shield'), h('span.chip-text', 'Ultra'));
     this.speaker = h('button.icon-btn', { type: 'button', onclick: () => this.voice.setSpeaker(!this.voice.speaker.enabled) });
     this.hush = h('button.btn.small.ghost', { type: 'button', hidden: true, onclick: () => this.voice.hush() }, icon('stop'), tr('Stop speaking'));
     this.composer = new Composer({
@@ -93,7 +82,7 @@ export class OrchestratorView {
       voice: ctx.voice,
       placeholder: tr('What should your agents do?'),
       label: tr('Message the orchestrator'),
-      tools: [this.speaker, this.handsfree, this.ultra, this.hush],
+      tools: [this.speaker, this.handsfree, this.hush],
       talk: () => ({ continuous: state.settings.voice.mode === 'handsfree' }),
       onSend: async ({ text }) => {
         this.voice.speaker.ensure();
@@ -111,7 +100,7 @@ export class OrchestratorView {
 
     this.unsubs = [
       on('transcript', (_v, d) => this.onTranscript(d)),
-      on(['orchestrator', 'settings', 'fleet', 'tasks', 'ultra'], () => this.renderBelow()),
+      on(['orchestrator', 'settings', 'fleet', 'tasks'], () => this.renderBelow()),
       on(['orchestrator', 'settings'], () => this.renderState()),
       on(['fleet', 'tasks', 'plans', 'usage'], () => this.renderSide()),
       on(['voiceui', 'voice', 'settings'], () => this.renderVoice()),
@@ -157,7 +146,6 @@ export class OrchestratorView {
       (close) => [
         state.orchestrator.brainSession ? menuItem({ label: tr('Everything it did, as a thread'), icon: 'panel', run: () => (close(), this.ctx.navigate(`#/t/${encodeURIComponent(state.orchestrator.brainSession)}`)) }) : null,
         menuItem({ label: s.on ? tr('Souffleur on') : tr('Souffleur off'), note: s.title, icon: 'quill', on: s.on, run: () => (close(), toggleSouffleur()) }),
-        state.ultra.on && openJobs(state.ultra).length ? menuItem({ label: tr('Stop everything'), note: tr('Switches Ultra off and stops its agents'), icon: 'stop', danger: true, run: () => (close(), post('/api/ultra/halt').catch(toastError)) }) : null,
         menuLine(),
         menuItem({ label: tr('Settings'), icon: 'settings', run: () => (close(), this.ctx.openSettings('orchestrator')) }),
       ],
@@ -201,10 +189,6 @@ export class OrchestratorView {
     const o = state.orchestrator;
     this.sub.textContent = brainLabel() ?? tr('No agent yet');
     this.composer.setWorking(Boolean(o.busy));
-    const on = Boolean(state.settings.orchestrator.ultra);
-    this.ultra.classList.toggle('on', on);
-    this.ultra.setAttribute('aria-pressed', String(on));
-    this.ultra.title = on ? tr('Ultra is on: it carries jobs through to a checked result by itself') : tr('Ultra: let it carry jobs through to a checked result by itself');
     this.renderStatus();
   }
 
@@ -303,31 +287,32 @@ export class OrchestratorView {
 
   renderBelow() {
     const near = this.atEnd();
-    const { held, question, confirms = [], brainSession } = state.orchestrator;
-    const { jobs, kept } = state.ultra;
-    // The agents of a job are on its card.
-    const busy = new Set(openJobs(state.ultra).flatMap((j) => j.items.map((i) => i.thread)));
-    const open = agentsAtWork(state.tasks, allThreads()).filter((a) => !busy.has(a.id));
+    const { question, confirms = [], brainSession } = state.orchestrator;
+    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length); // what it asks is a card of its own
+    const working = results.filter((r) => r.state === 'working');
+    // Checked or brought in: its agent rests, but it is still under way.
+    const atWork = agentsAtWork(state.tasks, allThreads());
+    const open = [...atWork, ...working.filter((r) => !atWork.some((a) => a.id === r.task.sessionId)).map(({ task, thread }) => ({ id: task.sessionId, state: 'working', task, thread }))];
+    const landed = results.filter((r) => r.state === 'landed').slice(0, LANDED_SHOWN);
+    const shown = [...landed, ...results.filter((r) => ['ready', 'needs_you'].includes(r.state))];
     const cards = new Map();
     for (const t of allThreads({ own: true })) {
       if (t.role && t.id !== brainSession) continue;
       for (const item of t.asks) {
-        if (kept.includes(item.id)) continue;
         const old = this.asks.get(item.id);
         cards.set(item.id, old ?? { el: this.askFor(t, item) });
       }
     }
     this.asks = cards;
-    const sig = JSON.stringify([jobs, jobs.flatMap((j) => j.items.map((i) => Boolean(findThread(i.thread)))), held, question, confirms, open.map(({ id, state: st, task, thread }) => [id, st, task?.id, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
+    const sig = JSON.stringify([shown.map(({ task, thread, state: st }) => [st, task, thread.title]), question, confirms, open.map(({ id, state: st, task, thread }) => [id, st, task?.id, task?.gate, task?.land, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
     if (sig === this.belowSig) return;
     this.belowSig = sig;
     clear(
       this.below,
-      jobs.map((j) => jobCard(j, { open: (id) => this.open(id), send: (m) => this.ctx.socket.send(m) })),
+      shown.map((r) => resultCard(r, { open: (id) => this.open(id) })),
       open.length ? this.running(open) : null,
       [...cards.values()].map((c) => c.el),
       question ? this.questionCard(question) : null,
-      held ? this.heldCard(held) : null,
       confirms.map((c) => this.confirmCard(c)),
     );
     if (near) this.toEnd();
@@ -338,8 +323,9 @@ export class OrchestratorView {
       'div.agents-box',
       h('div.agents-head', icon('conductor'), h('strong', tr(agents.length === 1 ? '1 agent at work for you' : '{n} agents at work for you', { n: agents.length }))),
       agents.map(({ id, state: st, task, thread }) => {
-        const now = thread?.todos?.now ?? thread?.agents[0]?.title ?? task?.text ?? tr(st === 'blocked' ? STATE_LABEL.waiting : STATE_LABEL.working);
-        return h('button.agent-row', { type: 'button', onclick: () => this.open(id) }, st === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (task.sessionLabel ?? '')), h('span.agent-last', now)), h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
+        const step = task && stepNow(task);
+        const now = step ?? thread?.todos?.now ?? thread?.agents[0]?.title ?? task?.text ?? tr(st === 'blocked' ? STATE_LABEL.waiting : STATE_LABEL.working);
+        return h('button.agent-row', { type: 'button', onclick: () => this.open(id) }, st === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (task.sessionLabel ?? '')), h('span.agent-last', now)), task?.gate !== undefined ? stepper(task, 'working') : h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
       }),
     );
   }
@@ -367,24 +353,6 @@ export class OrchestratorView {
     );
   }
 
-  /** Your message waits: the orchestrator's cache is cold. */
-  heldCard(m) {
-    const choose = (choice) => this.ctx.socket.send({ type: 'held', id: m.id, choice });
-    return h(
-      'section.card.ask-card',
-      { 'aria-label': tr('The cache is cold') },
-      h('div.ask-title', tr('The cache is cold. Send it anyway?')),
-      h('p.faint', tr('The orchestrator would read the whole conversation (about {n} tokens) in again, which uses more of your limit. A new conversation starts small; memory stays.', { n: tokensText(m.tokens) })),
-      h('pre.out', m.text || tr('{n} attached files', { n: m.files })),
-      h(
-        'div.card-acts',
-        h('button.btn.primary', { type: 'button', onclick: () => choose('new') }, tr('In a new conversation')),
-        h('button.btn', { type: 'button', onclick: () => choose('send') }, tr('Send anyway')),
-        h('button.btn.ghost', { type: 'button', onclick: () => (this.composer.set([m.text, this.composer.text].filter(Boolean).join('\n')), choose('discard'), this.composer.input.focus()) }, tr('Do not send')),
-      ),
-    );
-  }
-
   confirmCard(c) {
     const answer = (approve) => this.ctx.socket.send({ type: 'confirm', id: c.id, approve });
     return h(
@@ -403,7 +371,7 @@ export class OrchestratorView {
   }
 
   details() {
-    const ended = endedTasks(state.tasks);
+    const ended = endedTasks(state.tasks).filter((t) => t.gate === undefined); // results have cards of their own
     const open = (id) => this.open(id);
     return h(
       'div.det',

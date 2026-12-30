@@ -50,8 +50,8 @@ function make({ file = path.join(dir, `p${++n}.json`), confirmDangerous = true }
 
 const say = (text) => ({ do: 'say', text });
 const wake = (text) => ({ do: 'wake', text });
-const start = (prompt, more) => ({ do: 'start_thread', args: { agent: 'claude', folder: '/srv/a', machine: 'here', prompt, ...more } });
-const send = (prompt) => ({ do: 'send_message', args: { thread: 'shop', prompt } });
+const start = (prompt, more) => ({ do: 'work', args: { agent: 'claude', folder: '/srv/a', machine: 'here', prompt, ...more } });
+const send = (prompt) => ({ do: 'work', args: { thread: 'shop', prompt } });
 
 test('times are the user\'s, across a clock change too', () => {
   const at = (t, zone = 'Europe/Berlin', now = T0) => new Date(parseWhen(t, zone, now)).toISOString();
@@ -96,7 +96,7 @@ test('when a server is back, or something else answers; all conditions together'
   assert.equal(w.ran.length, 0);
   w.machines[1].status = 'online';
   await go(1);
-  assert.deepEqual(w.ran.map((p) => p.command), ['start_thread']);
+  assert.deepEqual(w.ran.map((p) => p.command), ['work']);
   assert.equal(w.ran[0].run.args.machine, 'm1', 'it runs on the server it waited for');
   w.up = true;
   await go(1);
@@ -185,7 +185,7 @@ test('the orchestrator runs a plan: only what needs it costs a turn', async () =
   const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: {}, tasks: {} });
   o.pump = () => {};
   const said = [];
-  o.on('speech.say', (s) => said.push(spokenLine(s.text)));
+  o.on('speech.say', (s) => said.push(spokenLine(s.text())));
   const plan = (run) => ({ run, command: run.do, what: 'x' });
   await o.runPlan(plan(say('Stand up\n\nYou have been sitting for two hours.')));
   assert.deepEqual([said, o.queue.length], [['Stand up'], 0]);
@@ -195,7 +195,14 @@ test('the orchestrator runs a plan: only what needs it costs a turn', async () =
   o.runner.run = async () => ({ ok: true, text: 'NOT sent: the prompt cache is cold', sent: false });
   assert.equal((await o.runPlan(plan(send('go')))).ok, false);
   await o.runPlan(plan(wake('look at build')));
-  assert.match(o.queue[0].parts[0].text, /look at build/);
+  assert.match(o.queue[0].text, /look at build/);
+  // Its output is shown as it is; a plan that did not work out says so, without a turn.
+  o.runner.run = async () => ({ ok: true, text: 'exit code 0\nall good' });
+  await o.runPlan(plan({ do: 'run_command', args: {} }));
+  assert.match(o.transcript.at(-1).text, /^The planned command has run: x\n\n```\nexit code 0\nall good\n```$/);
+  o.planTrouble(plan(send('go')), 'no such folder');
+  assert.match(o.transcript.at(-1).text, /did not work out[\s\S]*no such folder/);
+  assert.equal(o.queue.length, 1);
 });
 
 test('a snapshot after the first only has what changed', () => {

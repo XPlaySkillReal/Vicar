@@ -85,8 +85,8 @@ test('turning the microphone off hands the words over to send, an answer to an o
   assert.equal(await asked, true);
   assert.deepEqual(said, [['Ja', 'voice']]);
 
-  o.held = { id: 'h', text: 'x', attachments: [] };
-  assert.equal(o.isAnswer('neue Sitzung'), true);
+  o.question = { id: 'q', text: 'Welcher Shop?', options: ['Der alte', 'Der neue'] };
+  assert.equal(o.isAnswer('Der neue'), true);
   assert.equal(o.isAnswer('und die Tests'), false);
 });
 
@@ -175,24 +175,16 @@ test('a permission is announced, its command is only shown', async () => {
   assert.equal(spokenAsk('shop', { questions: [q] }), 'shop asks: Which color? Red or Blue?');
   assert.equal(spokenAsk('shop', { questions: [q, q] }), 'shop has 2 questions for you.');
 
-  // Whatever the orchestrator writes about it is not read out.
+  // The whole command is on the screen, in the conversation; said are only fixed words.
   const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
   const settings = { get: () => ({ language: 'en', orchestrator: {}, voice: { tts: { engine: 'browser' } } }) };
   const o = new Orchestrator({ settings, fleet: { get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
   const said = [];
   new VoicePipeline({ settings, orchestrator: o, tts: {}, hub: { broadcast: (m) => said.push(m.text) } });
-  o.buildContent = () => '';
-  o.brain.ensure = async () => ({});
-  o.brain.turn = async ({ emit }) => emit({ type: 'text', delta: 'The shop wants to run rm -rf build.\n\nDetails' });
-  const event = async (...parts) => {
-    o.busy = true; // so that they are reported together
-    for (const how of parts) o.notify('[Vicar event] x', how);
-    o.busy = false;
-    await o.pump();
-    return said.splice(0);
-  };
-  const how = { urgent: true, said: () => spokenAsk('shop', approval) };
-  assert.deepEqual(await event(how), ['shop needs your permission.']);
-  assert.match(o.transcript.at(-1).text, /rm -rf build/, 'it is on the screen');
-  assert.deepEqual(await event(how, {}), ['The shop wants to run rm -rf build.'], 'with other news in it, the headline');
+  o.tell('shop asks: rm -rf build\n\nDetails', { spoken: () => spokenAsk('shop', approval), urgent: true });
+  assert.match(o.transcript.at(-1).text, /rm -rf build/);
+  assert.deepEqual(said.splice(0), ['shop needs your permission.']);
+  // Without words of their own, what Vicar tells is said up to the end of its first line.
+  o.tell('“Letters”: It is there now.\n\n- files changed: 3');
+  assert.deepEqual(said, ['“Letters”: It is there now.']);
 });

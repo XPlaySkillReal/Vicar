@@ -1,5 +1,6 @@
-// Lightweight task ledger: every prompt Vicar hands to an agent becomes a task
-// whose state follows the turn it was given in.
+// The task list: every prompt Vicar hands to an agent becomes a task whose
+// state follows the turn it was given in. Those Vicar looks after also carry
+// what the check found and how far the result got (web/js/results.js).
 
 import { paths, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
@@ -7,6 +8,9 @@ import { randomToken } from '../crypto.js';
 const MAX_TASKS = 200;
 const MAX_RESULT = 1500;
 const OPEN = ['sent', 'working', 'blocked'];
+
+/** With what was found last as `was`: it need not be looked for again while the files are the same. */
+const seenIn = (task) => task && { ...task, was: task.gate?.at ? task.gate : task.was };
 
 export class Tasks {
   /** `history` (history.js) keeps for good what this list drops or cuts short; `where` says in which folder a session works. */
@@ -37,20 +41,45 @@ export class Tasks {
     for (const fn of this.listeners) fn(this.items);
   }
 
-  create({ sessionId, sessionLabel, text }) {
+  /** `gate` null: its result is checked when the turn is over (gate.js). */
+  create({ sessionId, sessionLabel, text, ...more }) {
+    const { merges, was } = seenIn(this.of(sessionId)) ?? {};
     const task = {
-      id: 't_' + randomToken(6),
+      id: 't_' + randomToken(6), // or the one in `more`
       sessionId,
       sessionLabel,
       text: text.length > 400 ? text.slice(0, 400) + '…' : text,
       state: 'sent',
       createdAt: Date.now(),
       updatedAt: Date.now(),
+      ...(merges ? { merges } : {}),
+      ...(was ? { was } : {}),
+      ...more,
     };
     this.items.push(task);
     this.history?.task(task, { text, ...this.where(sessionId) });
     this.save();
     return task;
+  }
+
+  /** The newest one of a thread, unless you took it off the list. */
+  of(sessionId) {
+    const task = this.items.findLast((t) => t.sessionId === sessionId);
+    return task && task.state !== 'dismissed' ? task : null;
+  }
+
+  /** What the check or the landing (land.js) found out. */
+  set(id, patch) {
+    const task = this.items.find((t) => t.id === id);
+    if (!task) return;
+    Object.assign(task, patch, { updatedAt: Date.now() });
+    this.save();
+  }
+
+  /** You had more to say in its thread: what was found out so far no longer counts. One that is landing right now goes on. */
+  renew(sessionId) {
+    const task = this.of(sessionId);
+    if (task?.gate !== undefined && !task.land?.step) this.set(task.id, { gate: null, sent: false, land: undefined, was: seenIn(task).was });
   }
 
   /** Its prompt never reached the agent: as if it had not been made. */
@@ -100,15 +129,6 @@ export class Tasks {
     this.save();
   }
 
-  /** The orchestrator's short version of the result, for the overview: points separated by "|". */
-  setBrief(id, text) {
-    const task = this.items.find((t) => t.id === id);
-    const points = String(text ?? '').split(/\s*[|\n]\s*/).map((p) => p.replace(/^[-*•]\s+/, '').trim()).filter(Boolean);
-    if (!task || !points.length) return;
-    task.brief = points.slice(0, 4).map((p) => `- ${p.slice(0, 200)}`).join('\n');
-    this.save();
-  }
-
   /** You closed the session: its open task will not finish any more. */
   closed(sessionId) {
     const open = this.items.filter((t) => t.sessionId === sessionId && OPEN.includes(t.state));
@@ -121,15 +141,16 @@ export class Tasks {
 
   dismiss(id) {
     const t = this.items.find((x) => x.id === id);
-    if (t) {
-      t.state = 'dismissed';
-      this.save();
-    }
+    if (!t) return;
+    // With its card go those of the same thread that it stands for.
+    for (const x of this.items) if (x === t || (x.sessionId === t.sessionId && x.gate !== undefined && x.createdAt <= t.createdAt)) x.state = 'dismissed';
+    this.save();
   }
 
-  /** Everything that is over leaves the list; what still runs stays. */
+  /** Everything that is over leaves the list; what still runs, or has not come into the project yet, stays. */
   dismissFinished() {
-    const over = this.items.filter((t) => t.state !== 'dismissed' && !OPEN.includes(t.state));
+    const waits = (t) => t.gate !== undefined && this.of(t.sessionId) === t && !t.land?.merged && (!t.gate?.at || t.gate.files > 0);
+    const over = this.items.filter((t) => t.state !== 'dismissed' && !OPEN.includes(t.state) && !waits(t));
     for (const t of over) t.state = 'dismissed';
     if (over.length) this.save();
     return over.length;

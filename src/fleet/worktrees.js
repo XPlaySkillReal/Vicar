@@ -64,7 +64,7 @@ export class Worktrees extends EventEmitter {
       120_000,
     );
     const [state, root, path, dir, branch, base, dirty, from] = out.split(MARK);
-    if (state !== 'ok') throw new Error(root === 'nocommit' ? tr('A copy needs at least one commit in the project.') : tr('git could not make the copy: {error}', { error: String(root ?? '').trim().slice(-400) }));
+    if (state !== 'ok') throw Object.assign(new Error(root === 'nocommit' ? tr('A copy needs at least one commit in the project.') : tr('git could not make the copy: {error}', { error: String(root ?? '').trim().slice(-400) })), root === 'nocommit' ? { code: root } : {});
     this.items = this.items.filter((w) => w.machineId !== machine.id || w.path !== path);
     const item = { machineId: machine.id, root, path, branch, base, at: Date.now(), ...(from ? { from } : {}) };
     this.items.push(item);

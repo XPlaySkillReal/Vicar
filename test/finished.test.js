@@ -1,16 +1,18 @@
-// A session that is done never ends unheard: each cause that kept it from the orchestrator.
+// A session that is done never ends unheard, and is told about once: by Vicar
+// itself, without a turn of the orchestrator.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { cleanUp, dir, fakeWorld, startVicar, until } from './app-helpers.js';
 
 let world;
 let v;
 let o; // the orchestrator, whose own agent does nothing
-let told; // [{ text, session }] that reached its agent
+let turns = []; // what reached its agent
+let told = []; // what you were told of the threads: [{ session, title }]
 let fail = null; // what the orchestrator's agent dies of
 let Orchestrator;
 
@@ -20,6 +22,12 @@ async function start() {
 }
 before(async () => {
   ({ Orchestrator } = await import('../src/orchestrator/orchestrator.js'));
+  const { Notifier } = await import('../src/notify.js');
+  const { send } = Notifier.prototype;
+  Notifier.prototype.send = function (what) {
+    if (what.session) told.push(what);
+    return send.call(this, what);
+  };
   const { start: begin } = Orchestrator.prototype;
   Orchestrator.prototype.start = function (...a) {
     o = this;
@@ -34,19 +42,20 @@ before(async () => {
       thread: () => null,
       turn: async ({ content }) => {
         if (fail) throw fail;
-        told.push(content);
+        turns.push(content);
       },
     });
     return begin.apply(this, a);
   };
-  told = [];
   world = await fakeWorld();
   await start();
 });
 beforeEach(() => {
   told = [];
+  turns = [];
   fail = null;
 });
+afterEach(() => assert.deepEqual(turns, [], 'none of it cost a turn'));
 after(async () => {
   await v.stop();
   await cleanUp(world);
@@ -54,7 +63,7 @@ after(async () => {
 
 const listed = async (id) => (await v.api('GET', '/api/bootstrap')).body.fleet.tree.flatMap((m) => m.threads).find((t) => t.id === id);
 const send = (id, text) => v.api('POST', `/api/threads/${encodeURIComponent(id)}/send`, { text });
-const ends = (id) => told.join('\n').split('\n').filter((l) => l.includes(`(thread ${id}) finished`)).length;
+const ends = (id) => told.filter((t) => t.session === id && / is done$| finished its task$/.test(t.title)).length;
 const thread = async (more) => {
   const id = await world.thread({ cwd: dir, ...more });
   await until(() => listed(id));
@@ -75,25 +84,15 @@ test('two turns that end shortly after another are both told about', async () =>
   await until(() => ends(id) === 2);
 });
 
-test('a look at a thread at work does not swallow its end; a look at the end does', async () => {
+test('a look at a thread at work does not swallow its end', async () => {
   const id = await thread({ text: 'hold' });
   const d = await driver(id);
-  const run = (name, args) => o.runToolForTurn(null, name, args);
-  assert.match((await run('read_thread', { thread: id })).text, /working/);
+  assert.match((await o.runToolForTurn(null, 'look', { thread: id })).text, /working/);
   d.finish();
   await until(() => ends(id) === 1);
-
-  await send(id, 'hold');
-  const again = await until(() => world.got(id).length === 2 && d);
-  const waiting = run('wait_for_thread', { thread: id, seconds: 5 });
-  await new Promise((r) => setTimeout(r, 100));
-  again.finish();
-  await waiting;
-  const { turn } = world.get(id).read().items.findLast((i) => i.type === 'turn');
-  assert.equal(o.sawEnd(turn), true);
 });
 
-test('a wait right after a message waits for the turn it began', async () => {
+test('right after a message its thread counts as working', async () => {
   const id = await thread();
   const machine = o.fleet.get('local');
   await machine.call('thread.send', { thread: id.split('/')[1], text: 'hold' });
@@ -137,23 +136,21 @@ test('a thread in a tab in the background is not being read', async () => {
   ws.close();
 });
 
-test('the orchestrator could not run: it hears of the end with its next turn, once', async () => {
-  fail = Object.assign(new Error('at its limit'), { code: 'limited' });
-  const one = await thread({ title: 'one', text: 'a' });
-  await until(() => o.limited); // its turn failed
-  const second = await thread({ title: 'two', text: 'b' }); // only a notice
-  await until(async () => (await listed(second)).status !== 'working');
-  await new Promise((r) => setTimeout(r, 100));
-  assert.equal(told.length, 0);
-  fail = null;
+test('the orchestrator hears of what Vicar told you with its next turn, once, also when one failed before', async () => {
+  const id = await thread({ title: 'one', text: 'hold' });
+  o.tell('“one” is done.');
+  fail = new Error('gone');
   o.say('hello');
-  await until(() => told.length);
-  assert.deepEqual([ends(one), ends(second)], [1, 1]);
-  assert.match(told[0], /could not be reached[\s\S]*User: hello$/);
-  await until(() => !o.busy);
+  await until(() => o.transcript.at(-1).state === 'error' && !o.busy);
+  fail = null;
+  o.say('hello again');
+  await until(() => turns.length === 1 && !o.busy);
+  assert.match(turns[0], /Told the user since your last turn:\n> “one” is done\.[\s\S]*User: hello again$/);
   o.say('and now?');
-  await until(() => told.length === 2);
-  assert.doesNotMatch(told[1], /could not be reached/);
+  await until(() => turns.length === 2 && !o.busy);
+  assert.doesNotMatch(turns[1], /Told the user/);
+  turns = [];
+  (await driver(id)).finish();
 });
 
 for (const [how, away] of [
@@ -201,5 +198,6 @@ test('a task made just before the connection went is closed at once', async () =
   d.finish();
   m.start();
   await until(() => o.tasks.items.find((x) => x.id === task.id).state === 'done');
-  await until(() => told.join().includes('finished the task "Work"'));
+  await until(() => ends(id) === 1);
+  assert.match(o.transcript.at(-1).text, / is done\.$/); // with the orchestrator, too: it was a task
 });

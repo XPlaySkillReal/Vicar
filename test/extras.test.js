@@ -100,7 +100,7 @@ test('a chain planned in the web UI, step after step', async () => {
   assert.equal(first.status, 200, first.body.error);
   assert.equal(first.body.plan.what, '--attach is a flag\nof ours');
   const second = await v.api('POST', '/api/plans', { after: first.body.plan.id, thread: p2, prompt: 'review it' });
-  assert.deepEqual([second.body.plan.command, second.body.plan.after.id], ['send_message', first.body.plan.id]);
+  assert.deepEqual([second.body.plan.command, second.body.plan.after.id], ['work', first.body.plan.id]);
   assert.equal((await v.api('POST', '/api/plans', { done: 'local/t_gone', thread: p2, prompt: 'x' })).status, 400);
   assert.equal((await v.api('POST', '/api/plans', { done: p1, thread: p2, prompt: ' ' })).status, 400);
   assert.equal((await v.api('GET', '/api/bootstrap')).body.plans.length, 2);

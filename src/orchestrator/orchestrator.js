@@ -1,14 +1,15 @@
-// The conversation loop: queues what the user says (and what happens in the
-// threads), hands one message at a time to the orchestrator agent (brain.js),
-// passes what it writes to the UI and the voice, carries out the tools it
-// calls, and handles confirmations for risky ones.
+// The conversation loop: queues what the user says, hands one message at a time
+// to the orchestrator agent (brain.js), passes what it writes to the UI and the
+// voice, carries out the tools it calls, and handles confirmations for risky
+// ones. What happens in the threads costs no turn: Vicar tells it itself, and
+// the agent reads it with the next thing you say.
 
 import { EventEmitter } from 'node:events';
 import { Brain } from './brain.js';
 import { ToolRunner, contextChanges, fleetContext } from './tools.js';
 import { quoted, userTurn } from './prompt.js';
 import { Audit } from './audit.js';
-import { confirmationAnswer, heldAnswer, picksOption } from './confirm.js';
+import { confirmationAnswer, picksOption } from './confirm.js';
 import { LOCAL_ID } from '../fleet/fleet.js';
 import { readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
@@ -25,30 +26,20 @@ const SAVE_MS = 1000;
 const CONFIRM_TIMEOUT_MS = 90 * 1000;
 const FULL_CONTEXT_TURNS = 30; // a long conversation gets compacted: the whole snapshot again
 const MAX_TITLE = 80; // characters spoken of a confirmation's title, so that "yes or no" always follows
-const MAX_SEEN = 500;
-const MAX_UNHEARD = 20;
+const MAX_TOLD = 8; // of what Vicar said by itself, how much the agent gets with its next turn
+const COLD_TOKENS = 20_000; // a conversation this long is not read again at full price
+const RECAP = 6; // exchanges a fresh conversation begins with
 const RETRY_START_MS = 30 * 1000;
-const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long events do not go to its agent
+const LIMIT_PAUSE_MS = 20 * 60 * 1000; // after "usage limit reached", how long nothing planned goes to its agent
 
 // What waits for your answer once it has asked you something.
-const GIVES_WORK = new Set(['send_message', 'start_thread', 'implement_plan', 'run_command', 'answer_thread', 'automate']);
-
-/** What a part of an event turn is about, for what the turn may do (scope.js). */
-const aboutOf = (p) => p.from ?? (p.session ? { session: p.session } : null);
-
-/** Events it could not be told when they came, before what it gets now. */
-function withLate(late, content) {
-  if (!late.length) return content;
-  const lines = late.map((p) => `(${new Date(p.at).toISOString().slice(0, 16).replace('T', ' ')} UTC) ${p.text.length > 2500 ? `${p.text.slice(0, 2500)} …` : p.text}`);
-  return `[Vicar event] These events came while you could not be reached; the user has only seen a short notice of each. Mention what still matters:\n${lines.join('\n')}\n\n${content}`;
-}
+const GIVES_WORK = new Set(['work', 'land', 'run_command', 'answer', 'automate']);
 
 const firstAnswer = (languages, read) => languages.map(read).find((a) => a != null) ?? null;
 
 export class Orchestrator extends EventEmitter {
-  constructor({ settings, fleet, tasks, memory = null, usage = null, attachments = null, souffleur = null, plans = null, notes = null, worktrees = null, actions = null, overlap = null, history = null, file = null, audit = null, ultra = null }) {
+  constructor({ settings, fleet, tasks, memory = null, usage = null, attachments = null, souffleur = null, plans = null, notes = null, worktrees = null, actions = null, overlap = null, history = null, file = null, audit = null, gate = null, land = null, tidy = null }) {
     super();
-    this.ultra = ultra; // supervisor.js; the page can switch it on
     this.settings = settings;
     this.fleet = fleet;
     this.tasks = tasks;
@@ -60,7 +51,6 @@ export class Orchestrator extends EventEmitter {
     this.history = history;
     this.audit = new Audit(audit);
     this.question = null; // what it asked you about a task: { id, text, why, options, request, entry }
-    this.held = null; // your message, waiting for "send anyway or new session?"
     this.pending = []; // files attached to your next message: [{id, name, type, size}]
     this.runner = new ToolRunner({
       fleet,
@@ -76,7 +66,9 @@ export class Orchestrator extends EventEmitter {
       actions,
       history,
       audit: this.audit,
-      ultra,
+      gate,
+      land,
+      tidy,
       confirm: (ask) => this.requestConfirm(ask),
     });
     this.brain = new Brain({ settings, fleet, onTool: (call) => this.onTool(call) });
@@ -92,14 +84,7 @@ export class Orchestrator extends EventEmitter {
     this.asking = null; // the confirmation you are asked for now
     this.confirmLine = []; // asked after it
     this.lastContext = null;
-    this.toldUltra = null; // whether its agent believes Ultra is on
-    this.seenEnds = new Set(); // turns whose end the agent has read itself
-    this.unheard = []; // events it could not be told: they come with its next turn
-  }
-
-  /** Whether the orchestrator itself has read the end of this turn (or waited for it). */
-  sawEnd(turn) {
-    return this.seenEnds.has(turn);
+    this.told = []; // what Vicar said by itself since the agent's last turn
   }
 
   start() {
@@ -172,17 +157,14 @@ export class Orchestrator extends EventEmitter {
   /** Would `say` take this as the answer to a question of Vicar's own that is open now? */
   isAnswer(text) {
     const languages = this.answerLanguages();
-    if (this.openNeed() && languages.some((l) => ['yes', 'no'].includes(confirmationAnswer(text, l)))) return true;
     if (this.asking && languages.some((l) => ['yes', 'no', 'instead'].includes(confirmationAnswer(text, l)))) return true;
-    if (this.question && picksOption(text, this.question.options)) return true;
-    return Boolean(this.held) && languages.some((l) => heldAnswer(text, l));
+    return Boolean(this.question && picksOption(text, this.question.options));
   }
 
   /** Something the user said or typed. */
   say(text, { source = 'text' } = {}) {
     const t = String(text ?? '').trim();
     if (!t && !this.pending.length) return;
-    this.ultra?.heard(t, { answers: this.question && !this.asking ? { [this.question.text]: t } : null });
     // A pending confirmation takes a spoken yes/no first.
     const pending = this.asking;
     const languages = this.answerLanguages();
@@ -195,54 +177,15 @@ export class Orchestrator extends EventEmitter {
       }
       // "ok, but …", "no, do …": nothing runs, and the agent gets the whole sentence.
     }
-    const need = !pending && this.openNeed();
-    const said = need && firstAnswer(languages, (l) => confirmationAnswer(t, l));
-    if (said === 'yes' || said === 'no') {
-      this.addEntry({ role: 'user', text: t, source });
-      this.ultra.answer(need, said === 'yes' ? 0 : 1).catch((err) => log.warn(err.message));
-      return;
-    }
-    this.take(t, source);
-  }
-
-  /**
-   * The decision about a job that a bare "yes" can only mean: a yes-or-no one,
-   * the only one open, and the last thing Vicar said to you.
-   */
-  openNeed() {
-    if (!this.ultra?.enabled || this.question || this.held) return null;
-    const open = this.ultra.jobs.open().flatMap((j) => j.needs);
-    const last = this.transcript.findLast((e) => e.role !== 'event');
-    return open.length === 1 && ['merge', 'tool'].includes(open[0].kind) && last?.need === open[0].id ? open[0].id : null;
+    this.enqueue({ text: t, source, attachments: this.pending.splice(0) });
   }
 
   /** Something of Vicar's own for you, without a turn of the agent: shown, and its first line spoken. */
-  tell(text, { need = null, spoken = null, urgent = false } = {}) {
-    const entry = this.addEntry({ role: 'assistant', text, tools: [], state: 'done', ...(need ? { need } : {}) });
+  tell(text, { spoken = null, urgent = false } = {}) {
+    const entry = this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
+    this.told = [...this.told, text].slice(-MAX_TOLD);
     this.emit('speech.say', { text: spoken ?? (() => headline(text)), unasked: true, urgent });
     return entry;
-  }
-
-  /** Your words for the agent; a yes or no to a confirmation is not among them. */
-  take(t, source) {
-    const languages = this.answerLanguages();
-    if (this.held) {
-      const choice = firstAnswer(languages, (l) => heldAnswer(t, l));
-      if (choice) return this.settleHeld(this.held.id, choice);
-      // More to say about it: one message, still waiting for your choice.
-      this.held.text = [this.held.text, t].filter(Boolean).join('\n');
-      this.held.attachments.push(...this.pending.splice(0));
-      this.emitState();
-      return;
-    }
-    const cold = this.coldCache();
-    if (cold) {
-      this.held = { id: 'h_' + randomToken(6), text: t, source, attachments: this.pending.splice(0), since: cold.expiresAt, tokens: cold.tokens };
-      this.emitState();
-      this.emit('speech.say', { text: () => tr('My cache is cold. Send it anyway, or start a new session?') });
-      return;
-    }
-    this.enqueue({ text: t, source, attachments: this.pending.splice(0) });
   }
 
   enqueue({ text, source, attachments }) {
@@ -255,15 +198,22 @@ export class Orchestrator extends EventEmitter {
     this.pump();
   }
 
-  /**
-   * The orchestrator's prompt cache, when it ran out: the next message makes
-   * its agent read the whole conversation again at full price. Null while it
-   * is warm, unknown (other agents than Claude Code), or a turn renews it anyway.
-   */
-  coldCache() {
-    if (this.busy || this.queue.length || this.brain.status() === 'working') return null;
+  /** Whether its prompt cache ran out: the next message would make its agent read a long conversation again at full price. */
+  isCold() {
     const t = this.brain.thread();
-    return t?.cache?.until <= Date.now() && t.context?.used > 20_000 ? { expiresAt: t.cache.until, tokens: t.context.used } : null;
+    return t?.status === 'idle' && t.cache?.until <= Date.now() && t.context?.used > COLD_TOKENS;
+  }
+
+  /** The end of the conversation, for an agent that begins a new one. */
+  recap() {
+    const cut = (t, n) => (t.length > n ? `${t.slice(0, n)} …` : t);
+    return this.transcript
+      .slice(this.transcript.findLastIndex((e) => e.role === 'system') + 1)
+      .filter((e) => ['user', 'assistant'].includes(e.role) && e.text)
+      .slice(-2 * RECAP)
+      .map((e) => (e.role === 'user' ? `User: ${cut(e.text, 1000)}` : `You: ${cut(e.text, 600)}`))
+      .map(quoted)
+      .join('\n');
   }
 
   // --- a question about a task ------------------------------------------------
@@ -293,8 +243,7 @@ export class Orchestrator extends EventEmitter {
     const q = this.question;
     const text = option === null ? tr('Decide yourself') : q?.options[option];
     if (!q || q.id !== id || !text) return false;
-    this.ultra?.heard(text, { answers: { [q.text]: text } });
-    this.take(text, 'text');
+    this.enqueue({ text, source: 'text', attachments: this.pending.splice(0) });
     return true;
   }
 
@@ -306,79 +255,34 @@ export class Orchestrator extends EventEmitter {
     this.emitState();
   }
 
-  /** Your choice for the message held back: 'send', 'new' (in a new conversation) or 'discard'. */
-  settleHeld(id, choice) {
-    const held = this.held;
-    if (!held || held.id !== id || !['send', 'new', 'discard'].includes(choice)) return;
-    if (choice === 'new') return this.newConversation();
-    this.held = null;
-    if (choice === 'send') this.enqueue(held);
-    else this.pending.unshift(...held.attachments); // the files stay in the tray
-    this.emitState();
-  }
-
-  /**
-   * A fleet event the orchestrator should look at and report on. Events that
-   * come in while it is busy are reported together; `valid` says whether one
-   * still matters when its turn comes (a question answered meanwhile does not).
-   * `urgent`: someone waits for an answer, which counts in quiet hours.
-   * `said()`: what is spoken in place of the orchestrator's report, which is then only shown.
-   * `session`: the one it is about, which may get its next task in that turn.
-   * `job`: a job of Ultra it is about. It gets a turn of its own, since that turn may act for the job.
-   * `from`: in place of a session, whose words it is or which places it is about (scope.js).
-   * `quiet`: its answer is not spoken and no phone rings. `settled(ok)`: whether the agent got to see it.
-   */
-  notify(text, { valid = null, label = null, urgent = false, said = null, session = null, from = null, job = null, quiet = false, settled = null } = {}) {
-    const part = { text, valid, label, urgent, said, session, from, job, quiet, settled };
-    const last = this.queue.at(-1);
-    if (last?.kind === 'event' && last.parts[0].job === job) last.parts.push(part);
-    else this.queue.push({ kind: 'event', parts: [part] });
-    this.pump();
-  }
-
-  /** Its agent cannot be told now; it hears of it with its next turn. */
-  tellLater(parts) {
-    this.unheard.push(...parts.map((p) => ({ at: Date.now(), ...p })));
-    this.unheard = this.unheard.slice(-MAX_UNHEARD);
-  }
-
-  /** What it was not told, as far as it still matters. */
-  takeUnheard() {
-    return this.unheard.splice(0).filter((p) => !p.valid || p.valid());
-  }
-
   cancel() {
     this.dropQuestion();
-    if (this.held) this.settleHeld(this.held.id, 'discard');
     this.queue = this.queue.filter((q) => q.kind !== 'user');
     this.current?.abort.abort();
     for (const c of this.confirmLine.splice(0)) c.resolve(false);
     if (this.asking) this.resolveConfirm(this.asking.id, false);
   }
 
-  /** A message held back goes into the new conversation. */
   newConversation() {
-    const { held, question } = this;
-    this.held = null;
     this.cancel();
-    if (held && question) held.question = question;
-    this.memory?.conversationEnded?.();
-    const closed = this.brain.reset().catch(() => {});
-    this.lastContext = null;
+    this.forget().catch((err) => log.warn(err.message));
     this.addEntry({ role: 'system', text: tr('New conversation') });
     this.emitState();
-    // Only once the old agent is gone, or it would be picked up again.
-    if (held) closed.then(() => {
-      this.question ??= held.question ?? null;
-      this.enqueue(held);
-    });
+  }
+
+  /** Its agent starts afresh with the next message. */
+  forget() {
+    this.memory?.conversationEnded?.();
+    this.lastContext = null;
+    this.told = [];
+    return this.brain.reset();
   }
 
   /**
-   * Whether the orchestrator can report events now. When its agent cannot
-   * start (not installed, signed out), plain notices take over.
+   * Whether its agent can take a turn nobody waits for. When it cannot start
+   * (not installed, signed out), what was planned for it is only shown.
    */
-  canReport() {
+  canWake() {
     if (this.limited) return false;
     return Boolean(this.brain.state) || this.brainStarting || !this.brainError;
   }
@@ -390,36 +294,8 @@ export class Orchestrator extends EventEmitter {
 
   async pump() {
     if (this.busy) return;
-    let item = this.queue.shift();
-    // Events that no longer matter are dropped before they cost a turn.
-    while (item?.kind === 'event') {
-      const parts = item.parts.filter((p) => !p.valid || p.valid());
-      for (const p of item.parts) if (!parts.includes(p)) p.settled?.(false);
-      item.parts = parts;
-      item.job = parts[0]?.job ?? null;
-      item.quiet = parts.length > 0 && parts.every((p) => p.quiet);
-      item.text = parts.map((p) => p.text).join('\n');
-      // What you see of it in the conversation: one line per event.
-      item.label = parts.map((p) => p.label ?? p.text.replace(/^\[Vicar event\]\s*/gm, '')).join('\n');
-      item.urgent = parts.some((p) => p.urgent);
-      item.said = parts.length && parts.every((p) => p.said) ? () => parts.map((p) => p.said()).join(' ') : null;
-      item.sessions = parts.map((p) => p.session).filter(Boolean);
-      item.parts = parts;
-      if (item.text) break;
-      item = this.queue.shift();
-    }
+    const item = this.queue.shift();
     if (!item) return;
-    // At its usage limit: events are shown, not sent, and jobs wait for another time.
-    if (this.limited && item.kind !== 'user') {
-      // What belongs to a job comes again later.
-      if (item.job) for (const p of item.parts) p.settled?.(false);
-      else {
-        this.addEntry({ role: 'event', text: item.label });
-        this.tellLater(item.parts ?? []);
-      }
-      if (this.queue.length) setImmediate(() => this.pump());
-      return;
-    }
     this.busy = true;
     this.emitState();
     try {
@@ -433,34 +309,33 @@ export class Orchestrator extends EventEmitter {
 
   // --- a single turn --------------------------------------------------------
 
-  buildContent(item, files = '') {
+  buildContent(item, files = '', recap = null) {
     if (this.brain.turnCount() === 0) this.lastContext = null;
-    const ctx = fleetContext(this.fleet, this.usage, this.overlap, this.ultra);
+    const ctx = fleetContext(this.fleet, this.usage, this.overlap, this.tasks);
     const full = !this.lastContext || this.brain.turnCount() % FULL_CONTEXT_TURNS === 0;
     const context = ctx === this.lastContext ? null : full ? ctx : contextChanges(this.lastContext, ctx);
     this.lastContext = ctx;
     const memoryBlock = this.memory?.contextBlock?.(item.text, { fresh: this.brain.turnCount() === 0 }) ?? null;
     const text = files ? `${item.text || '(no text, only the files below)'}\n\n${files}` : item.text;
-    let content = userTurn({ text, context, kind: item.kind, question: item.question, fresh: this.brain.turnCount() === 0 });
+    let content = userTurn({ text, context, kind: item.kind, question: item.question, fresh: this.brain.turnCount() === 0, recap });
+    // What it did not write itself, but you heard.
+    if (this.told.length) content = `[Vicar] Told the user since your last turn:\n${this.told.map((t) => quoted(t.length > 600 ? `${t.slice(0, 600)} …` : t)).join('\n')}\n\n${content}`;
     // Of the notes only titles, and only when your own words touch them.
     const hint = item.kind === 'user' && this.settings.get().memory?.enabled !== false ? this.notes?.hint(item.text ?? '', { fresh: this.brain.turnCount() === 0 }) : null;
     if (hint) content = `${hint}\n\n${content}`;
     if (memoryBlock) content = `${memoryBlock}\n\n${content}`;
-    // Said anew whenever it may have got lost: the instructions themselves never change.
-    const on = Boolean(this.ultra?.enabled);
-    if (on ? full || item.job || this.toldUltra !== true : this.toldUltra === true || (this.toldUltra === null && this.ultra?.jobs.items.length)) content = `[Vicar] Ultra is ${on ? 'on' : 'off'}.\n\n${content}`;
-    this.toldUltra = on;
     return content;
   }
 
   async runTurn(item) {
+    const recap = this.isCold() ? this.recap() : null;
+    if (recap !== null) this.addEntry({ role: 'system', text: tr('A long pause: a fresh conversation, which knows the last messages') });
     if (item.kind === 'user') this.addEntry({ role: 'user', text: item.text, source: item.source, ...(item.attachments?.length ? { attachments: item.attachments } : {}) });
-    else this.addEntry({ role: 'event', text: item.label ?? item.text.replace(/^\[Vicar event\]\s*/gm, '') });
+    else this.addEntry({ role: 'event', text: item.label });
     const entry = this.addEntry({ role: 'assistant', text: '', tools: [], state: 'streaming' });
     const abort = new AbortController();
     this.current = { entry, abort, item };
-    // Without this nothing of the turn is spoken.
-    if (!item.quiet) this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event', urgent: Boolean(item.urgent), said: item.said ?? null });
+    this.emit('speech.start', { id: entry.id, unasked: item.kind === 'event' });
     const started = Date.now();
 
     let between = false; // one message is complete, the next one not begun
@@ -494,31 +369,23 @@ export class Orchestrator extends EventEmitter {
     this.currentEmit = emit;
 
     let error = null;
-    // Not in a turn for a job: that one may act for it, and is not spoken.
-    const late = item.job ? [] : this.takeUnheard();
-    // Words of these agents are in the turn too: it is not about one thread alone.
-    if (item.kind === 'event') {
-      item.sessions = [...(item.sessions ?? []), ...late.map((p) => p.session).filter(Boolean)];
-      const about = [...(item.parts ?? []), ...late].map(aboutOf);
-      item.about = this.ultra?.scope?.begin(about) ?? about;
-    }
     try {
       this.brainStarting = !this.brain.state;
       if (this.brainStarting) this.emitState();
+      if (recap !== null) await stoppable(this.forget(), abort.signal);
       // First of all: a fresh agent needs the whole snapshot.
       await stoppable(this.brain.ensure(), abort.signal);
       const files = await stoppable(this.placeFiles(item), abort.signal);
-      const content = withLate(late, this.buildContent(item, files));
+      const content = this.buildContent(item, files, recap);
+      const { told } = this;
       await this.brain.turn({ content, emit, signal: abort.signal });
+      this.told = this.told.filter((t) => !told.includes(t));
       this.brainError = null;
       this.limitedUntil = 0;
       entry.state = abort.signal.aborted ? 'cancelled' : 'done';
     } catch (err) {
       error = err;
       this.lastContext = null; // it may not have got this one
-      if (this.toldUltra !== null) this.toldUltra = true; // nor what was said about Ultra
-      // What belongs to a job comes again by itself.
-      this.tellLater([...late, ...(item.kind === 'event' && !item.job ? (item.parts ?? []) : [])]);
       entry.state = abort.signal.aborted ? 'cancelled' : 'error';
       if (!abort.signal.aborted) {
         log.warn(err.message);
@@ -533,11 +400,9 @@ export class Orchestrator extends EventEmitter {
     }
     this.scheduleSave();
     this.history?.said(entry);
-    this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text, kind: item.kind, ...(item.quiet ? { quiet: true } : {}) });
-    // Stopped by you counts as seen: what it was about goes to you then.
-    for (const p of item.parts ?? []) p.settled?.(entry.state !== 'error');
+    this.emit('transcript.done', { id: entry.id, state: entry.state, error: entry.error ?? null, text: entry.text, kind: item.kind });
     this.emit('speech.end', { id: entry.id, cancelled: entry.state === 'cancelled' });
-    if (error && entry.state === 'error' && !item.quiet) {
+    if (error && entry.state === 'error') {
       this.emit('speech.say', { text: () => `${tr('Something went wrong.')} ${shortError(error.translate?.() ?? error.message)}` });
     }
     this.memory?.observeTurn?.({
@@ -552,43 +417,32 @@ export class Orchestrator extends EventEmitter {
 
   // --- plans ------------------------------------------------------------------
 
-  /** Run a plan's command (plans.js). What worked is shown without a model call; the rest the orchestrator hears of. */
+  /** Run a plan's command (plans.js), and show what came of it. Only `wake` is a turn of the agent. */
   async runPlan(plan) {
     const { do: tool, text, args } = plan.run;
-    if (tool === 'say') {
-      this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
-      this.emit('speech.say', { text, unasked: true });
+    const what = tr('Planned for now: {what}', { what: `${tool === 'wake' ? '' : `${tr(tool)}: `}${plan.what.slice(0, 200)}` });
+    if (tool === 'say' || (tool === 'wake' && !this.canWake())) {
+      this.tell(text);
       this.emit('reminder', { plan, text });
       return { ok: true, text: '' };
     }
     if (tool === 'wake') {
-      this.notify(`[Vicar event] You planned this for now: ${text}`, { label: tr('Planned for now: {what}', { what: text }), from: plan.from ?? null });
-      if (!this.canReport()) this.emit('reminder', { plan, text });
+      this.queue.push({ kind: 'event', text: `[Vicar] You planned this for now: ${text}`, label: what });
+      this.pump();
       return { ok: true, text: '' };
     }
     let session = null;
-    const scope = this.ultra?.enabled ? this.ultra.scope : null;
-    // Planned without asking you: that holds only while Ultra is on.
-    if (plan.follow && !scope) return { ok: false, text: 'Not done: it was planned without asking the user, and Ultra is off now.' };
-    // Looked at again: folders, links, modes and "hands off" may have changed since.
-    if (plan.follow && !(await scope.follows(tool, args, [plan.from], { planned: true }).catch(() => null))) return { ok: false, text: 'Not done: it was planned without asking the user, and what it is about is no longer plainly part of what they asked for. Ask them.' };
-    const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, follow: plan.follow, onStarted: (id) => (session = id) });
+    const res = await this.runner.run(tool, args, { turnKind: 'plan', approved: true, onStarted: (id) => (session = id) });
     // "NOT sent": a cold cache or an unclear task; the agent has nothing to do.
     if (!res.ok || res.sent === false) return { ok: false, text: res.text, session };
-    const places = scope?.placesOf(tool, args) ?? [];
-    if (plan.from?.by === 'user') scope?.opened(scope.givenOut(tool, args)); // what you asked for begins now
-    const what = tr('Planned for now: {what}', { what: `${tr(tool)}: ${plan.what.slice(0, 200)}` });
-    if (tool === 'run_command') this.notify(`[Vicar event] A command you planned runs now: ${plan.what.slice(0, 300)}\n${quoted(res.text.slice(-1500))}\nTell the user how it went.`, { label: what, from: { places } });
+    if (tool === 'run_command') this.tell(`${tr('The planned command has run: {what}', { what: plan.what.slice(0, 120) })}\n\n${fenced(res.text.slice(-1500))}`);
     else this.addEntry({ role: 'event', text: what });
     return { ok: true, text: res.text, session };
   }
 
   /** A plan did not work, or never got to run. */
   planTrouble(plan, text) {
-    this.notify(`[Vicar event] Your plan "${plan.command}: ${plan.what.slice(0, 300)}"${plan.who ? ` (${plan.who})` : ''} did not work out:\n${quoted(text.slice(0, 1500))}\nTell the user and suggest what to do.`, {
-      from: { places: this.ultra?.scope?.placesOf(plan.run.do, plan.run.args) ?? [] },
-      label: tr('A plan did not work out: {what}', { what: `${plan.what.slice(0, 120)}. ${text.slice(0, 300)}` }),
-    });
+    this.tell(`${tr('A plan did not work out: {what}', { what: `${tr(plan.command)}: ${plan.what.slice(0, 120)}` })}\n\n${fenced(text.slice(0, 1500))}`);
   }
 
   // --- its tools ----------------------------------------------------------------
@@ -598,10 +452,6 @@ export class Orchestrator extends EventEmitter {
     // One that an earlier turn left running does not get the rights of the message you sent since.
     const live = this.current && this.brain.isTurn(turn) ? this.current : null;
     if (name === 'ask_user') return this.askUser(args, live);
-    if (name === 'card') {
-      this.tasks.setBrief(String(args?.task ?? ''), (Array.isArray(args?.points) ? args.points : []).map(String).join(' | '));
-      return { ok: true, text: 'Shown.' };
-    }
     return this.runToolForTurn(live, name, args);
   }
 
@@ -610,9 +460,7 @@ export class Orchestrator extends EventEmitter {
     const question = { text: line(args?.question), why: line(args?.why), options: [...new Set((Array.isArray(args?.options) ? args.options : []).map(line).filter(Boolean))] };
     const wrong = askProblem(question);
     if (wrong) return { ok: false, text: `Not asked: ${wrong}` };
-    // About a job it waits for as long as it takes; also when the id was forgotten.
-    const job = turn?.item.job ?? (turn && args?.job);
-    return job && this.ultra?.enabled ? this.ultra.ask(String(job), question) : this.ask(question, turn);
+    return this.ask(question, turn);
   }
 
   /** Tool calls from the agent belong to the turn they were made in. */
@@ -621,15 +469,9 @@ export class Orchestrator extends EventEmitter {
     const emit = (turn && this.currentEmit) ?? (() => {});
     const id = 't_' + randomToken(6);
     emit({ type: 'tool_start', id, name, input: args });
-    let seen = null;
-    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, turnText: turn?.item.kind === 'user' ? turn.item.text : '', sessions: turn?.item.sessions, about: turn?.item.about, job: turn?.item.job, signal: turn?.abort.signal, onSeen: (end) => (seen = end) });
+    const res = await this.runner.run(name, args, { turnKind: turn?.item.kind, turnAt: turn?.item.at, signal: turn?.abort.signal });
     emit({ type: 'tool_end', id, name, ok: res.ok, text: res.text });
     if (turn && res.sent === false) turn.unsent = true;
-    // It has seen how that turn ended: a "finished" event about it can go.
-    if (res.ok && seen) {
-      this.seenEnds.add(seen);
-      if (this.seenEnds.size > MAX_SEEN) this.seenEnds.delete(this.seenEnds.values().next().value);
-    }
     return res;
   }
 
@@ -765,7 +607,6 @@ export class Orchestrator extends EventEmitter {
       confirms: this.asking ? [{ id: this.asking.id, title: this.asking.title, detail: this.asking.detail }] : [],
       attachments: this.pending,
       question: this.question && { id: this.question.id, text: this.question.text, why: this.question.why, options: this.question.options },
-      held: this.held && { id: this.held.id, text: this.held.text, files: this.held.attachments.length, since: this.held.since, tokens: this.held.tokens },
     };
   }
 }
@@ -778,6 +619,9 @@ function askProblem({ text, why, options }) {
   if (options.length === 1 || options.length > 4 || options.some((o) => o.length > 80)) return 'give two to four options of at most 80 characters each, or none.';
   return null;
 }
+
+/** Output of a program, to read as it is. */
+const fenced = (text) => `\`\`\`\n${text.trim().replaceAll('```', "'''")}\n\`\`\``;
 
 /** `promise`, or an error as soon as the user stops the turn. */
 function stoppable(promise, signal) {

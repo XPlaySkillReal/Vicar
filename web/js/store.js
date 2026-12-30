@@ -14,7 +14,6 @@ export const state = {
   tasks: [],
   schedules: [], // tasks that run at a set time (schedules.js on the server)
   plans: [], // what the orchestrator planned for later (plans.js on the server)
-  ultra: { on: false, jobs: [], kept: [], off: [] }, // the jobs the orchestrator carries through by itself (orchestrator/supervisor.js)
   overlaps: [], // agents at work in the same checkout (overlap.js on the server)
   usage: [], // usage limits of the agents' accounts (fleet/usage.js on the server)
   devices: [], // phones with the Vicar app

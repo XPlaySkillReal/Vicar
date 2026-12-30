@@ -1,0 +1,200 @@
+// From a wish to a checked result: the orchestrator's one turn, the copy, the
+// project's checks, one look at the diff, and what they find goes back once.
+
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { dir, until } from './app-helpers.js';
+import { CHECK, git, has, put, repo, stage } from './play.js';
+
+let s;
+before(async () => (s = await stage()));
+after(() => s.end());
+
+test('one wish, one turn of the orchestrator: checked, looked at once, told by Vicar itself', async () => {
+  const root = repo('shop');
+  await s.allow(root);
+  s.play.worker = async ({ put }) => put('a.js', 'a\n'); // not committed
+  const text = await s.give('Letters', root, 'Write a.js');
+  assert.match(text, /in a copy of the project/);
+  const t = await s.checked('Letters');
+  assert.deepEqual([t.gate.files, t.gate.checks, t.gate.look, t.gate.into, t.gate.to], [1, [{ name: 'Tests', ok: true }], 'clean', 'main', ['merge']]);
+  const { cwd } = s.thread('Letters').meta;
+  assert.equal(git(cwd, 'status', '--porcelain'), '', 'what was left over is committed');
+  assert.equal(git(cwd, 'rev-parse', 'HEAD'), t.gate.head);
+  assert.equal(has(root, 'a.js'), false, 'nothing in the project before you say so');
+  // What the agent got: the wish, and what Vicar sees to itself.
+  assert.match(s.seen.worker[0], /^Write a\.js\n\n\[Vicar\] Commit your work on this branch[^]*Do not push, merge or deploy[^]*one sentence in English/);
+  assert.equal(s.looks.length, 1);
+  assert.match(s.looks[0].input.task, /^Write a\.js$/);
+  assert.match(s.looks[0].input.diff, /\+a/);
+  assert.equal(s.looks[0].model, 'haiku');
+  const [said] = await until(async () => ((await s.told(/“Letters”/)).length ? s.told(/“Letters”/) : null));
+  assert.match(said.text, /^“Letters”: It is there now\.\n[^]*files changed: 1\n[^]*passed: Tests[^]*found nothing/);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(s.seen.orchestrator.length, 1, 'a finished agent costs no turn');
+
+  // With the next thing you say, the orchestrator knows both.
+  s.play.orchestrator = null;
+  await s.say('how is it going');
+  await until(() => s.seen.orchestrator.length === 2);
+  assert.match(s.seen.orchestrator[1], /Told the user since your last turn:\n> “Letters”: It is there now\./);
+  assert.match(s.seen.orchestrator[1], /- result local\/\S+ "Letters": ready \| files changed: 1/);
+});
+
+test('a failed check goes back once, with its output; what is left then waits for you', async () => {
+  const root = repo('broken');
+  await s.allow(root);
+  const from = s.seen.worker.length;
+  let turns = 0;
+  s.play.worker = async ({ put }) => put('broken', `${++turns}\n`);
+  await s.give('Broken', root);
+  const t = await s.when('Broken', (x) => x.gate?.at && x.sent);
+  assert.equal(turns, 2);
+  assert.match(s.seen.worker[from + 1], /^\[Vicar\] A check of your work found this:\n\n- Tests fails:\n> Exit code 1\./);
+  assert.equal(t.gate.checks[0].ok, false);
+  assert.equal(t.gate.look, 'skipped', 'no model looks at what does not pass');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(turns, 2, 'and not again by itself');
+  assert.equal((await s.told(/“Broken”/)).length, 1);
+
+  // You have it fixed: that is a new instruction, with one message back again.
+  s.play.worker = async ({ t: thread }) => (turns++, fs.rmSync(path.join(thread.meta.cwd, 'broken')), put(thread.meta.cwd, 'fine.js', 'x\n'));
+  assert.equal((await s.post('Broken', 'fix')).status, 200);
+  const fixed = await s.when('Broken', (x) => x.gate?.at && x.gate.checks[0]?.ok);
+  assert.deepEqual([turns, fixed.gate.look], [3, 'clean']);
+});
+
+test('what the look finds goes back once; the answer of the agent is looked at with it', async () => {
+  const root = repo('looked');
+  await s.allow(root);
+  const from = s.looks.length;
+  s.find(() => (s.looks.length === from + 1 ? [{ where: 'a.js:1', what: 'It is off by one.' }] : []));
+  s.play.worker = async ({ text, put, say }) => {
+    if (/A check of your work/.test(text)) return say('The first point is wrong: one is right here.');
+    put('a.js', '1\n');
+  };
+  await s.give('Looked', root);
+  const t = await s.when('Looked', (x) => x.sent && x.gate?.at);
+  assert.equal(t.gate.look, 'clean');
+  assert.equal(s.looks.length, from + 2);
+  assert.match(s.looks.at(-1).input.answer_to_earlier_findings, /one is right here/);
+  assert.match(s.seen.worker.at(-1), /- a\.js:1: It is off by one\.\n[^]*leave the code as it is and say why/);
+  s.find([]);
+
+  // A question of yours changes no file: nothing is run or looked at again.
+  s.play.worker = async ({ say }) => say('Because it counts from one.');
+  assert.equal((await s.post('Looked', 'send', { text: 'Why one?' })).status, 200);
+  const later = await s.when('Looked', (x) => x.gate?.known);
+  assert.deepEqual([later.gate.look, s.looks.length], ['clean', from + 2]);
+});
+
+test('commands the project wants to run wait for your yes, once per project; the rest is there already', async () => {
+  const root = repo('unsure');
+  s.play.worker = async ({ put }) => put('a.js', 'a\n');
+  await s.give('Unsure', root);
+  const t = await s.checked('Unsure');
+  assert.deepEqual([t.gate.ask.commands, t.gate.checks, t.gate.look], [[CHECK], [], 'clean']);
+  assert.equal((await s.post('Unsure', 'checks', { commands: ['rm -rf /'] })).status, 409, 'only what you were shown');
+  assert.equal((await s.post('Unsure', 'checks', { commands: [CHECK] })).status, 200);
+  const now = await s.when('Unsure', (x) => x.gate?.at && x.gate.checks.length);
+  assert.deepEqual([now.gate.checks[0].ok, now.gate.ask], [true, undefined]);
+
+  const other = repo('never');
+  await s.give('Never', other);
+  await s.checked('Never');
+  assert.equal((await s.post('Never', 'checks', { commands: null })).status, 200);
+});
+
+test('a check that passes the second time is said to be unreliable', async () => {
+  const root = repo('flaky', { files: { 'check.sh': 'c="$(git rev-parse --git-dir)/ran"; [ -e "$c" ] || { touch "$c"; exit 1; }\n' } });
+  await s.allow(root);
+  s.play.worker = async ({ put }) => put('a.js', 'a\n');
+  await s.give('Flaky', root);
+  const { gate } = await s.checked('Flaky');
+  assert.deepEqual(gate.checks, [{ name: 'Tests', ok: true, flaky: true }]);
+});
+
+test('no look at texts only, at credentials, without Claude Code, or when it is off: nothing waits for it', async () => {
+  const root = repo('skips');
+  await s.allow(root);
+  const from = s.looks.length;
+  const run = async (title, file, text) => {
+    s.play.worker = async ({ put }) => put(file, text);
+    await s.give(title, root);
+    return (await s.checked(title)).gate;
+  };
+  assert.equal((await run('Texts', 'README.md', 'hello\n')).why, 'texts');
+  const secret = await run('Secret', 'config.js', `const key = 'ghp_${'a1B2c3D4e5'.repeat(4).slice(0, 36)}';\n`);
+  assert.deepEqual([secret.why, secret.file], ['secret', 'config.js']);
+  assert.equal(s.looks.length, from, 'neither went to a model');
+  s.find({ code: 1, stdout: '', stderr: 'Not logged in' });
+  assert.equal((await run('Signed out', 'b.js', 'b\n')).why, 'login');
+  s.find([]);
+  await s.v.api('PUT', '/api/settings', { orchestrator: { look: 'off' } });
+  assert.equal((await run('Off', 'c.js', 'c\n')).why, 'off');
+  await s.v.api('PUT', '/api/settings', { orchestrator: { look: 'small' } });
+  assert.equal(s.looks.length, from + 1);
+});
+
+test('without changed files the answer is the result: no check, no look', async () => {
+  const root = repo('asked');
+  await s.allow(root);
+  const from = s.looks.length;
+  s.play.worker = async ({ say }) => say('There are four.\n\nOne, two, three, four.');
+  await s.give('Count', root);
+  const t = await s.checked('Count');
+  assert.deepEqual([t.gate.files, t.gate.checks, s.looks.length], [0, [], from]);
+  const [said] = await until(async () => ((await s.told(/“Count”/)).length ? s.told(/“Count”/) : null));
+  assert.match(said.text, /^“Count”: There are four\.\n[^]*One, two, three, four/);
+});
+
+test('a folder without git: the agent works in it, and Vicar says that it checked nothing', async () => {
+  const plain = path.join(fs.realpathSync(dir), 'plain');
+  fs.mkdirSync(plain);
+  s.play.worker = async ({ put }) => put('a.txt', 'a\n');
+  assert.match(await s.give('Plain', plain), /works in the folder itself/);
+  assert.equal((await s.checked('Plain')).gate.files, null);
+  assert.equal(has(plain, 'a.txt'), true);
+});
+
+test('a thread of yours is left alone until you want it looked at', async () => {
+  const root = repo('mine');
+  await s.allow(root);
+  s.play.worker = async ({ put }) => put('a.js', 'a\n');
+  const made = await s.v.api('POST', '/api/threads', { machine: 'local', cwd: root, title: 'Mine', text: 'Write a' });
+  assert.equal(made.status, 200);
+  await until(() => s.thread('Mine')?.meta.doneAt);
+  assert.equal(has(root, 'a.js'), true);
+  assert.equal(git(root, 'status', '--porcelain'), '?? a.js');
+  assert.equal(await s.task('Mine'), undefined);
+  assert.equal((await s.post('Mine', 'check')).status, 200);
+  const { gate } = await s.checked('Mine');
+  assert.deepEqual([gate.files, gate.own, gate.look], [1, false, 'clean']);
+  assert.equal(git(root, 'status', '--porcelain'), '?? a.js', 'your folder: nothing is committed there');
+  assert.equal((await s.post('Mine', 'land', { to: 'merge' })).status, 409);
+});
+
+test('Vicar was off when the agent finished: checked at the next start, once', async () => {
+  const root = repo('off');
+  await s.allow(root);
+  let release;
+  s.play.worker = async ({ put }) => {
+    await new Promise((r) => (release = r));
+    put('a.js', 'a\n');
+  };
+  await s.give('Away', root);
+  await until(() => release);
+  const from = s.looks.length;
+  await s.v.stop();
+  release();
+  await until(() => s.thread('Away').meta.doneAt);
+  await s.start();
+  const t = await s.checked('Away');
+  assert.deepEqual([t.state, t.gate.look, s.looks.length], ['done', 'clean', from + 1]);
+  await s.v.stop();
+  await s.start();
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(s.looks.length, from + 1, 'and it stands over the next one');
+});

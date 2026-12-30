@@ -55,14 +55,13 @@ sequenceDiagram
 
     You->>V: "Tell codex to test the rate limiter"
     V->>O: your words as text
-    O->>V: start_thread(codex, api, "Write unit tests for…")
+    O->>V: work(codex, api, "Write unit tests for…")
     V->>W: a new thread on that server
     O->>V: "Codex is on it."
     V-->>You: spoken
     W-->>V: the turn ended, with its answer
-    V->>O: the task finished
-    O->>V: "Tests are in, all passing."
-    V-->>You: spoken
+    V->>V: runs the project's checks, one look at the diff
+    V-->>You: "Tests are in, all passing." with Merge, Push, Deploy
 ```
 
 </details>
@@ -106,7 +105,7 @@ sequenceDiagram
 }
 ```
 
-What has `onCopy` runs in every new copy before the agent begins; if it fails, its output is in the thread and the agent hears of it. `check` marks what tells whether the work is right: Ultra runs it (below). `deploy` marks how Ultra brings finished work live, and `health` is an address that has to answer afterwards (a self-signed certificate is fine, the report mentions it), or a command that has to succeed; `"deploy": false` next to `actions` says that the project is not deployed. The rest is in the thread's menu and in the search (Ctrl+K). Vicar shows you each command once per machine and project before it runs, and again when it changes; only the deployment runs without that at the end of a job of Ultra.
+What has `onCopy` runs in every new copy before the agent begins; if it fails, its output is in the thread and the agent hears of it. `check` marks what tells whether the work is right: Vicar runs it when an agent is done (below). `deploy` marks how finished work goes live, and `health` is an address that has to answer afterwards (a self-signed certificate is fine, the card mentions it), or a command that has to succeed; `"deploy": false` next to `actions` says that the project is not deployed. The rest is in the thread's menu and in the search (Ctrl+K). Vicar shows you each command once per machine and project before it runs, and again when it changes.
 
 **Active and earlier sessions.** The sidebar lists your active threads by server and project; a thread in a worktree or a subfolder stands under its project. *Move to earlier sessions* in a thread's menu puts one aside; the next message, or *Make it active*, brings it back.
 
@@ -176,7 +175,9 @@ node bin/vicar.js remote test shop /srv/shop
 
 Each of them can be the orchestrator; by default Vicar takes the one that is ready on its own server. As the orchestrator an agent has only Vicar's tools: it cannot change files or run commands by itself. Change the agent, its model and the machine it runs on under *Settings → Orchestrator*, and the defaults for new threads under *Settings → Agents*.
 
-**Ultra** lets the orchestrator work by itself: switch it on next to *Hands-free* in its message box, say what you want, and get a checked result back. It cuts the request into parts, starts agents in copies of the project, answers their questions, looks now and then whether they are on the right way, and gets stuck ones going. Nothing counts as done because an agent says so: Vicar looks at the real changes, runs the project's tests, and has another agent review every point; defects go back up to three times, then a fresh agent tries once another way; what is still wrong after that is left unmerged, and you are told once what is open. When all reviewers are at their usage limit, it waits for the reset and checks then; the same when none is signed in. What passed is merged and pushed without a question, after a search for private data in every commit that goes out; with a finding nothing is pushed. Then Ultra deploys it, too, once every part is checked and merged: only the way the project has itself (`.vicar.json`, a `deploy` script in `package.json`, a `deploy` target in the Makefile, or the pipeline a push sets off). Where none is clear, or nothing says how to see that the service runs, it asks once and remembers the answer for that way (*Project commands* in a thread's menu shows it and takes it back). Afterwards it checks the service and tells you whether it worked; that also holds when Vicar deploys itself and restarts. When you left out a part that did not get done, it asks before the rest goes live. Work you kept from going live, or accepted with defects, does not slip out with the next job either: then it asks. You are told how it goes, and asked only about what matters: credentials, money, commits nobody checked, deleting what is not safe elsewhere, a change of what you wanted. The next steps of what you asked for, trying again after a hitch and deleting finished sessions need no yes. Say "do not deploy", "do not push" or "do not merge" and it leaves that to you; with "ask me before you deploy" it asks. Finished sessions that nothing has happened in for 24 hours are deleted, as long as nothing in them is open and git says that everything in their folder is committed and merged (*Settings → Orchestrator* sets the time, or switches it off). At any time, also without Ultra, you can say "see which sessions still need something and delete all finished ones": the orchestrator looks at every session, also those you put aside, lets those go on whose task is not done, deletes the finished ones, and names each one that stays, with the reason: work that is not committed or merged, a question to you, a plan that waits. Threads you start yourself are checked too when you are away from them (*Ultra: hands off* in a thread's menu leaves one alone, and keeps it). It uses clearly more of your agents' limits.
+**From a wish to a result.** Say what you want, and the orchestrator hands it to one agent in its own copy of the project. That is one short turn; after that it costs nothing until you speak again. When the agent is done, Vicar's own code takes over: it runs the project's checks, and a small model takes one look at the diff. What they find goes back to the same agent, once. Then a card shows you the result: the agent's sentence, what changed, which checks passed and what is still open, with *Merge*, *Push* and *Deploy* as buttons, on the computer and the phone. You can say it as well. Nothing is merged, pushed or deployed without you, unless you choose *Always for this project* in the card's menu, and then only when checks ran and passed, nothing is open and nobody else's commits would go along. Before a push, every commit that goes out is searched for private data; with a finding nothing is pushed.
+
+In threads you start yourself in the project's own folder nothing of that happens by itself; *Look at it now* in the thread's menu does it once. The look is a call of your Claude Code account; its model, or switching it off, is under *Settings → Orchestrator*. There you can also have finished sessions deleted after a while (off by default). Or say "see which sessions still need something and delete all finished ones": Vicar sorts them, deletes the finished ones after your yes, and names each one that stays, with the reason: work that is not merged, a question to you, a plan that waits.
 
 ## Memory and security
 
@@ -186,7 +187,7 @@ Each of them can be the orchestrator; by default Vicar takes the one that is rea
 - **Memory** holds preferences, rules, workflows and projects. After a conversation Vicar looks back at it and keeps what helps next time, such as a name it kept mishearing; every change is gated, listed and undoable, and learning can be set to *Ask first* or *Off*. See [docs/memory.md](docs/memory.md).
 - **Secrets** sit in a vault encrypted with a key derived from your password, which is never stored. No telemetry, no third-party scripts. See [docs/security.md](docs/security.md).
 - **Second brain:** longer notes Vicar writes and links itself, in Markdown files you can also open with Obsidian (`data/notes`). Only titles that fit your words are shown to it; it opens a note, or one section, when it needs it.
-- **Token use** stays low: one short set of tools, diffed status snapshots, memory only when relevant, notes only on demand, no polling ([why](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+- **Token use** stays low: 14 tools and a short prompt (under 13,000 characters together, kept by a test), no turn of the orchestrator when an agent finishes, diffed status snapshots, memory only when relevant, notes only on demand, no polling ([why](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
 
 <details>
 <summary>Diagrams: how Vicar learns and how secrets are protected</summary>

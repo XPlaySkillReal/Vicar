@@ -14,8 +14,8 @@ import { effortLabel } from './pickers.js';
 import { agentBadge, page, topbar } from './parts.js';
 import { getLanguage, locale, tr } from '../i18n.js';
 
-const WHAT = { start_thread: 'Start an agent', send_message: 'Send a task', say: 'Reminder', wake: 'Vicar takes a look', run_command: 'Run a command', delete_thread: 'Delete a thread', interrupt_thread: 'Stop an agent' };
-const WHAT_ICON = { start_thread: 'plus', send_message: 'send', say: 'info', wake: 'overview', run_command: 'terminal', delete_thread: 'trash', interrupt_thread: 'stop' };
+const WHAT = { work: 'Give out work', say: 'Reminder', wake: 'Vicar takes a look', run_command: 'Run a command', thread: 'Stop an agent' };
+const WHAT_ICON = { work: 'send', say: 'info', wake: 'overview', run_command: 'terminal', thread: 'stop' };
 const STATES = { started: 'Started', skipped: 'Skipped', failed: 'Failed' };
 /** Monday first; the numbers are those of Date.getDay(). */
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
@@ -296,7 +296,7 @@ export function askChain({ thread = null } = {}) {
   const threads = allThreads();
   // One that rests has nothing to finish; the step would start at once.
   const busy = threads.filter((t) => t.status !== 'idle');
-  const steps = state.plans.filter((p) => ['start_thread', 'send_message'].includes(p.command) && !p.every);
+  const steps = state.plans.filter((p) => p.command === 'work' && !p.every);
   if (!busy.length && !steps.length) return toastError(new Error(tr('No agent is working right now.')));
   const name = (t) => `${threadTitle(t)} · ${t.machine.label}`;
   const wait = h('select.input#ch-wait', busy.map((t) => h('option', { value: `done ${t.id}`, selected: t.id === thread }, name(t))), steps.map((p) => h('option', { value: `after ${p.id}` }, tr('Planned: {what}', { what: p.what.slice(0, 60) }))));

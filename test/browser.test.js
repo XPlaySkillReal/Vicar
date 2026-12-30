@@ -360,34 +360,80 @@ test('the orchestrator asks back: its question with the answers to pick, which t
   }
 });
 
-test('Ultra: the switch, a job with its decision, on a wide and a narrow page', opts, async () => {
-  await b.go(`${v.url}/#/`);
-  await until(() => b.ev(`[...document.querySelectorAll('.toggle-chip')].some((c) => c.textContent === 'Ultra')`));
-  await b.ev(`[...document.querySelectorAll('.toggle-chip')].find((c) => c.textContent === 'Ultra').click()`);
-  await until(() => b.ev(`[...document.querySelectorAll('.toggle-chip.on')].some((c) => c.textContent === 'Ultra')`));
-  const job = {
-    id: 'j_x', title: 'Export the list', goal: 'The list can be exported as CSV', criteria: ['An empty list gives only the header'], assumptions: ['Commas, not semicolons'], source: 'user', state: 'needs_you', paused: false, summary: '', merged: null, createdAt: 1, endedAt: null,
-    items: [{ id: 'i1', title: 'Export', state: 'passed', rounds: 1, thread: one, after: null, evidence: { ok: true, level: 'normal', files: 3, checks: [{ name: 'Tests', ok: true }], reviewers: [{ agent: 'codex', ok: true }], criteria: [{ n: 1, state: 'met', text: 'An empty list gives only the header', proof: 'test/export.test.js:12 asserts it' }], findings: [], notes: [], accepted: false } }],
-    needs: [{ id: 'n_x', kind: 'merge', title: '“Export the list” is done and checked. Merge it into main?', detail: 'a/very/long/path/'.repeat(12), options: ['Merge', 'Leave it on its branch'] }],
+test('the result of a wish: one card with the orchestrator and in its thread, on a wide and a narrow page', opts, async () => {
+  const gate = { at: 1, turn: 1, own: true, into: 'main', to: ['merge', 'push', 'deploy'], always: null, head: 'a1', tree: 'b2', files: 3, add: 57, del: 3, checks: [{ name: 'Tests', ok: true }, { name: 'Lint', ok: true }], look: 'clean' };
+  const task = (id, sessionId, x) => ({ id, sessionId, sessionLabel: 'x', machineId: 'local', task: 'Export', source: 'orchestrator', state: 'done', createdAt: 1, endedAt: 2, result: 'The list can be exported as CSV. An empty list gives only the header.', ...x });
+  const show = (...tasks) => b.ev(`import('/js/store.js').then((m) => m.set('tasks', ${JSON.stringify(tasks)}))`);
+  const card = (cls = '') => `document.querySelector('.result-card${cls}')`;
+  const steps = `[...document.querySelectorAll('.result-card .stepper li')].map((li) => li.className.slice(5) + ' ' + li.innerText.trim().replace(/\\s+/g, ' ')).join(', ')`;
+  const names = `[...document.querySelectorAll('.result-card .card-acts .btn')].map((x) => x.textContent)`;
+  const fits = async (name) => {
+    for (const [w, height] of [[390, 844], [1400, 900]]) {
+      await b.size(w, height);
+      await new Promise((r) => setTimeout(r, 200));
+      if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, `result-${name}-${w}.png`));
+      assert.equal(await b.ev(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.result-card, .result-card .btn, .result-card .stepper li')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; })`), true, `${name} fits ${w}`);
+    }
   };
-  await b.ev(`import('/js/store.js').then((m) => m.set('ultra', { on: true, kept: [], off: [], jobs: [${JSON.stringify(job)}] }))`);
-  await until(() => b.ev(`document.querySelectorAll('.job-need .btn').length === 2`));
-  await b.ev(`document.querySelector('.job-card details summary').click()`);
-  for (const [w, height] of [[390, 844], [1400, 900]]) {
-    await b.size(w, height);
-    await new Promise((r) => setTimeout(r, 200));
-    if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, `ultra-${w}.png`));
-    assert.equal(await b.ev(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.job-card, .job-card .btn, .composer .toggle-chip')].every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; })`), true, `fits ${w}`);
-  }
-  assert.match(await b.ev(`document.querySelector('.job-card').innerText`), /test\/export\.test\.js:12/);
-  // One part rests with open defects, another waits for a reviewer: said on the card, with two ways on and no question.
-  const [done] = job.items;
-  const rests = { ...job, state: 'gave_up', needs: [], items: [{ ...done, state: 'gave_up', rounds: 4, evidence: { ...done.evidence, ok: false, findings: ['src/export.js:3 loses the last row'] } }, { ...done, id: 'i2', title: 'Import', state: 'checking', rounds: 0, awaits: { until: Date.now() + 3600_000 }, evidence: null }] };
-  await b.ev(`import('/js/store.js').then((m) => m.set('ultra', { on: true, kept: [], off: [], jobs: [${JSON.stringify(rests)}] }))`);
-  await until(() => b.ev(`document.querySelectorAll('.job-need .btn').length === 2 && document.querySelectorAll('.job-card > .card-acts .btn').length === 1 && /loses the last row/.test(document.querySelector('.job-need').innerText)`));
-  assert.match(await b.ev(`document.querySelector('.job-card').innerText`), /stopped with open defects[\s\S]*waits for a reviewer, usage limit until/);
-  await b.ev(`[...document.querySelectorAll('.toggle-chip')].find((c) => c.textContent === 'Ultra').click()`);
-  await until(() => b.ev(`!document.querySelector('.job-card')`));
+  await b.go(`${v.url}/#/`);
+  await until(() => b.ev(`Boolean(document.querySelector('.composer-input'))`));
+  // What a button sends, without a server that knows this made-up task.
+  await b.ev(`window.sent = []; window.plainFetch = fetch; window.fetch = (url, o) => o?.method === 'POST' && /threads|tasks/.test(url) ? (sent.push([decodeURIComponent(new URL(url, location).pathname), o.body && JSON.parse(o.body)]), Promise.resolve(new Response('{}', { headers: { 'content-type': 'application/json' } }))) : plainFetch(url, o)`);
+
+  // While Vicar checks it: a row among the agents at work, no card yet.
+  await show(task('t_1', one, { gate: { step: 'checks' } }));
+  await until(() => b.ev(`document.querySelector('.agent-row .stepper .step-now')?.title === 'Checks: now'`));
+  assert.equal(await b.ev(`Boolean(${card()})`), false);
+
+  // Ready: everything on one card, the next step is the button that stands out.
+  await show(task('t_1', one, { gate }));
+  await until(() => b.ev(`Boolean(${card()})`));
+  assert.equal(await b.ev(steps), 'done Work, done Checks, done Look, next Merged');
+  assert.match(await b.ev(`${card()}.innerText`), /ready[\s\S]*exported as CSV[\s\S]*files changed: 3 \+57 −3[\s\S]*passed: Tests, Lint/);
+  assert.deepEqual(await b.ev(names), ['Merge', 'Push', 'Deploy']);
+  await fits('ready');
+  await b.ev(`${card()}.querySelector('.btn.primary').click()`);
+  assert.deepEqual(await b.ev(`sent.splice(0)`), [[`/api/threads/${one}/land`, { to: 'merge' }]]);
+
+  // Something is open: a failed check with its output, and what the look found.
+  await show(task('t_1', one, { gate: { ...gate, checks: [{ name: 'Tests', ok: false, tail: 'expected 3 lines, got 2\n'.repeat(3) }], look: ['src/a/rather/long/path/of/a/project/export.js:12 The last row is lost when the list has exactly 100 entries.'] } }));
+  await until(() => b.ev(`document.querySelectorAll('.result-point, .result-out').length === 2`));
+  assert.equal(await b.ev(steps), 'done Work, bad ! Checks, bad ! Look, next Merged');
+  assert.deepEqual(await b.ev(names), ['Let the agent fix it', 'Merge anyway']);
+  await b.ev(`document.querySelector('.result-out summary').click()`);
+  await until(() => b.ev(`/got 2/.test(document.querySelector('.result-out[open]')?.innerText)`));
+  await fits('open');
+  await b.ev(`${card()}.querySelector('.btn.primary').click()`);
+  assert.deepEqual((await b.ev(`sent.splice(0)`)).map(([url]) => url), [`/api/threads/${one}/fix`]);
+
+  // The landing asks; and a project whose checks nobody allowed yet.
+  const ask = { kind: 'push', head: 'c3', commits: ['c3 Another change'], deploys: ['.github/workflows/deploy.yml'] };
+  await show(task('t_1', one, { gate, land: { to: 'push', merged: { into: 'main', commit: 'a1' }, ask, failed: 'push' } }), task('t_2', two, { gate: { ...gate, checks: [], ask: { project: 'shop', commands: ['npm test'], suggested: true } } }));
+  await until(() => b.ev(`document.querySelectorAll('.result-ask').length === 2`));
+  await fits('asks');
+  await b.ev(`[...document.querySelectorAll('.result-ask .btn')].find((x) => x.textContent === 'Push all of it').click()`);
+  await b.ev(`[...document.querySelectorAll('.result-ask .btn')].find((x) => x.textContent === 'Allow and run').click()`);
+  assert.deepEqual(await b.ev(`sent.splice(0)`), [[`/api/threads/${one}/land`, { to: 'push', commits: 'c3' }], [`/api/threads/${two}/checks`, { commands: ['npm test'] }]]);
+
+  // In the project: one quiet line, until you take it off the list.
+  await show(task('t_1', one, { gate, land: { to: 'push', merged: { into: 'main', commit: 'a1' }, pushed: 'origin/main' } }));
+  await until(() => b.ev(`Boolean(${card('.over')})`));
+  assert.match(await b.ev(`${card()}.innerText`), /in the project[\s\S]*merged into main[\s\S]*pushed to origin\/main/);
+  await fits('landed');
+
+  // The same card in the thread, without its title and without a way to it.
+  await show(task('t_1', one, { gate }));
+  await open(one);
+  await until(() => b.ev(`Boolean(document.querySelector('.thread-result .result-card'))`));
+  assert.deepEqual(await b.ev(names), ['Merge', 'Push', 'Deploy']);
+  await fits('thread');
+  await b.ev(`document.querySelector('.thread-result [aria-label="More"]').click()`);
+  await until(() => b.ev(`[...document.querySelectorAll('.menu-item, [role^=menuitem]')].some((x) => /Merge and push by itself/.test(x.textContent))`));
+  if (process.env.SHOTS) await b.shot(path.join(process.env.SHOTS, 'result-menu.png'));
+  await b.ev(`document.body.click()`);
+  await b.go('about:blank');
+  await b.go(`${v.url}/#/`);
+  await until(() => b.ev(`Boolean(document.querySelector('.composer-input')) && !document.querySelector('.result-card')`));
 });
 
 test('a comment on a changed line goes to the agent, and what you see can be committed', opts, async () => {

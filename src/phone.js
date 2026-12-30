@@ -16,10 +16,12 @@ import path from 'node:path';
 import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
 import { sessionLabel } from './orchestrator/agents.js';
+import { choicesFor } from './orchestrator/report.js';
 import { askTitle, choicesOf } from './fleet/asks.js';
 import { httpError, sendFile } from './http/http.js';
 import { lanAddresses } from './tls.js';
 import { headline } from '../web/js/headline.js';
+import { resultState } from '../web/js/results.js';
 import { tr } from '../web/js/i18n.js';
 
 /**
@@ -48,7 +50,7 @@ export function apkVersion(apk) {
   }
 }
 
-export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls, vault, kept = () => false }) {
+export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, orchestrator, hub, tls, vault, tasks }) {
   devices.on('change', () => hub.broadcast({ type: 'devices', devices: deviceList() }));
 
   function deviceList() {
@@ -188,8 +190,7 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
   // something else and removed when that is answered or gone.
   const shown = new Map(); // session id -> id of the ask
   const look = () => {
-    // Without what Ultra answers by itself.
-    const now = new Map(fleet.asks().filter((a) => a.role || !kept(a.session, a.item)).map((a) => [a.session.id, a]));
+    const now = new Map(fleet.asks().map((a) => [a.session.id, a]));
     for (const id of [...shown.keys()]) {
       if (now.has(id)) continue;
       shown.delete(id);
@@ -202,6 +203,21 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
     }
   };
   fleet.on('change', look);
+
+  // A result: its notification goes when it is not true any more.
+  const results = new Map(); // task id -> { session, state }
+  const lookAtResults = () => {
+    for (const [id, { session, state }] of results) {
+      const { machine, thread } = fleet.locate(session);
+      if (!machine) continue; // away: nobody knows
+      const task = tasks.of(session);
+      if (task?.id === id && resultState(task, thread) === state) continue;
+      results.delete(id);
+      notifier.clear(`g:${id}`);
+    }
+  };
+  tasks.onChange(lookAtResults);
+  fleet.on('change', lookAtResults);
 
   // The orchestrator asks before a risky action.
   orchestrator.on('confirm.request', ({ id, title, detail }) => {
@@ -231,8 +247,7 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
   orchestrator.on('question.done', ({ id }) => notifier.clear(`o:${id}`));
 
   // The orchestrator answered (a request, or an event it was told about).
-  orchestrator.on('transcript.done', ({ id, state, text, kind, quiet }) => {
-    if (quiet) return; // about a job of Ultra: you hear of it when it is done
+  orchestrator.on('transcript.done', ({ id, state, text, kind }) => {
     if (state !== 'done' || !text?.trim()) return;
     if (orchestrator.question?.entry === id) return; // the phone has the question itself
     notifier.send({ kind: 'replies', key: `r:${id}`, title: 'Vicar', body: plain(headline(text)), asked: kind !== 'event' });
@@ -250,14 +265,20 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
     },
     deviceList,
     look,
-    /** A decision about a job of Ultra; it stays until it is made. */
-    needs(job, { id, kind, title, detail, options }) {
-      const [head, more] = kind === 'checks' ? [title, detail] : [title, plain(detail).slice(0, 300)];
-      notifier.send({ kind: 'attention', key: `n:${id}`, title: tr('Vicar needs a decision'), body: [head, more].filter(Boolean).join('\n'), actions: options.length <= 3 ? options.map((o, option) => ({ label: o.slice(0, 40), answer: { session: 'ultra', option, id } })) : [] });
+    /** A result was checked or brought in; it stays while that is how things are. */
+    result(session, task, text) {
+      const { thread } = fleet.locate(session);
+      const state = resultState(task, thread);
+      results.set(task.id, { session, state });
+      notifier.send({
+        kind: state === 'needs_you' ? 'attention' : 'tasks',
+        key: `g:${task.id}`,
+        title: { needs_you: tr('“{title}” needs you', { title: thread?.title ?? task.sessionLabel }), landed: tr('“{title}” is in the project', { title: thread?.title ?? task.sessionLabel }) }[state] ?? tr('“{title}” is ready', { title: thread?.title ?? task.sessionLabel }),
+        body: plain(headline(text)),
+        session,
+        actions: choicesFor(task, thread).map(({ label }, option) => ({ label: label.slice(0, 40), answer: { session: 'result', option, id: `${task.id}:${task.gate.at}` } })),
+      });
     },
-    settled: ({ id }) => notifier.clear(`n:${id}`),
-    jobGaveUp: (job, item, text) => notifier.send({ kind: 'tasks', key: `j:${job.id}:${item.id}`, title: tr('“{title}” stopped with open defects', { title: item.title }), body: plain(text).slice(0, 300) }),
-    jobDone: (job, text) => notifier.send({ kind: 'tasks', key: `j:${job.id}`, title: tr('“{title}” is done.', { title: job.title }), body: plain(headline(text)) }),
   };
 }
 

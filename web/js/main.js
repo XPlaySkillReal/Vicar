@@ -127,7 +127,7 @@ function applyBoot(boot) {
   if (shell && boot.settings.language !== getLanguage()) return location.reload();
   useLanguage(boot.settings.language);
   state.boot = boot;
-  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'schedules', 'plans', 'ultra', 'overlaps', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
+  for (const key of ['settings', 'fleet', 'machines', 'unlocked', 'transcript', 'tasks', 'schedules', 'plans', 'overlaps', 'usage', 'orchestrator', 'souffleur', 'voice', 'vicarKey', 'devices']) set(key, boot[key]);
   applyTheme(boot.settings.ui?.theme ?? 'neutral');
 }
 
@@ -257,9 +257,8 @@ function handleMessage(msg) {
     case 'plans':
       set('plans', msg.plans);
       break;
-    case 'ultra':
-      set('ultra', msg.ultra);
-      tellAsks();
+    case 'result':
+      tellResult(msg);
       break;
     case 'overlaps':
       set('overlaps', msg.overlaps);
@@ -372,7 +371,6 @@ function tellAsks({ quiet = false } = {}) {
   const open = new Set();
   for (const t of allThreads()) {
     for (const ask of t.asks) {
-      if (state.ultra.kept.includes(ask.id)) continue; // Vicar answers it
       open.add(ask.id);
       if (told.has(ask.id)) continue;
       told.add(ask.id);
@@ -393,6 +391,11 @@ function tellEnded({ session, state: how, task, more, quiet }) {
   if (!t || t.role || how === 'interrupted' || !state.settings.notifications?.announceDone) return;
   const failed = how === 'error';
   notifyBrowser({ key: t.id, title: failed ? tr('{who} stopped with an error', { who: threadTitle(t) }) : tr('{who} is done', { who: threadTitle(t) }), body: failed ? (t.error ?? '') : (task?.text ?? ''), open: () => navigate(`#/t/${encodeURIComponent(t.id)}`) });
+}
+
+/** A result was checked or brought in. */
+function tellResult({ session, title, text }) {
+  if (state.settings.notifications?.announceDone) notifyBrowser({ key: session, title, body: text, open: () => navigate(`#/t/${encodeURIComponent(session)}`) });
 }
 
 // ---------------------------------------------------------------- routing
