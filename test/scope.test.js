@@ -218,6 +218,50 @@ test('a question with long options after it keeps the session, and is named in i
   assert.match((await user('delete_finished', { elsewhere: [{ thread: id, why: 'answered in another thread' }] })).text, /Deleted \(1\)/);
 });
 
+test('a question outlives its thread failing later and another agent doing its part', async () => {
+  const root = repo('handed-on');
+  const { jobs } = o.ultra;
+  const ends = { error: { state: 'error', error: 'Overloaded' }, interrupted: { state: 'interrupted' } };
+  for (const [state, end] of Object.entries(ends)) {
+    const made = [await finished(root, `Asked, ${state}`, 'say "Done. Shall I also migrate the old data?"'), await finished(root, `Silent, ${state}`)];
+    for (const id of made) {
+      // The findings of a check, as the supervisor sends them; that turn does not end well.
+      const t = world.get(id);
+      t.item({ type: 'user', text: 'An independent check found defects', source: 'orchestrator' });
+      t.turnStarted();
+      await t.turnEnded(end);
+      await until(() => o.fleet.locate(id).thread.doneAt === t.meta.doneAt && o.fleet.locate(id).thread.lastState === state);
+      jobs.closed[id] = { at: Date.now(), stopped: false, done: true };
+    }
+    const [asking, silent] = made;
+    const { text } = await user('check_threads', {});
+    const part = (title) => text.split('\n\n').find((p) => p.startsWith(title)) ?? '';
+    assert.match(part('Need something'), new RegExp(`${asking} [^\\n]*\\n  why: [^\\n]*Shall I also migrate the old data\\?`));
+    assert.ok(part('Finished').includes(silent), text);
+    assert.equal(await asks(user('delete_thread', { thread: asking })), 'asked');
+    assert.match((await user('delete_finished', { threads: made })).text, /Deleted \(1\)[\s\S]*Not deleted \(1\)[\s\S]*migrate the old data\?/);
+    assert.deepEqual(made.map(has), [true, false], state);
+
+    // Nor does Vicar delete it by itself, however long it rests.
+    const { tidy } = o.ultra;
+    const plain = await finished(root, `Plain, ${state}`);
+    const { fixedWait } = tidy;
+    const since = jobs.tidySince;
+    Object.assign(tidy, { fixedWait: 1 });
+    jobs.tidySince = 1;
+    try {
+      for (const id of [asking, plain]) await world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
+      for (const id of [asking, plain]) world.get(id).closeDriver(); // else its open process alone would keep it
+      await until(() => [asking, plain].every((id) => tidy.free(id)));
+      await tidy.run();
+      assert.deepEqual([has(asking), has(plain)], [true, false], `by itself, ${state}`);
+    } finally {
+      Object.assign(tidy, { fixedWait });
+      jobs.tidySince = since;
+    }
+  }
+});
+
 test('a finished turn whose command still runs in the background is not finished: deleting it asks', async () => {
   const root = repo('behind');
   const id = await finished(root, 'Builds', 'build behind');

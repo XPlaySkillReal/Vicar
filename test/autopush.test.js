@@ -341,9 +341,10 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   kept('it went on after the job', () => (jobs.closed.t.at = old - 1), () => (jobs.closed.t.at = old + 1));
   const { call } = m;
   m.call = async () => ({ items: [{ type: 'text', text: 'Shall I do the rest?' }] });
-  assert.equal(await tidy.asksYou('t'), false, 'stopped in the middle: no last answer');
+  const asked = async () => (await tidy.said('t')).questions;
+  assert.deepEqual(await asked(), ['Shall I do the rest?'], 'stopped, with its part done by another agent: that answers nothing');
   Object.assign(threads.get('t'), { lastState: 'done', limitedUntil: null, queue: [] });
-  assert.equal(await tidy.asksYou('t'), true, 'the job being done answers nothing');
+  assert.deepEqual(await asked(), ['Shall I do the rest?'], 'nor does the job being done');
   m.call = call;
   jobs.closed = {};
 
@@ -385,10 +386,10 @@ test('what an agent asked is open until somebody writes to it, also when it went
     const end = before ? items.findIndex((i) => i.id === before) : items.length;
     return { items: items.slice(Math.max(0, end - limit), end), more: end > limit };
   };
-  const tidy = new Tidy({ ultra: { fleet: { locate: () => ({ machine: { call: async (_, p) => page(p) }, thread: { id: 't', lastState: 'done' } }) } } });
-  const asks = (...list) => {
+  const tidy = new Tidy({ ultra: { fleet: { locate: () => ({ machine: { call: async (_, p) => page(p) }, thread: { id: 't' } }) } } });
+  const asks = async (...list) => {
     items = list.flat().map((i, n) => ({ id: `i${n}`, ...i }));
-    return tidy.openQuestions('t');
+    return (await tidy.said('t')).questions;
   };
   const [you, end] = [{ type: 'user', text: 'Why?' }, { type: 'turn' }];
   const says = (text) => ({ type: 'text', text });
@@ -400,6 +401,18 @@ test('what an agent asked is open until somebody writes to it, also when it went
   // What Vicar's code sends by itself is no answer; what somebody wrote is.
   for (const more of [{ source: 'orchestrator' }, { source: 'limit' }, { source: 'restart' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Fixed.'), end), ['Which one?'], more.source);
   for (const more of [{ source: 'user' }, { source: 'orchestrator', show: 'The first.' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Done.'), end), [], more.source);
+  // However the turns ended.
+  const auto = { ...you, source: 'orchestrator' };
+  for (const state of ['error', 'interrupted']) {
+    const cut = { type: 'turn', state };
+    assert.deepEqual(await asks(you, says('Which one?'), end, auto, cut, auto, tools, cut), ['Which one?'], `${state} later`);
+    assert.deepEqual(await asks(you, says('Which one?'), cut), ['Which one?'], `${state} right after it`);
+  }
+  // A card that was taken back is not answered, unless the same was asked again.
+  const card = (state, question = 'A or B?') => ({ type: 'ask', kind: 'question', state, title: question, questions: [{ question }] });
+  assert.deepEqual(await asks(you, card('withdrawn'), { type: 'turn', state: 'interrupted' }, auto, says('Done.'), end), ['A or B?']);
+  assert.deepEqual(await asks(you, card('withdrawn'), card('answered'), says('Done.'), end), []);
+  assert.deepEqual(await asks(you, { ...card('withdrawn'), kind: 'approval' }, says('Done.'), end), [], 'a permission is no question');
 });
 
 test('a copy somebody took away by hand counts by its branch', async () => {

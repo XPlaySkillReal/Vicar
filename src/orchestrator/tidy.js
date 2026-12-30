@@ -2,8 +2,8 @@
 // more is deleted after a while (orchestrator.tidyHours, 0 = never). What
 // "needs" means is decided here, by code, and in doubt a session stays:
 //
-//   - it works, waits, asks, has a plan, is planned for later, or its last
-//     answer leaves a question to you
+//   - it works, waits, asks, has a plan, is planned for later, or it
+//     asked you something nobody answered, however it went on or ended
 //   - it was stopped or failed, unless a job finished its part with another agent
 //   - its prompt cache is still warm, or something happened in it lately
 //   - you have it open, have not read its answer, or said "hands off"
@@ -57,7 +57,7 @@ const cleanScript = (dir, more = ':') =>
   ].join('\n');
 
 /** With the agent's words: the end of its answer need not show them. */
-const asksWhy = (questions) => `its last answer asks the user something: ${questions.slice(-3).map((q) => `“${flat(q, 200)}”`).join(' ')}${questions.length > 3 ? ` (and ${questions.length - 3} before)` : ''}`;
+const asksWhy = (questions) => `it asks the user something: ${questions.slice(-3).map((q) => `“${flat(q, 200)}”`).join(' ')}${questions.length > 3 ? ` (and ${questions.length - 3} before)` : ''}`;
 const RISKS = {
   dirty: 'changes in its folder are not committed',
   unmerged: 'commits there are not merged into the main branch',
@@ -270,43 +270,38 @@ export class Tidy {
   }
 
   /**
-   * What its agent answered since somebody last wrote to it: the closing words
-   * of each turn, oldest first. An agent can go on by itself, for example when a
-   * command in the background ends, or be sent on by Vicar's code (`isAutomatic`);
-   * what it asked before that is still open.
+   * What its agent said since somebody last wrote to it: { answer, questions },
+   * its last words and every question it left to you, oldest first. Only the
+   * conversation decides that. How the thread stands (stopped, failed, its job
+   * done, its part done by another agent) answers no question and is not looked
+   * at here; nor does a message of Vicar's own code (`isAutomatic`) answer one.
+   * Of each turn the closing words count, also of one that was cut off, and the
+   * question cards that were taken back without an answer.
    */
-  async answers(session) {
+  async said(session) {
     const { machine, thread } = this.ultra.fleet.locate(session);
-    const out = [];
+    const questions = [];
+    const answered = new Set(); // on a later card
+    let answer = null;
     let closing = true; // the next text, going back, is the last one of its turn
     for (let before = null; ; ) {
       const { items, more } = await machine.call('thread.read', { thread: thread.id, limit: 60, ...(before ? { before } : {}) });
       for (const i of items.toReversed()) {
-        if (i.type === 'user' && !isAutomatic(i)) return out;
+        if (i.type === 'user' && !isAutomatic(i)) return { answer: answer ?? '', questions };
         if (i.type === 'user' || i.type === 'turn') closing = true;
-        else if (closing && i.type === 'text' && !i.hidden) {
-          out.unshift(String(i.text ?? ''));
+        else if (i.type === 'ask' && i.kind === 'question') {
+          const asked = i.questions?.length ? i.questions.map((q) => q.question) : [i.title];
+          if (i.state === 'answered') for (const q of asked) answered.add(q);
+          else questions.unshift(...asked.filter((q) => !answered.has(q)));
+        } else if (closing && i.type === 'text' && !i.hidden) {
+          answer ??= String(i.text ?? '');
+          questions.unshift(...questionsIn(i.text));
           closing = false;
         }
       }
-      if (!more || !items.length) return out;
+      if (!more || !items.length) return { answer: answer ?? '', questions };
       before = items[0].id;
     }
-  }
-
-  /** Whether what it said last leaves a question to you (see `openQuestions`). */
-  async asksYou(session) {
-    return (await this.openQuestions(session)).length > 0;
-  }
-
-  /**
-   * The questions its answers leave to you. A job that is done is no answer to
-   * them: the check looks at the work and passes no question on. A thread that
-   * was stopped has not given its last answer.
-   */
-  async openQuestions(session, answers = null) {
-    const { thread } = this.ultra.fleet.locate(session);
-    return thread.lastState === 'done' ? (answers ?? (await this.answers(session))).flatMap(questionsIn) : [];
   }
 
   /**
@@ -323,7 +318,7 @@ export class Tidy {
     const inUse = () => this.inUse(session, { warm: true, asked, over })?.why ?? null;
     const used = inUse();
     if (used) return used;
-    const questions = over ? [] : await this.openQuestions(session);
+    const questions = over ? [] : (await this.said(session)).questions;
     if (questions.length) return asksWhy(questions);
     return (await this.atRisk(session)) ?? ((await this.atRest(session, { warm: true, over })) ? inUse() : 'its agent still has something running, or went on just now');
   }
@@ -340,9 +335,8 @@ export class Tidy {
     if (t.background) return { kind: 'busy', why: ['something it started still runs'], answer: '' };
     const failed = (err) => `it could not be looked at: ${flat(err.message, 200)}`;
     const look = async () => {
-      const answers = await this.answers(session);
-      const questions = await this.openQuestions(session, answers);
-      return { answer: answers.at(-1) ?? '', asks: questions.length ? asksWhy(questions) : null };
+      const { answer, questions } = await this.said(session);
+      return { answer, asks: questions.length ? asksWhy(questions) : null };
     };
     const [{ answer, asks }, risk] = await Promise.all([look().catch((err) => ({ answer: '', asks: failed(err) })), this.atRisk(session).catch(failed)]);
     const why = [...new Set([found?.why, asks, risk])].filter(Boolean);
@@ -371,7 +365,7 @@ export class Tidy {
       if (gone.length >= AT_ONCE) break;
       if (!this.free(id)) continue;
       try {
-        if (!(await this.kept(id)) || (await this.asksYou(id)) || !(await this.atRest(id)) || !this.free(id)) continue; // something may have come in meanwhile
+        if (!(await this.kept(id)) || (await this.said(id)).questions.length || !(await this.atRest(id)) || !this.free(id)) continue; // something may have come in meanwhile
         const { thread } = fleet.locate(id);
         const r = await this.remove(id);
         const title = name ?? thread.id;
