@@ -149,7 +149,7 @@ test('the orchestrator keeps files for your next message, typed or spoken, and g
   fs.mkdirSync(brainDir);
   const machine = { id: 'local', kind: 'local', label: 'here' };
   const settings = { get: () => ({ language: 'en', orchestrator: {} }) };
-  const o = new Orchestrator({ settings, fleet: { get: () => machine, list: () => [], sessions: () => [], asks: () => [] }, tasks: {}, attachments: store });
+  const o = new Orchestrator({ settings, fleet: { get: () => machine, list: () => [], sessions: () => [], asks: () => [] }, tasks: { items: [] }, attachments: store });
   o.brain.ensure = async () => ({ machine, dir: brainDir });
   const turns = [];
   o.runTurn = async (item) => turns.push(item);
@@ -203,13 +203,14 @@ test('a task with attachments copies the files to the agent and names them in it
   const tasks = { create: (t) => ({ id: 't1', ...t }), drop() {} };
   const settings = { get: () => ({ orchestrator: { confirmDangerous: true } }) };
   const runner = new ToolRunner({ fleet, tasks, settings, attachments: store, confirm: async () => true });
-  const res = await runner.run('send_message', { thread: 'api', prompt: 'Implement the spec.', attachments: [spec.id] });
+  const res = await runner.run('work', { thread: 'api', prompt: 'Implement the spec.', attachments: [spec.id] });
   assert.equal(res.ok, true, res.text);
   const where = path.join(project, '.vicar', 'attachments', `${spec.id.slice(0, 6)}-spec.md`);
   assert.equal(prompts[0].method, 'thread.send');
-  assert.equal(prompts[0].text, `Implement the spec.\n\nAttached file:\n- ${where}`);
+  assert.match(prompts[0].text, /^Implement the spec\.\n\n\[Vicar\] /);
+  assert.ok(prompts[0].text.endsWith(`\n\nAttached file:\n- ${where}`), prompts[0].text);
   assert.ok(res.text.includes('spec.md'));
-  const missing = await runner.run('send_message', { thread: 'api', prompt: 'x', attachments: ['aaaaaaaaaaaa'] });
+  const missing = await runner.run('work', { thread: 'api', prompt: 'x', attachments: ['aaaaaaaaaaaa'] });
   assert.equal(missing.ok, false);
   assert.match(missing.text, /no longer there/);
 });

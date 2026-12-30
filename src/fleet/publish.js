@@ -1,6 +1,6 @@
 // From a branch to a pull request: what is on it that its base does not have,
 // pushing it, and opening the pull request. Here pushing happens only on your
-// own click (Ultra's is in autopush.js), never by force, and only the commit
+// own click (merged work goes through autopush.js), never by force, and only the commit
 // you were shown. Vicar keeps no token for this: git pushes as it does in your
 // terminal, the pull request comes from `gh` where that is signed in, else
 // from the provider's own page.
@@ -12,7 +12,7 @@ import { GIT, MARK, SAFE_GIT, askGit, inGit, lookOnly } from './changes.js';
 const MAX_DIFF = 400_000; // bytes
 const DIFF = '--no-ext-diff --no-textconv --no-color --ignore-submodules=dirty -M';
 const PUSH_MS = 300_000;
-export const GH = 'export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 NO_COLOR=1 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"';
+const GH = 'export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 NO_COLOR=1 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"';
 
 /** `from`: the branch a copy was made from, the first choice to compare with. */
 export function branchScript(dir, { from = '', diff = false } = {}) {

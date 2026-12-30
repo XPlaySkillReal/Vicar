@@ -18,7 +18,8 @@ export const paths = {
   transcript: path.join(DATA_DIR, 'transcript.json'),
   schedules: path.join(DATA_DIR, 'schedules.json'),
   plans: path.join(DATA_DIR, 'plans.json'),
-  jobs: path.join(DATA_DIR, 'jobs.json'),
+  jobs: path.join(DATA_DIR, 'jobs.json'), // of versions before the gate (orchestrator/takeover.js)
+  tidy: path.join(DATA_DIR, 'tidy.json'),
   heard: path.join(DATA_DIR, 'heard.json'),
   audit: path.join(DATA_DIR, 'audit.jsonl'),
   notify: path.join(DATA_DIR, 'notify.json'),
@@ -58,11 +59,12 @@ export const DEFAULT_SETTINGS = {
     models: {},
     language: 'English',
     confirmDangerous: true,
-    // Ultra: it carries jobs through to a checked result by itself (supervisor.js).
-    ultra: false,
-    // With Ultra on, finished sessions are deleted after so many hours without
-    // anything new (tidy.js); 0 = never.
-    tidyHours: 24,
+    // The look at what an agent changed (gate.js), one call of Claude Code:
+    // small (Haiku) | medium (Sonnet) | off
+    look: 'small',
+    // Finished sessions are deleted after so many hours without anything new
+    // (tidy.js); 0 = never.
+    tidyHours: 0,
   },
   sessions: {
     // Agents the orchestrator starts for you, unless you name something else.
@@ -107,10 +109,8 @@ export const DEFAULT_SETTINGS = {
   notifications: {
     announceDone: true,
     announceBlocked: true,
-    // Who tells you what the agents did and ask: the orchestrator, so you
-    // talk only to it (all = every agent; tasks = only tasks it handed out),
-    // or off = a short notice, no model involved.
-    report: 'all',
+    // Also spoken: agents you gave their task yourself.
+    speakUntracked: true,
     // Quiet hours (web/js/quiet.js), in the time zone of the browser that set them.
     // urgent: questions that wait for you still come through.
     quiet: { enabled: false, from: '22:00', to: '07:00', urgent: true, zone: '' },
@@ -226,12 +226,16 @@ function migrate(saved) {
     saved = { ...saved, orchestrator: { ...rest, ...(rest.agent && rest.agent !== 'auto' && !AGENT_IDS.includes(rest.agent) ? { agent: 'auto' } : {}) } };
   }
   if (saved?.sessions?.agent && !AGENT_IDS.includes(saved.sessions.agent)) saved = { ...saved, sessions: { ...saved.sessions, agent: '' } };
-  // `summarize` became `report`, and the orchestrator reports every agent
-  // unless reports were turned off.
+  // Who reports was a choice (`summarize`, then `report`). Now Vicar tells it itself.
   const n = saved?.notifications;
-  if (isObject(n) && 'summarize' in n) {
-    const { summarize, ...rest } = n;
-    saved = { ...saved, notifications: { report: summarize === 'off' ? 'off' : 'all', ...rest } };
+  if (isObject(n) && ('summarize' in n || 'report' in n)) {
+    const { summarize, report = summarize === 'off' ? 'off' : 'all', ...rest } = n;
+    saved = { ...saved, notifications: { speakUntracked: report === 'all', ...rest } };
+  }
+  // Only Ultra deleted finished sessions: nobody's go because of an update.
+  if (isObject(saved?.orchestrator) && 'ultra' in saved.orchestrator) {
+    const { ultra, tidyHours = 24, ...rest } = saved.orchestrator;
+    saved = { ...saved, orchestrator: { ...rest, tidyHours: ultra ? tidyHours : 0 } };
   }
   // The voice engine was named after its English model.
   if (saved?.voice?.tts?.engine === 'kokoro') saved = { ...saved, voice: { ...saved.voice, tts: { ...saved.voice.tts, engine: 'server' } } };

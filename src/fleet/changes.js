@@ -156,6 +156,66 @@ export async function discardFile(machine, dir, { path, seen }) {
   return { ok: true };
 }
 
+// --- a state of the files, and what led to it (orchestrator/gate.js) -----------------
+
+/** The files as they are now, new ones included, as a tree of git; null where there is no repository. Nothing of the project's own index is touched. */
+export async function snapshot(machine, dir) {
+  try {
+    const out = await ask(
+      machine,
+      dir,
+      [
+        ...lookOnly(dir),
+        `own=$(mktemp) || exit 7; trap 'rm -f "$own" "$own.lock"' EXIT`,
+        // With its time (-p): by it git knows which files may have changed in the same second unnoticed, and reads those.
+        `cp -p "$(${GIT} rev-parse --git-path index)" "$own" 2>/dev/null || rm -f "$own"`,
+        `GIT_INDEX_FILE=$own ${SAFE_GIT} add -A -- . >/dev/null 2>&1 || exit 7`,
+        `tree=$(GIT_INDEX_FILE=$own ${GIT} write-tree) || exit 7`,
+        `printf '%s\\036%s\\036%s\\036%s\\036%s' "$r" "$(${GIT} rev-parse -q --verify HEAD)" "$(${GIT} symbolic-ref --short -q HEAD)" "$tree" "$(${GIT} rev-parse -q --verify 'HEAD^{tree}')"`,
+      ].join('\n'),
+      60_000,
+    );
+    const [root, head, branch, tree, headTree] = out.split(MARK);
+    return { root, head: head || null, branch: branch || null, tree, clean: tree === headTree };
+  } catch (err) {
+    if (err.exitCode === 4 || err.exitCode === 5) return null;
+    throw err;
+  }
+}
+
+export const sameStamp = (a, b) => (a?.head ?? null) === (b?.head ?? null) && (a?.tree ?? null) === (b?.tree ?? null);
+
+const HASH = /^[0-9a-f]{40,64}$/;
+
+/**
+ * What the work in `dir` changed up to the state `now` (snapshot): { base, files: [{ path, state, add, del }], diff, truncated }.
+ * It began where it left the first of `from` that is there: a branch or commit;
+ * none of them: only what is not committed.
+ */
+export async function readWork(machine, dir, now, from) {
+  if (!HASH.test(now.tree) || !HASH.test(now.head)) throw new Error('Not a state of the project.');
+  const out = await ask(
+    machine,
+    dir,
+    [
+      ...lookOnly(dir),
+      `b=; for f in ${from.map(shQuote).join(' ')} ${now.head}; do [ -n "$b" ] || b=$(${GIT} merge-base "$f" ${now.head} 2>/dev/null); done`,
+      '[ -n "$b" ] || exit 7',
+      'printf %s "$b"',
+      ...['--no-renames --name-status -z', '--no-renames --numstat -z'].map((how) => `printf '\\036'; ${SAFE_GIT} diff ${DIFF} ${how} "$b" ${now.tree} --`),
+      `printf '\\036'; ${SAFE_GIT} diff ${DIFF} "$b" ${now.tree} -- | head -c ${MAX_DIFF + 1}`,
+      'exit 0',
+    ].join('\n'),
+    60_000,
+  );
+  const [base, names, counts, ...rest] = out.split(MARK);
+  const count = new Map(counts.split('\0').filter(Boolean).map((l) => l.split('\t')).map(([add, del, ...p]) => [p.join('\t'), { add: Number(add) || 0, del: Number(del) || 0 }]));
+  const parts = names.split('\0');
+  const files = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) files.push({ state: { A: 'new', D: 'deleted' }[parts[i][0]] ?? 'changed', path: parts[i + 1], ...count.get(parts[i + 1]) });
+  return { base, files, ...cut(rest.join(MARK)) };
+}
+
 // --- for worktrees.js and overlap.js -------------------------------------------------
 
 export { act as inGit, ask as askGit, inRepo, lookOnly, GIT, SAFE_GIT, MARK };

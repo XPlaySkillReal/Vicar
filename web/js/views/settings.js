@@ -513,15 +513,22 @@ class SettingsModal {
         h('div.field', h('label', { for: 'or-lang' }, tr('Reply language')), h('input.input#or-lang', { value: o.language ?? '', placeholder: 'English', onchange: (ev) => save({ language: ev.target.value }) }), h('span.hint', tr('Pick a voice that speaks it, too.'))),
       ),
       loading ? h('p.hint', tr('Checking which agents are installed…')) : usable.length ? null : h('div.callout.warn', tr('No coding agent found there. Install one (Claude Code, Codex, Antigravity or OpenCode) and sign in.')),
-      h('label.switch', h('input', { type: 'checkbox', checked: Boolean(o.ultra), onchange: (ev) => save({ ultra: ev.target.checked }) }), tr('Ultra: carries jobs through to a checked result by itself')),
-      h('p.hint', tr('It cuts your request into parts, starts agents in copies of the project, answers them, runs the tests and has another agent review everything. What passed is merged, pushed and deployed without asking, after a look for private data and only the way the project has for it. You are asked where no way is clear and for whatever cannot be undone. “Do not deploy” in your request is enough to prevent it. This uses clearly more of your agents’ limits.')),
       h(
-        'div.field',
-        h('label', { for: 'or-tidy' }, tr('Ultra deletes finished sessions')),
-        select('or-tidy', String(o.tidyHours ?? 24), [['0', tr('Never')], ['6', tr('after {n} hours', { n: 6 })], ['24', tr('after {n} hours', { n: 24 })], ['72', tr('after {n} days', { n: 3 })], ['168', tr('after {n} days', { n: 7 })]], (v) => save({ tidyHours: Number(v) })),
-        h('span.hint', tr('Counted from when something last happened in it. Never one that still works, waits or failed, that something is planned for, whose last answer asks you something, that you have neither read nor put aside, or whose changes are not committed and merged. “Ultra: hands off” in a thread’s menu keeps it.')),
+        'div.grid2',
+        h(
+          'div.field',
+          h('label', { for: 'or-look' }, tr('One look at finished work')),
+          select('or-look', o.look, [['small', tr('Small model (Haiku)')], ['medium', tr('Medium model (Sonnet)')], ['off', tr('Off')]], (v) => save({ look: v })),
+          h('span.hint', tr('After the project’s checks a model reads the changes once and looks for mistakes, for about 28,000 tokens. It runs with your Claude account, also for work of other agents. Changes with credentials in them are not sent.')),
+        ),
+        h(
+          'div.field',
+          h('label', { for: 'or-tidy' }, tr('Delete finished sessions')),
+          select('or-tidy', String(o.tidyHours), [['0', tr('Never')], ['6', tr('after {n} hours', { n: 6 })], ['24', tr('after {n} hours', { n: 24 })], ['72', tr('after {n} days', { n: 3 })], ['168', tr('after {n} days', { n: 7 })]], (v) => save({ tidyHours: Number(v) })),
+          h('span.hint', tr('Counted from when something last happened in it. Never one that still works, waits or failed, that something is planned for, whose last answer asks you something, that you have neither read nor put aside, or whose changes are not committed and merged.')),
+        ),
       ),
-      h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (deleting threads, allowing what agents ask for, running commands)')),
+      h('label.switch', h('input', { type: 'checkbox', checked: o.confirmDangerous, onchange: (ev) => save({ confirmDangerous: ev.target.checked }) }), tr('Ask before risky actions (pushing, deploying, deleting threads, running commands)')),
       h('div.row', { style: { marginTop: '16px' } }, h('button.btn', { type: 'button', onclick: () => post('/api/conversation/new', {}).then(() => toast(tr('The next message starts a new conversation.'), { timeout: 2500 }), toastError) }, icon('refresh'), tr('New conversation')), h('span.hint', tr('Memory is kept.'))),
     ];
   }
@@ -977,18 +984,7 @@ class SettingsModal {
     return [
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceBlocked, onchange: (ev) => save({ announceBlocked: ev.target.checked }) }), tr('Tell me when an agent needs my input')),
       h('label.switch', h('input', { type: 'checkbox', checked: n.announceDone, onchange: (ev) => save({ announceDone: ev.target.checked }) }), tr('Tell me when an agent finishes')),
-      h('div.field', { style: { marginTop: '16px' } }, h('label', tr('Who tells you')),
-        h(
-          'div.choice-list',
-          [
-            ['all', 'Vicar, for every agent', 'Vicar reads what each agent did or asks, tells you, and thinks along: what came out, what went wrong, what comes next. You only talk to Vicar. Recommended.'],
-            ['tasks', 'Vicar, for tasks I gave through Vicar', 'Agents you started yourself only get a short notice. Uses fewer tokens.'],
-            ['off', 'Only short notices', 'No model involved: "Claude is done", and questions read out as they are.'],
-          ].map(([id, t, d]) =>
-            h('button.choice' + (n.report === id ? '.on' : ''), { type: 'button', onclick: () => save({ report: id }) }, h('input', { type: 'radio', checked: n.report === id, tabindex: -1, 'aria-hidden': 'true' }), h('div', h('div.t', tr(t)), h('div.d', tr(d)))),
-          ),
-        ),
-      ),
+      h('label.switch', h('input', { type: 'checkbox', checked: n.speakUntracked, onchange: (ev) => save({ speakUntracked: ev.target.checked }) }), tr('Also say it aloud for agents I started myself')),
       inApp
         ? null
         : h(

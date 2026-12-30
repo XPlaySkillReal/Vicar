@@ -15,10 +15,11 @@ import { ChangesPane, TurnChanges } from './changes.js';
 import { Composer } from './composer.js';
 import { askDeleteThread, askRenameThread } from './thread-dialogs.js';
 import { ItemList, todoList } from './items.js';
-import { handsOff } from './jobs.js';
 import { modelPicker, modePicker, planToggle } from './pickers.js';
 import { agentBadge, meter, tokensText } from './parts.js';
+import { resultCard } from './result-card.js';
 import { threadLimits } from './limit-cards.js';
+import { resultsOf } from '../results.js';
 import { tr } from '../i18n.js';
 
 const url = (id, what = '') => `/api/threads/${encodeURIComponent(id)}${what}`;
@@ -54,7 +55,8 @@ export class ThreadView {
     this.list = new ItemList({ cwd: t?.cwd, act: actions(id, this) });
     this.older = h('button.btn.small.older', { type: 'button', hidden: true, onclick: () => this.loadOlder() }, tr('Show earlier messages'));
     this.status = h('div.live-status', { hidden: true, 'aria-live': 'polite' });
-    this.scroller = h('div.chat', { onscroll: () => this.scrolled() }, h('div.chat-inner', this.older, this.list.el, this.status));
+    this.result = h('div.thread-result');
+    this.scroller = h('div.chat', { onscroll: () => this.scrolled() }, h('div.chat-inner', this.older, this.list.el, this.result, this.status));
     this.jump = h('button.jump', { type: 'button', hidden: true, onclick: () => this.toEnd(true) }, icon('chevron'), tr('Latest'));
     this.queue = h('div.queue', { hidden: true });
     this.list.onBefore = () => (this.stuck = this.atEnd());
@@ -87,6 +89,7 @@ export class ThreadView {
 
     this.unsubs = [
       on('fleet', () => this.render()),
+      on('tasks', () => this.renderResult()),
       on('usage', () => this.renderSide()),
       on('threadItems', (_v, msg) => msg.thread === id && this.receive(msg)),
       on('rewatch', () => this.watch()),
@@ -225,6 +228,7 @@ export class ThreadView {
     if (!document.hidden && t.unread) this.ctx.socket.send({ type: 'seen', id: this.id });
     this.renderBar(t);
     this.renderQueue(t);
+    this.renderResult();
     this.renderSide();
     this.renderStatus();
     this.model.update();
@@ -234,6 +238,18 @@ export class ThreadView {
     const [ask] = t.asks;
     this.composer.input.placeholder = ask ? (ask.kind === 'approval' ? tr('Deny and say why, or answer above') : tr('Your answer')) : t.status === 'working' ? tr('Add something; it waits until the agent is done') : t.asks.length ? '' : tr('Ask {agent} for changes', { agent: agentName(t.agent) });
     this.composer.setWorking(t.status !== 'idle');
+  }
+
+  /** What became of its work, below the last answer: only once its agent is through. */
+  renderResult() {
+    const [r] = resultsOf(state.tasks.filter((x) => x.sessionId === this.id), findThread);
+    const shown = r && r.thread.status === 'idle' && (r.task.gate || r.task.land) && (r.task.gate?.step || r.task.gate?.files !== 0) ? r : null;
+    const sig = JSON.stringify(shown && [shown.state, shown.task]);
+    if (sig === this.resultSig) return;
+    this.resultSig = sig;
+    const near = this.atEnd();
+    clear(this.result, shown ? resultCard(shown) : null);
+    if (near) this.toEnd();
   }
 
   renderBar(t) {
@@ -267,7 +283,7 @@ export class ThreadView {
           menuItem({ label: tr('When it is done…'), icon: 'branch', run: () => (close(), import('./automations.js').then((m) => m.askChain({ thread: this.id }))) }),
           menuItem({ label: tr('Project commands'), icon: 'terminal', run: () => (close(), askActions(this.id)) }),
           menuItem({ label: tr('Compact the context'), icon: 'archive', disabled: t.status !== 'idle' || !t.session, run: () => (close(), call('/compact')) }),
-          state.ultra.on ? menuItem({ label: tr('Ultra: hands off'), note: tr('It neither checks, answers nor deletes here'), icon: 'shield', on: state.ultra.off.includes(this.id), run: () => (close(), handsOff(this.id, !state.ultra.off.includes(this.id))) }) : null,
+          menuItem({ label: tr('Look at it now'), note: tr('Runs the checks, and a small model looks at the changes'), icon: 'search', disabled: t.status !== 'idle', run: () => (close(), call('/check')) }),
           menuLine(),
           menuItem({ label: tr('Delete thread'), icon: 'trash', danger: true, run: () => (close(), askDeleteThread(this.id)) }),
         ],

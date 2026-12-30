@@ -1326,11 +1326,6 @@ div.step,
   color: var(--text-faint);
 }
 
-/* the tick of a checked part, not the arrow at the end */
-.job-card .agent-row > .icon:first-child {
-  rotate: none;
-}
-
 .agent-row > .dot,
 .agent-row > .spin {
   margin: 0 3px;
@@ -1887,6 +1882,12 @@ div.step,
   min-width: 0;
   display: grid;
   overflow-wrap: anywhere;
+}
+
+p.menu-note {
+  margin: 0;
+  padding: 4px 10px 8px;
+  max-width: 340px;
 }
 
 .menu-note {
@@ -4236,52 +4237,261 @@ details.set-more {
   }
 }
 
-/* Jobs of Ultra */
-.job-card {
+/* The result of a wish, with the orchestrator and in its thread */
+.result-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
-.job-card .card-head {
+.thread-result:not(:empty) {
+  margin: 18px 0 8px;
+}
+
+.result-card .card-head,
+.result-card .card-acts {
   margin: 0;
 }
 
-.job-title {
+.result-card.over {
+  gap: 4px;
+  padding-block: 10px;
+}
+
+.result-card p {
+  margin: 0;
+}
+
+.result-title {
   min-width: 0;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.job-need {
+.result-place {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-said {
+  overflow-wrap: anywhere;
+}
+
+.result-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.result-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--text-soft);
+  font-size: 13.5px;
+}
+
+.result-facts .add {
+  color: var(--st-done);
+}
+
+.result-facts .del {
+  color: var(--danger);
+}
+
+.result-point,
+.result-out > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.result-point .icon,
+.result-out > summary .icon:first-child {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  color: var(--st-blocked);
+}
+
+.result-point > span,
+.result-out > summary > span {
+  min-width: 0;
+}
+
+.result-out > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.result-out > summary .icon:last-child {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  color: var(--text-faint);
+}
+
+.result-out[open] > summary .icon:last-child {
+  rotate: 180deg;
+}
+
+.result-out .out,
+.result-ask .out {
+  max-height: 240px;
+  margin: 8px 0 0;
+  overflow: auto;
+}
+
+.result-ask {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
 }
 
-.job-need .out {
-  max-height: 260px;
-  overflow: auto;
+.result-ask .card-acts,
+.result-ask > p,
+.result-way {
+  margin-top: 10px;
 }
 
-.job-more {
-  overflow-wrap: anywhere;
+.result-ask > p {
+  font-size: 13px;
 }
 
-.job-more p {
-  margin: 0 0 8px;
-  white-space: pre-line;
+.result-way {
+  display: flex;
+  gap: 8px;
 }
 
-.job-more ul {
-  margin: 0 0 10px;
-  padding-left: 20px;
+.result-way .input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
 }
 
-.job-proof {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+/* Work, checks, look, landed */
+.stepper {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
 }
 
-.bad-text {
-  color: var(--danger);
+.stepper li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+}
+
+.stepper li + li::before {
+  content: '';
+  width: clamp(8px, 3vw, 28px);
+  height: 1px;
+  margin: 0 8px 0 4px;
+  background: var(--line-strong);
+}
+
+.step-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.step-mark .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.stepper .step-done,
+.stepper .step-now,
+.stepper .step-bad {
+  color: var(--text);
+}
+
+.step-done .step-mark {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--st-done) 18%, transparent);
+  color: var(--st-done);
+}
+
+.step-now .step-mark {
+  border-color: var(--accent);
+  border-right-color: transparent;
+  animation: spin 1s linear infinite;
+}
+
+.step-bad .step-mark {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--st-blocked) 20%, transparent);
+  color: var(--st-blocked);
+}
+
+/* In a row of the agents at work: the marks alone */
+.agent-row .stepper {
+  flex: none;
+}
+
+.agent-row .step-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.agent-row .stepper li + li::before {
+  width: 8px;
+  margin: 0 3px 0 -3px;
+}
+
+.agent-row .step-mark {
+  width: 14px;
+  height: 14px;
+  font-size: 9px;
+}
+
+.agent-row .step-mark .icon {
+  width: 10px;
+  height: 10px;
+  rotate: none;
+  color: inherit;
+}
+
+@media (max-width: 480px) {
+  .stepper {
+    font-size: 12px;
+  }
+
+  .result-place {
+    display: none;
+  }
+
+  .result-card .card-acts .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-now .step-mark {
+    animation: none;
+  }
 }

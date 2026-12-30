@@ -1,4 +1,4 @@
-// A plan an agent made waits for you: the orchestrator hears of it, however it came about.
+// A plan an agent made waits for you: you are told, however it came about.
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -6,22 +6,27 @@ import { cleanUp, dir, fakeWorld, startVicar, until } from './app-helpers.js';
 
 let world;
 let v;
-let told; // what the orchestrator was told: [text, options]
-let real;
+let orchestrator;
+let told = []; // what you were told of the threads: [{ session, title }]
 
 before(async () => {
   world = await fakeWorld();
+  const { Notifier } = await import('../src/notify.js');
+  const { send } = Notifier.prototype;
+  Notifier.prototype.send = function (what) {
+    if (what.session) told.push(what);
+    return send.call(this, what);
+  };
+  const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
+  const { start } = Orchestrator.prototype;
+  Orchestrator.prototype.start = function () {
+    orchestrator = this;
+    return start.call(this);
+  };
   v = await startVicar(world);
   await v.signIn();
-  const { Orchestrator } = await import('../src/orchestrator/orchestrator.js');
-  real = Orchestrator.prototype.notify;
-  // `now`: whether it still counted when it came, as an orchestrator with nothing to do looks at it.
-  Orchestrator.prototype.notify = function notify(text, o) {
-    told.push({ text: typeof text === 'function' ? text() : text, session: o.session, valid: o.valid, now: o.valid() });
-  };
 });
 after(async () => {
-  (await import('../src/orchestrator/orchestrator.js')).Orchestrator.prototype.notify = real;
   await v.stop();
   await cleanUp(world);
 });
@@ -33,36 +38,27 @@ const listed = async (id) => (await v.api('GET', '/api/bootstrap')).body.fleet.t
 
 for (const [how, plan] of [['started with plan mode', true], ['that plans unasked', false]]) {
   test(`a thread ${how}: its plan is told about, until you decide`, async () => {
-    told = [];
     const id = await world.thread({ plan, cwd: dir, text: 'plan' });
-    const t = await heard(id);
-    assert.match(t.text, /made a plan for its work, and it waits for approval[\s\S]*Its plan:\n> # Do it[\s\S]*implement_plan/);
-    assert.ok(t.text.includes(id));
-    assert.doesNotMatch(t.text, /finished/);
-    assert.equal(t.now, true);
+    assert.match((await heard(id)).title, /has a plan for you$/);
     const item = (await until(async () => (await listed(id))?.proposed)).id;
     await v.api('POST', `/api/threads/${encodeURIComponent(id)}/implement`, { item });
-    await until(() => !t.valid());
-    assert.match((await heard(id, 2)).text, /finished its work/);
+    await until(async () => !(await listed(id)).proposed);
+    assert.match((await heard(id, 2)).title, / is done$/);
   });
 }
 
 test('a plan made later, and one your answer changes', async () => {
-  told = [];
   const id = await world.thread({ cwd: dir, text: 'hello' });
-  assert.match((await heard(id)).text, /finished/);
+  assert.match((await heard(id)).title, / is done$/);
   await send(id, 'plan');
-  const first = await heard(id, 2);
-  assert.match(first.text, /made a plan/);
-  await send(id, 'plan it differently'); // no 15 s without news about a second plan
-  assert.match((await heard(id, 3)).text, /made a plan/);
-  assert.equal(first.valid(), false);
+  assert.match((await heard(id, 2)).title, /has a plan/);
+  await send(id, 'plan it differently');
+  assert.match((await heard(id, 3)).title, /has a plan/);
   await send(id, 'forget it');
   await until(async () => !(await listed(id)).proposed);
 });
 
 test('a message that waited since before the plan is no answer to it', async () => {
-  told = [];
   const id = await world.thread({ cwd: dir, text: 'hold' });
   const driver = await until(() => world.drivers.find((d) => `local/${d.thread.id}` === id && d.finish));
   await until(() => listed(id));
@@ -72,29 +68,33 @@ test('a message that waited since before the plan is no answer to it', async () 
   driver.finish();
   await until(() => world.got(id).includes('and this'));
   await until(async () => (await listed(id)).status !== 'working');
-  assert.match(about(id)[0].text, /made a plan/);
-  assert.equal(about(id)[0].valid(), true);
+  assert.match(about(id)[0].title, /has a plan/);
+  assert.ok((await listed(id)).proposed, 'it still waits');
 });
 
 test('a plan is told about while subagents still work', async () => {
-  told = [];
   const id = await world.thread({ cwd: dir, text: 'hold' });
   const driver = await until(() => world.drivers.find((d) => `local/${d.thread.id}` === id && d.finish));
   driver.thread.item({ id: 'bg', type: 'subagent', title: 'Look', status: 'running', background: true });
   driver.thread.proposePlan('# Do it');
   driver.finish();
-  assert.match((await heard(id)).text, /made a plan/);
+  assert.match((await heard(id)).title, /has a plan/);
 });
 
-test('a question reaches an orchestrator that has nothing to do', async () => {
-  told = [];
+test('a question is told about, and the plan of a wish comes with its text', async () => {
   const id = await world.thread({ cwd: dir, text: 'approve' });
-  assert.equal((await heard(id)).now, true);
+  assert.match((await heard(id)).title, /needs your answer/);
+  // One that the orchestrator gave out: in the conversation, to read there.
+  const wish = await world.thread({ cwd: dir, title: 'Wish' });
+  await until(() => listed(wish));
+  await orchestrator.runner.run('work', { thread: wish, prompt: 'plan it' }, { turnKind: 'user' });
+  const entry = await until(() => orchestrator.transcript.find((e) => /has a plan that waits/.test(e.text)));
+  assert.match(entry.text, /Wish[\s\S]*\n\n# Do it/);
+  assert.equal(orchestrator.queue.length, 0, 'and it costs no turn');
 });
 
-test('the snapshot, a list and a wait say that a plan waits', async () => {
+test('the snapshot and a look say that a plan waits', async () => {
   const { fleetContext, ToolRunner } = await import('../src/orchestrator/tools.js');
-  told = [];
   const id = await world.thread({ cwd: dir, title: 'Planner', text: 'plan' });
   await heard(id);
   const { Fleet } = await import('../src/fleet/fleet.js');
@@ -104,8 +104,8 @@ test('the snapshot, a list and a wait say that a plan waits', async () => {
     await until(() => fleet.get('local')?.status === 'online');
     assert.match(fleetContext(fleet), /"Planner".*its plan waits for approval/);
     const runner = new ToolRunner({ fleet, settings: { get: () => ({}) } });
-    const { text } = await runner.run('wait_for_thread', { thread: id }, { turnKind: 'user' });
-    assert.match(text, /^State: \w+, its plan waits for approval/);
+    const { text } = await runner.run('look', { thread: id }, { turnKind: 'user' });
+    assert.match(text, /its plan waits for approval/);
   } finally {
     fleet.stopAll();
   }

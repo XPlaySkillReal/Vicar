@@ -153,7 +153,7 @@ export class Sidebar {
 
   renderOrch() {
     const o = state.orchestrator ?? {};
-    const waits = o.confirms?.length || o.held || o.question;
+    const waits = o.confirms?.length || o.question;
     const on = state.view.kind === 'orchestrator';
     this.orch.classList.toggle('active', on);
     this.orch.setAttribute('aria-current', on ? 'page' : 'false');

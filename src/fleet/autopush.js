@@ -1,6 +1,5 @@
-// Pushing without your click, for Ultra (orchestrator/supervisor.js). It is the
-// same plain `git push` of one commit by its name as yours (publish.js), never
-// by force. What goes along with it is looked at first: whether every commit
+// Pushing what was merged (orchestrator/land.js): the same plain `git push` of
+// one commit by its name as from a thread's branch (publish.js), never by force. What goes along with it is looked at first: whether every commit
 // was checked, whether something private is in one (leaks.js), and whether the
 // push would set off a deployment. What to do then is not decided here.
 
@@ -62,9 +61,8 @@ export async function pushTarget(machine, dir, branch = '') {
  *   findings   something private; unread: what could not be looked into
  *   deploys    what a push would set off
  * `fresh`: the server was asked just now, so "not there" is certain.
- * @param {boolean} [o.only]  before a merge: only look for private data, and later commits on the server count as 'behind'
  */
-export async function preparePush(machine, dir, { head = null, branch = '', checked = [], only = false } = {}) {
+export async function preparePush(machine, dir, { head = null, branch = '', checked = [] } = {}) {
   const to = await pushTarget(machine, dir, branch);
   if (!to) return { state: 'none' };
   const rem = shQuote(to.remote);
@@ -105,12 +103,11 @@ export async function preparePush(machine, dir, { head = null, branch = '', chec
     const [file, text] = [f.slice(0, f.indexOf('\x1f')), f.slice(f.indexOf('\x1f') + 1)];
     if (HOSTED.includes(file) || text.endsWith('\x1f!') || deploysOnPush(file, text, name)) deploys.push(file);
   }
-  if (there === commit || (behind === 'contained' && !only)) return { ...base, state: 'pushed', there, deploys };
+  if (there === commit || behind === 'contained') return { ...base, state: 'pushed', there, deploys };
   if (behind) return { ...base, state: 'behind', there };
   const open = !(await isPrivate(machine, to.url));
   const { findings, unread } = await scanOutgoing(machine, dir, { head: commit, remote: to.remote, ref: there ? `refs/remotes/${to.remote}/${name}` : null, open });
-  const result = { ...base, state: 'ready', open, findings, unread, unchecked: [], deploys: only ? [] : deploys };
-  if (only) return result;
+  const result = { ...base, state: 'ready', open, findings, unread, unchecked: [], deploys };
   const fine = new Set(known.split('\n'));
   result.unchecked = commits.split('\n').filter(Boolean).filter((l) => !fine.has(l.split(' ', 1)[0])).map((l) => `${l.slice(0, 8)} ${l.slice(l.indexOf(' ') + 1)}`);
   return result;

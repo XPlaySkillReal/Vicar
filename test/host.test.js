@@ -21,7 +21,7 @@ const { serve } = await import('../host/src/server.js');
 const { titleFrom, PLAN_PREFIX, CONTINUE_TEXT } = await import('../host/src/thread.js');
 const { HostClient } = await import('../src/fleet/host-client.js');
 const gitOfHost = await import('../host/src/git.js');
-const gitOfCheck = await import('../src/orchestrator/verify.js');
+const gitOfCheck = await import('../src/fleet/changes.js');
 
 let n = 0;
 function world(name = `w${++n}`) {
@@ -193,7 +193,7 @@ test('what a turn changed is kept as a diff, without touching the repository', a
   host.close();
 });
 
-test('a change of the same size in the same second is seen, by the host and by the check of Ultra', async () => {
+test('a change of the same size in the same second is seen, by the host and by the check of a result', async () => {
   const { cwd } = world();
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd });
   const file = path.join(cwd, 'a.txt');

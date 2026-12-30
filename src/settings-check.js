@@ -4,6 +4,7 @@
 // a wrong value refuses the whole change.
 
 import { isAgent as isKnownKind } from './orchestrator/agents.js';
+import { LOOK_MODELS } from './orchestrator/gate.js';
 import { TIDY_HOURS } from './orchestrator/tidy.js';
 import { KROKO_VARIANTS } from './voice/kroko.js';
 import { httpError } from './http/http.js';
@@ -32,7 +33,7 @@ const FIELDS = {
     models: Object.assign(perKind(model), { message: model.message }),
     language: text(/^[\p{L}\p{M} ,()-]{0,40}$/u), // goes into the agent's instructions
     confirmDangerous: bool,
-    ultra: bool,
+    look: oneOf(...Object.keys(LOOK_MODELS)),
     tidyHours: oneOf(...TIDY_HOURS),
   },
   sessions: {
@@ -65,7 +66,6 @@ const FIELDS = {
     announceDone: bool,
     announceBlocked: bool,
     speakUntracked: bool,
-    report: oneOf('all', 'tasks', 'off'),
     quiet: says((v) => Boolean(quietPatch(v)), () => tr('Give quiet hours as times like 22:00.')),
   },
   memory: { enabled: bool, reflection: oneOf('auto', 'propose', 'off') },
@@ -103,13 +103,13 @@ export function checkSettings(patch, fields = FIELDS, at = '') {
 
 /**
  * Whether a change loosens what protects you: no more questions before risky
- * actions, full access for new threads, an orchestrator that acts by itself, your voice to another machine. A browser left
- * open, or a lost phone, must not be enough for it.
+ * actions, full access for new threads, your voice to another machine. A browser left open, or a lost phone, must not be
+ * enough for it.
  */
 export function loosens(patch, now) {
-  const { confirmDangerous, ultra } = patch.orchestrator ?? {};
+  const { confirmDangerous } = patch.orchestrator ?? {};
   const url = patch.voice?.stt?.krokoUrl;
   return Boolean(
-    (patch.sessions?.mode === 'full' && now.sessions.mode !== 'full') || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (ultra === true && !now.orchestrator.ultra) || (url && url !== now.voice.stt.krokoUrl),
+    (patch.sessions?.mode === 'full' && now.sessions.mode !== 'full') || (confirmDangerous === false && now.orchestrator.confirmDangerous) || (url && url !== now.voice.stt.krokoUrl),
   );
 }

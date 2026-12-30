@@ -43,7 +43,10 @@ const machine = {
   call: async (method, p) => {
     if (method === 'think') return think(p);
     if (promptFails) throw promptFails;
-    prompts.push(p);
+    // What Vicar adds to every task comes last; a command of the agent goes out alone.
+    const [, text, added] = /^([\s\S]*?)(\n\n\[Vicar\] Begin your last answer with one sentence in English [^\n]*)?$/.exec(p.text);
+    assert.equal(Boolean(added), !text.startsWith('/'), p.text);
+    prompts.push({ ...p, text });
     return { turn: 'r1' };
   },
 };
@@ -60,7 +63,7 @@ function setup() {
   const store = new SouffleurStore(path.join(dir, `s${n++}`));
   const souffleur = new Souffleur({ settings, store, engine: claudeEngine({ machine: () => machine, model: () => settings.get().souffleur.model }) });
   const tools = new ToolRunner({ fleet, settings, souffleur, tasks: new Tasks(path.join(dir, `t${n}.json`)), confirm: async () => true });
-  return { store, souffleur, tools, send: (text, hooks, thread = 'local/t1') => tools.run('send_message', { thread, prompt: text }, hooks) };
+  return { store, souffleur, tools, send: (text, hooks, thread = 'local/t1') => tools.run('work', { thread, prompt: text }, hooks) };
 }
 const TASK = 'fix the failing auth test in the backend repo and report back when done.';
 

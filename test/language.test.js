@@ -136,7 +136,7 @@ test('app in English, voice in German: shown in English, said in German, and "ja
 
   // What goes wrong in a turn, and Vicar's own words within one.
   const gone = 'The orchestrator agent is still busy after 15 minutes.';
-  const own = 'My cache is cold. Send it anyway, or start a new session?';
+  const own = 'It is still at work.';
   orchestrator.buildContent = () => '';
   orchestrator.placeFiles = async () => '';
   orchestrator.brain.ensure = async () => {};

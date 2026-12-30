@@ -41,6 +41,9 @@ const USUAL_NET = /^(?:192\.168\.0|10\.0\.0)\./; // what every manual writes
 const HOME = /(?<![\w.])(?:\/(?:home|Users)\/([\w.-]+)|\/root\/(?!\.)[\w-][\w.-]*|[A-Z]:\\Users\\([\w.-]+))/g;
 const NOBODY = /^(?:me|you|user|username|name|someone|example|runner|node|app|ubuntu|vscode|dev|alice|bob|jane|john|shared)$/i;
 
+/** Whether a file of that name usually holds secrets or data. */
+export const holdsSecrets = (file) => SECRET_FILE.test(file);
+
 const entropy = (s) => {
   const n = new Map();
   for (const c of s) n.set(c, (n.get(c) ?? 0) + 1);
