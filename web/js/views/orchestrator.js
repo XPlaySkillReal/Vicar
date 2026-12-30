@@ -34,6 +34,8 @@ const TOOL_LABELS = {
   interrupt_thread: 'Stopped an agent',
   settle_thread: 'Put a thread aside',
   delete_thread: 'Deleted a thread',
+  check_threads: 'Checked which sessions need something',
+  delete_finished: 'Deleted finished sessions',
   rename_thread: 'Renamed a thread',
   run_command: 'Ran a command',
   ask_user: 'Asked you',

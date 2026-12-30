@@ -46,6 +46,7 @@ const UNSAFE_RULE_PATTERNS = [
 export const LIMITS = {
   core: 220,
   note: 300,
+  title: 80,
   playbookTitle: 80,
   playbookWhen: 160,
   playbookSteps: 900,
@@ -90,11 +91,33 @@ const pairs = (w) => {
   return c.length < 3 ? [w] : c.slice(1).map((x, i) => c[i] + x);
 };
 
-const NEGATION = /(?<![\p{L}])(?:never|not?|don['’]?t|doesn['’]?t|cannot|can['’]?t|without|avoid|nie|niemals|nicht|kein\p{L}*|ohne)(?![\p{L}])/iu;
+const NEGATION = /(?<![\p{L}])(?:never|not?|(?:do|does|did|must|should|would|could|need|is|are|was|were|has|have|had|ca|wo|might|ought)n['’]?t|cannot|without|avoid|nobody|none|nothing|neither|nor|nowhere|nie|niemals|nicht|nichts|niemand\p{L}*|nirgends|weder|kein\p{L}*|ohne)(?![\p{L}])/iu;
 
 /** Two sayings that share their words but not their meaning: "push to main", "never push to main". */
 export function opposed(a, b) {
   return NEGATION.test(String(a ?? '')) !== NEGATION.test(String(b ?? ''));
+}
+
+// What a safeguard is about: private data and secrets, going public or live,
+// losing something, money, being asked first, checking. Deliberately broad: an
+// entry shown in full without need costs a few words, a safeguard cut down to
+// its title could be missed. No list of words finds them all, so it is only the
+// second look: memory.js shortens nothing that was not judged harmless as well.
+const GUARDED = [
+  /privat|privacy|confidential|vertraulich|personal (?:data|info|details)|personenbezogen|persönliche (?:daten|angaben)|secret|geheim|passw|credential|zugangsdat|token|schlüssel|\b(?:api|ssh|private)?[ _-]?keys?\b|secur|sicherheit|safe(?:ty|guard)|datenschutz|\bleak|\.env\b/iu,
+  /\bcommit|durchsuch|\bsearch(?:es|ed|ing)? (?:for|through)|\bscan|host ?nam|address|adress|\bIPs?\b|\b(?:real|full|echte\p{L}*|richtige\p{L}*) name|customer data|kundendaten|anonym/iu,
+  /public|publish|öffentlich|push(?!.to.talk)|\bmerg|\bforce|deploy|ausroll|\brelease|\bgo(?:es)? live\b|\blive (?:bring|stell|schalt|nehm|geh)|production|\bprod\b|produktiv|produktion/iu,
+  /delet|\bremov|\berase|\bwip(?:e|ing)\b|overwrit|\breset|\bdrop\b|lösch|entfern|überschreib|zurücksetz|backup|sicherung|restart|reboot|neustart|neu start|shut ?down|herunterfahr|\bkill/iu,
+  /\bpay|\bbuy|purchas|money|\bspend|bezahl|\bkauf|\bgeld|\bkosten/iu,
+  /\bask(?:s|ed|ing)?\b|permission|approv|confirm|consent|\b(?:nach|rück)?frag|erlaub|genehmig|bestätig|freigabe|freigeb|zustimm|absprach|rücksprach/iu,
+  /\bcheck|verif|\bmake sure|\bensure|careful|caution|warn|forbid|prohibit|prüf|kontrollier|sicherstell|vorsicht|verbot|verbiet|\btabu\b|untersag|unterlass|refrain|\ballowed|\bunless\b|es sei denn/iu,
+  /\b(?:d[aü]rf\p{L}*|(?:may|must|should|can) only|only (?:after|when|if|with|at|on|between|from|by)|nur (?:nach|wenn|mit|ab|am|um|zwischen|von|durch)|erst (?:nach|wenn|ab|am|um)|hands off|finger weg|stay away|leave (?:it |them )?alone|in ruhe)\b/iu,
+];
+
+/** An entry that guards something, or forbids: a title could lose exactly the word that matters. */
+export function safeguard(text) {
+  const t = String(text ?? '').normalize('NFC');
+  return NEGATION.test(t) || GUARDED.some((p) => p.test(t));
 }
 
 export function similarity(a, b) {
@@ -129,6 +152,7 @@ export function checkWrite({ kind, text, title, when, steps }) {
     return null;
   }
   if (!text?.trim()) return 'empty';
+  if ((title ?? '').length > LIMITS.title) return 'title too long';
   const max = kind === 'note' ? LIMITS.note : LIMITS.core;
   if (text.length > max) return `too long (max ${max} characters), state it more compactly`;
   return null;

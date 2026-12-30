@@ -6,18 +6,32 @@ The orchestrator should get better at working *for you*: your words for things, 
 
 | Tier | Examples | When the model sees it |
 |---|---|---|
-| **Preferences, rules and facts** | "Keep spoken answers short." "Use codex for database migrations." "'Shob' and 'Chop' mean the project shop." | At the start of a conversation, within a 2,400-character budget; changes as they happen; all of it again every 30 turns, because agents compact long conversations |
+| **Preferences, rules and facts** | "Keep spoken answers short." "Use codex for database migrations." "'Shob' and 'Chop' mean the project shop." | Their titles at the start of a conversation, the text via `recall`; safeguards always in full. Changes as they happen; all of it again every 30 turns, because agents compact long conversations |
 | **Projects** | `shop: ~/projects/shop on build (usually claude)` | Learned automatically from the folders of your threads. The most used few at the start of a conversation, plus any you mention |
 | **Playbooks** | "Release the blog: tests, build, tag, push, tell me the URL." | One index line each at the start of a conversation; full steps via `recall` |
-| **Notes** | "The staging server is called stage-2." | When your words touch them, or via `recall` |
+| **Notes** | "The staging server is called stage-2." | The title when your words touch them, the text via `recall` |
 | **Second brain** | "Backup server": how it is set up, why, how to restore | Only titles that fit your words, once per conversation; the text when it opens the note |
 | **Journal** | Every turn: what you said, the tools used, errors | Never directly; the review reads it and `recall` searches it, however old |
 
 The orchestrator also has three tools: `remember` (which it uses on its own, too), `recall` and `forget`.
 
+## Titles first, details on demand
+
+The `<vicar-memory>` block in front of a message (`contextBlock` in `src/memory/memory.js`) holds one line per entry:
+
+- **Only the title,** with the entry's id: `- m_ab12cd3: Shop: how releases are numbered`. `recall "m_ab12cd3"` gives the text, several ids in one call work too. The orchestrator is told to open what may bear on something before it does it.
+- **The whole text** of everything that guards something, or may (`mayGuard`). An entry is cut down to its title only when two looks agree that it is harmless:
+  1. *Somebody judged it so* (`full: false`): the orchestrator when it saves the entry, the review, or you. What nobody has judged is shown whole, which goes for every entry from before titles existed, in any language. `full: true` marks a safeguard; a model can set that mark but only you can take it away. When the text changes, the judgement "harmless" is void, also when it changes while a review is still thinking: what the review says about an entry counts only if the entry still reads as it did when the review read it.
+  2. *Code finds no sign of a safeguard* (`safeguard` in `gate.js`, English and German): prohibitions and limits, private data and secrets, names and addresses, committing, publishing, pushing and deploying, deleting, money, asking first, checking. The list is broad on purpose but cannot be complete, so it never shortens anything alone. It overrules the first look.
+- **The whole text** when it has at most 60 characters: it is its own title.
+
+The review judges what is still open, up to 40 entries each time, in *Automatic* mode only and never pinned entries. In the other modes, and for pinned ones, untick *Always show Vicar the whole text* when you edit an entry whose title is enough. When the review archives a safeguard, the entries it wrote or changed in the same go are marked as safeguards too, in case one took it in; when one of those changes was not saved, the safeguard stays.
+
+The title comes from whoever writes the entry: the orchestrator, the review, or you on the Memory page. For an entry without one it is the first sentence or first words. When the text changes and no new title comes with it, the old title is dropped. A title that says the contrary of its text ("push" for "never push") is not taken from a model.
+
 ## The second brain
 
-Preferences and facts are in every conversation, so they have to stay few. What is longer or seldom needed goes into notes (`src/memory/notes.js`): Markdown files in `data/notes`, one per subject, with `[[links]]` between them. The folder is a plain Obsidian vault; edits from outside count at once, and replaced or deleted notes stay in `.trash`.
+The titles of preferences and facts are in every conversation, so they have to stay few. What is longer or seldom needed goes into notes (`src/memory/notes.js`): Markdown files in `data/notes`, one per subject, with `[[links]]` between them. The folder is a plain Obsidian vault; edits from outside count at once, and replaced or deleted notes stay in `.trash`.
 
 - `vicar note "<title>" -` writes a note or adds to it, `--replace` rewrites it. Texts with secrets are refused.
 - `vicar recall "<words>"` answers with one line per hit. `recall "<title>"` opens a note, at most 2,500 characters at a time, and names what links to it; `recall "<title>#<heading>"` gives one section.
@@ -49,7 +63,7 @@ They are separate on purpose. Memory shapes how the *orchestrator* acts; the Sou
 
 ## Why it's built this way
 
-- **Small and always cheap.** The always-loaded part has a hard budget, so memory never makes every turn expensive.
+- **Small and always cheap.** Preferences, rules and facts share a budget of 2,400 characters, counted by their full texts; what is over it becomes a note, the least useful first. Pinned entries, safeguards and entries nobody has judged never do, even when they alone exceed it. Of the rest only titles are sent.
 - **A model judges, code checks.** Whether something is worth remembering takes understanding, so no word list decides it. But a model reflecting on conversations tends to invent lessons, so code checks the quotes and the gate, and new items are on trial.
 - **Inspectable and reversible.** Everything is plain JSON in `data/memory/`, every change is in the ledger, and nothing is hidden from the UI.
 

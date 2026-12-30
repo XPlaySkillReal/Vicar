@@ -146,9 +146,9 @@ export class MemoryView {
         h('h2', tr('When Vicar sees what')),
         h(
           'div.v-tiers',
-          tier('core', 'pin', live.filter(isCore).length, tr('Preferences, rules and facts'), tr('in every conversation')),
+          tier('core', 'pin', live.filter(isCore).length, tr('Preferences, rules and facts'), tr('titles in every conversation, what protects something in full')),
           tier('more', 'tasks', of('playbook'), tr('Playbooks'), tr('the title always, the steps when one fits')),
-          tier('more', 'file', of('note'), tr('Notes'), tr('when your words touch them')),
+          tier('more', 'file', of('note'), tr('Notes'), tr('the title when your words touch them')),
           tier('brain', 'brain', pages.length, tr('Second brain'), tr('only when Vicar opens one')),
           tier('projects', 'folder', projects.length, tr('Projects'), tr('the most used ones, and any you name')),
         ),
@@ -190,7 +190,7 @@ export class MemoryView {
   coreEl() {
     const live = this.data.items.filter((i) => isLive(i) && isCore(i));
     return [
-      h('p.v-lead', tr('Always in mind. Kept short on purpose, so every conversation stays cheap.')),
+      h('p.v-lead', tr('Always in mind, as titles: Vicar opens the text when it needs it. What protects something, such as private data, it always sees in full.')),
       this.budgetEl(),
       this.addForm(['preference', 'rule', 'fact']),
       live.length ? null : h('p.faint', tr('Nothing yet. Say “remember that I…” or correct Vicar, and it learns.')),
@@ -209,7 +209,7 @@ export class MemoryView {
     const list = (items) => (items.length ? h('div.v-list', items.map((i) => this.itemEl(i))) : h('p.faint', tr('None yet.')));
     return [
       h('div.section', h('h2', tr('Playbooks')), h('p', tr('Step-by-step workflows Vicar picked up. It knows their titles and looks up the steps when one fits.')), list(playbooks)),
-      h('div.section', h('h2', tr('Notes')), h('p', tr('Shown to Vicar when your words touch them.')), list(notes), this.addForm(['note'])),
+      h('div.section', h('h2', tr('Notes')), h('p', tr('Vicar sees the title when your words touch them, and opens the text when it needs it.')), list(notes), this.addForm(['note'])),
       this.archivedEl((i) => !isCore(i)),
     ];
   }
@@ -332,6 +332,7 @@ export class MemoryView {
         'div.body',
         h('div', saying(i)),
         i.kind === 'playbook' && i.when ? h('div.faint', { style: { fontSize: '13px' } }, tr('When: {when}', { when: i.when })) : null,
+        isLive(i) && i.inFull === false ? h('div.faint', { style: { fontSize: '13px' } }, tr('Title: {title}', { title: i.shownAs })) : null,
         i.kind === 'playbook' && i.steps ? h('div.v-steps', i.steps) : null,
         h('div.meta', meta),
       ),
@@ -458,7 +459,9 @@ export class MemoryView {
           when: h('input.input', { value: i.when ?? '' }),
           steps: h('textarea.input', { rows: 6 }, i.steps ?? ''),
         }
-      : { text: h('textarea.input', { rows: 3 }, i.text ?? '') };
+      : { text: h('textarea.input', { rows: 3 }, i.text ?? ''), title: h('input.input', { value: i.title ?? '', maxLength: 80, placeholder: i.shownAs ?? '' }) };
+    const full = isPb ? null : h('input', { type: 'checkbox', checked: i.guards || i.full !== false, disabled: i.guards });
+    const wasFull = full?.checked;
     const close = () => backdrop.remove();
     const backdrop = h(
       'div.modal-backdrop',
@@ -469,6 +472,7 @@ export class MemoryView {
           onsubmit: async (ev) => {
             ev.preventDefault();
             const body = Object.fromEntries(Object.entries(fields).map(([k, el]) => [k, el.value]));
+            if (full && full.checked !== wasFull) body.full = full.checked; // untouched: not judged
             try {
               await put(`/api/memory/${i.id}`, body);
             } catch (err) {
@@ -480,6 +484,7 @@ export class MemoryView {
         },
         h('h4', tr('Edit: {kind}', { kind: tr(KIND_LABEL[i.kind] ?? 'item') })),
         Object.entries(fields).map(([k, el]) => h('div.field', h('label', tr({ title: 'Title', when: 'When it applies', steps: 'Steps', text: 'Text' }[k])), el)),
+        full ? h('label.switch', full, tr('Always show Vicar the whole text')) : null,
         h('div.row', h('span.grow'), h('button.btn', { type: 'button', onclick: close }, tr('Cancel')), h('button.btn.primary', { type: 'submit' }, tr('Save'))),
       ),
     );

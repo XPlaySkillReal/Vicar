@@ -22,6 +22,7 @@ import { MERGE, asksFor, forbidden, wantsAgain, wantsAsIs, wantsDeploy, wantsMer
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
 const COMMAND_MS = 120_000;
+const LOOKS_AT_ONCE = 6; // sessions check_threads looks at side by side
 
 // --- helpers ----------------------------------------------------------------
 
@@ -221,6 +222,18 @@ export function itemText(i) {
     default:
       return '';
   }
+}
+
+/** The threads a call of delete_finished names, each once: { ref, why? }. */
+function finishedOnes({ threads = [], elsewhere = [] }) {
+  const out = new Map();
+  for (const ref of threads) out.set(String(ref), { ref: String(ref) });
+  for (const e of elsewhere) {
+    if (!e?.thread || !String(e.why ?? '').trim()) throw new Error('Each entry of elsewhere needs thread and why.');
+    out.set(String(e.thread), { ref: String(e.thread), why: String(e.why).trim() });
+  }
+  if (!out.size) throw new Error('Name the threads: threads or elsewhere.');
+  return [...out.values()];
 }
 
 // --- tool implementations ---------------------------------------------------
@@ -455,6 +468,65 @@ const IMPL = {
     return `Deleted ${labelOf(s)}. ${note}`.trim();
   },
 
+  async check_threads({ machine: ref }, { fleet, ultra }) {
+    const machine = ref ? fleet.findMachine(ref) : null;
+    if (ref && !machine) throw new Error(`Unknown machine "${ref}". Known: ${fleet.list().map((x) => x.label).join(', ')}`);
+    const sessions = fleet.sessions().filter((s) => !machine || s.machineId === machine.id);
+    const found = new Array(sessions.length);
+    let next = 0;
+    // A few at a time: each one asks git.
+    const work = async () => {
+      while (next < sessions.length) {
+        const i = next++;
+        found[i] = await ultra.tidy.review(sessions[i].id).catch((err) => ({ kind: 'kept', why: [`it could not be looked at: ${err.message}`], answer: '' }));
+      }
+    };
+    await Promise.all(Array.from({ length: LOOKS_AT_ONCE }, work));
+    const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
+    const end = (text, n) => (text.length > n ? `… ${text.slice(-n)}` : text);
+    const lines = (kind) =>
+      sessions.flatMap((s, i) => {
+        const { kind: k, why, answer } = found[i];
+        if (k !== kind) return [];
+        const last = s.updated ? ` | last change ${new Date(s.updated).toISOString().slice(0, 16)}` : '';
+        return [`- ${oneLine(threadLine(s))}${last}${why.length ? `\n  why: ${oneLine(why.join('; '))}` : ''}${answer && kind !== 'busy' ? `\n  > ${end(oneLine(answer), kind === 'finished' ? 200 : 400)}` : ''}`];
+      });
+    const parts = [
+      ['finished', 'Finished, and nothing would be lost'],
+      ['needs', 'Need something'],
+      ['kept', 'Kept'],
+      ['busy', 'At work, or going on by themselves'],
+    ].map(([kind, title]) => [title, lines(kind)]);
+    const away = fleet.list().filter((m) => (!machine || m === machine) && m.status !== 'online').map((m) => m.label);
+    if (away.length) parts.push([`Not looked at, since not connected: ${away.join(', ')}`, []]);
+    return parts.filter(([title, list]) => list.length || title.startsWith('Not looked')).map(([title, list]) => (list.length ? `${title} (${list.length}):\n${list.join('\n')}` : title)).join('\n\n') || 'No threads.';
+  },
+
+  async delete_finished(input, { fleet, ultra, confirmed }) {
+    const ultraOn = ultra.enabled;
+    const [gone, left, notes] = [[], [], []];
+    for (const { ref, why } of finishedOnes(input)) {
+      let label = ref;
+      try {
+        const { session: s } = fleet.resolve(ref);
+        label = `${s.name ?? s.id} (${s.id})`;
+        // Switched off meanwhile, nobody agreed to the rest.
+        if (ultraOn && !confirmed && !ultra.enabled) throw new Error('Ultra was switched off');
+        const reason = await ultra.tidy.remains(s.id, { asked: true, over: Boolean(why) });
+        if (reason) throw new Error(reason);
+        const note = worktreeNote(await ultra.tidy.remove(s.id));
+        ultra.note('tidy', { thread: s.id, title: s.name ?? s.id, folder: s.cwd, ...(why ? { why } : {}) });
+        gone.push({ label, title: `${s.name ?? s.id}${why ? ` (${flat(why, 120)})` : ''}` });
+        if (note) notes.push(`${label}: ${note}`);
+      } catch (err) {
+        left.push(`- ${label}: ${err.message}`);
+      }
+    }
+    // Said by Vicar itself, whatever the orchestrator writes.
+    if (gone.length) ultra.progress(tr('Finished sessions deleted ({n}): {titles}.', { n: gone.length, titles: gone.map((g) => g.title).join(', ') }));
+    return [gone.length ? `Deleted (${gone.length}): ${gone.map((g) => g.label).join(', ')}` : 'Nothing was deleted.', left.length ? `Not deleted (${left.length}):\n${left.join('\n')}` : '', ...notes].filter(Boolean).join('\n');
+  },
+
   async rename_thread({ thread, title }, { fleet }) {
     const { machine, session: s } = fleet.resolve(thread);
     await machine.call('thread.update', { thread: s.threadId, title });
@@ -480,9 +552,9 @@ const IMPL = {
     }
   },
 
-  async remember({ kind, text, title, when, steps }, { memory, turnKind }) {
+  async remember({ kind, text, title, when, steps, full }, { memory, turnKind }) {
     if (!memory) throw new Error('Memory is not available');
-    const res = memory.add({ kind, text, title, when, steps, actor: 'live', ...(turnKind === 'user' ? {} : { status: 'proposed' }) });
+    const res = memory.add({ kind, text, title, when, steps, full, actor: 'live', ...(turnKind === 'user' ? {} : { status: 'proposed' }) });
     if (res.error) throw new Error(res.error);
     // Learned from an agent's words, or against something pinned: the user decides.
     if (res.item.status === 'proposed') return `Proposed (${res.item.id}): it counts once the user approves it in Vicar under Memory.`;
@@ -706,7 +778,11 @@ function describeRisk(name, input, ctx) {
     case 'interrupt_thread':
       return { title: tr('Interrupt {label}', { label }), detail: tr('Stops the agent’s current turn.') };
     case 'delete_thread':
-      return { title: tr('Delete {label}', { label }), detail: [tr('Its conversation is deleted, too.'), ctx.ultra?.enabled ? tr('You are asked because it is not finished, or because not everything it changed is committed and merged for sure.') : ''].filter(Boolean).join(' ') };
+      return { title: tr('Delete {label}', { label }), detail: [tr('Its conversation is deleted, too.'), ctx.ultra?.enabled ? tr('You are asked because its last answer asks you something, because it is not finished, or because not everything it changed is committed and merged for sure.') : ''].filter(Boolean).join(' ') };
+    case 'delete_finished': {
+      const names = (safe(() => finishedOnes(input)) ?? []).map(({ ref, why }) => `${safe(() => labelOf(fleet.resolve(ref).session)) ?? ref}${why ? `: ${why}` : ''}`);
+      return { title: tr('Delete {n} finished sessions', { n: names.length }), detail: [...names, tr('Their conversations are deleted, too. One that is not finished, or whose changes are not committed and merged, stays.')].join('\n') };
+    }
     case 'automate': {
       const p = checkPlan(input, ctx);
       return { title: tr('Plan “{command}”, {when}', { command: tr(p.command), when: ctx.plans.when(p) }), detail: [p.who, p.what].filter(Boolean).join('\n') };

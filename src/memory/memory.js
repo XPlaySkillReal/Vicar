@@ -4,12 +4,13 @@
 // Tiers
 //   core       preferences, standing rules and facts (what your words mean,
 //              how your setup is). Small, capped, at the start of every
-//              conversation; changes follow as they happen.
+//              conversation; changes follow as they happen. Only titles, the
+//              text comes via `recall`; what guards something is said in full.
 //   atlas      projects: which folder on which machine, which agents you use
 //              there. Learned deterministically from the threads.
 //   playbooks  short procedures learned from experience. One index line each
 //              at the start of a conversation; the steps come via `recall`.
-//   notes      anything else worth keeping; shown when your words touch them.
+//   notes      anything else worth keeping; the title when your words touch them.
 //   journal    append-only record of every turn. Never injected; read by the
 //              review and searched by `recall`.
 //
@@ -23,7 +24,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, holdsList, readKept, writeFileAtomic } from '../config.js';
 import { randomToken } from '../crypto.js';
-import { checkWrite, matches, opposed, similarity, tokens } from './gate.js';
+import { checkWrite, matches, opposed, safeguard, similarity, tokens } from './gate.js';
 import { tr } from '../../web/js/i18n.js';
 
 const DIR = path.join(DATA_DIR, 'memory');
@@ -38,6 +39,8 @@ export const CORE_BUDGET = 2400; // characters of always-loaded preferences, rul
 const CORE_KINDS = new Set(['preference', 'rule', 'fact']);
 const REMIND_TURNS = 30; // a long conversation gets compacted: say the core again
 const MAX_BOOKS = 12; // playbooks in the index
+const SHORT = 60; // characters: a text up to this long is its own title
+const MAX_OPEN = 12; // entries one recall opens by id
 const DAY = 24 * 3600 * 1000;
 const ACTIVITY_DAYS = 36;
 
@@ -117,9 +120,12 @@ export class Memory extends EventEmitter {
 
   /**
    * Add a memory item after passing the gate. `actor` is user | live | reflection.
+   * `full`: true, it guards something: always say it in full; false, judged that
+   * the title is enough; left out, nobody has judged it, so it is said in full.
    * Returns { item } or { error }.
    */
-  add({ kind, text, title, when, steps, actor = 'live', evidence = [], status, replaces = null }) {
+  add({ kind, text, title, when, steps, full, actor = 'live', evidence = [], status, replaces = null }) {
+    title = titleFor({ kind, text, title }, actor);
     const reason = checkWrite({ kind, text, title, when, steps });
     if (reason) return { error: tr('Not saved: {reason}.', { reason: tr(reason) }) };
     const probe = kind === 'playbook' ? `${title} ${when ?? ''}` : text;
@@ -138,7 +144,7 @@ export class Memory extends EventEmitter {
       // Same idea already known: refresh it instead of adding a near-copy.
       // Said again by you, a proposal counts, unless it would replace something you pinned.
       const counts = dup.status === 'proposed' && actor !== 'reflection' && !this.items.some((i) => i.id === dup.replaces && i.pinned);
-      return this.update(dup.id, { ...(kind === 'playbook' ? { steps, when } : { text }), ...(counts ? { status: 'active' } : {}) }, { actor, reason: 'merged near-duplicate' });
+      return this.update(dup.id, { ...(kind === 'playbook' ? { steps, when } : { text, title: title ?? undefined, full }), ...(counts ? { status: 'active' } : {}) }, { actor, reason: 'merged near-duplicate' });
     }
     const now = Date.now();
     const item = {
@@ -150,6 +156,7 @@ export class Memory extends EventEmitter {
       steps: steps ?? null,
       status: status ?? (actor === 'reflection' ? 'candidate' : 'active'),
       pinned: false,
+      ...(this.items.find((i) => i.id === replaces)?.full === true ? { full: true } : typeof full === 'boolean' ? { full } : {}),
       source: actor,
       evidence,
       ...(replaces ? { replaces } : {}),
@@ -172,6 +179,14 @@ export class Memory extends EventEmitter {
     const item = this.items.find((i) => i.id === id);
     if (!item) return { error: tr('No such memory item.') };
     const next = { ...item, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) };
+    if (next.kind !== 'playbook') {
+      // A title stands for its text: new words without a new title have none.
+      if (patch.title === undefined && next.text !== item.text) next.title = null;
+      else if (patch.title !== undefined) next.title = titleFor(next, actor);
+      // So does the word that the title is enough. A mark goes only when you take it away.
+      if (typeof patch.full !== 'boolean') next.full = item.full === false && next.text !== item.text ? undefined : item.full;
+      if (item.full === true && actor !== 'user') next.full = true;
+    }
     if (patch.text !== undefined || patch.steps !== undefined || patch.title !== undefined || patch.when !== undefined) {
       const why = checkWrite(next);
       if (why) return { error: tr('Not saved: {reason}.', { reason: tr(why) }) };
@@ -189,6 +204,19 @@ export class Memory extends EventEmitter {
     this.saveItems();
     if (actor !== 'user') this.emit('learned', { item, actor, updated: true });
     return { item };
+  }
+
+  /** What the review says about an entry nobody has judged: its title, if it has none, and whether that is enough. */
+  entitle(id, title, full) {
+    const item = this.items.find((i) => i.id === id);
+    if (!item || !unjudged(item) || typeof full !== 'boolean') return false;
+    const named = item.title ?? titleFor({ ...item, title }, 'reflection');
+    if (!named || checkWrite({ ...item, title: named })) return false;
+    const before = structuredClone(item);
+    Object.assign(item, { title: named, full });
+    this.ledger({ actor: 'reflection', op: 'update', itemId: id, before, after: structuredClone(item), reason: full ? 'title added, always in full' : 'title added' });
+    this.saveItems();
+    return true;
   }
 
   archive(id, { actor = 'user', reason = null } = {}) {
@@ -226,12 +254,12 @@ export class Memory extends EventEmitter {
     return this.active().filter(isCore).reduce((s, i) => s + i.text.length + 3, 0);
   }
 
-  /** Keep the always-loaded core small: demote the weakest unpinned items to notes. */
+  /** Keep the always-loaded core small: demote the weakest unpinned items to notes, but none that guards something or may. */
   enforceCoreBudget() {
     const core = this.active().filter(isCore);
     let size = this.coreSize();
     if (size <= CORE_BUDGET) return;
-    const victims = core.filter((i) => !i.pinned).sort((a, b) => this.rank(a) - this.rank(b));
+    const victims = core.filter((i) => !i.pinned && !mayGuard(i)).sort((a, b) => this.rank(a) - this.rank(b));
     for (const v of victims) {
       if (size <= CORE_BUDGET) break;
       const before = structuredClone(v);
@@ -341,7 +369,8 @@ export class Memory extends EventEmitter {
    * Memory to put in front of a turn, or null. An item is said once per
    * conversation, again when it changed, and taken back when it is gone. The
    * core is repeated in long conversations, whose start the agent may have
-   * compacted away.
+   * compacted away. Entries come as titles with their id, for `recall`; short
+   * ones and those that guard something, or may, in full (saidInFull).
    */
   contextBlock(utterance, { fresh = false } = {}) {
     if (this.config.enabled === false) return null;
@@ -354,24 +383,30 @@ export class Memory extends EventEmitter {
     const live = this.active();
     const say = (i, line) => {
       lines.push(line);
-      conv.shown.set(i.id, sayingOf(i));
+      conv.shown.set(i.id, { saying: sayingOf(i), text: i.text, title: titleOf(i), full: saidInFull(i) });
       i.shown += 1;
     };
-    const news = (i) => conv.shown.get(i.id) !== sayingOf(i);
+    // Also when only the text behind a title changed: it may have been opened before.
+    // Said in full before, a title adds nothing.
+    const news = (i) => {
+      const old = conv.shown.get(i.id);
+      return !old || old.text !== i.text || (!old.full && (saidInFull(i) || old.title !== titleOf(i))) || (i.kind === 'playbook' && old.saying !== sayingOf(i));
+    };
 
     const gone = [...conv.shown].filter(([id]) => !live.some((i) => i.id === id));
     if (gone.length) {
       lines.push('No longer applies:');
-      for (const [id, text] of gone) {
-        lines.push(`- ${text}`);
+      for (const [id, { saying }] of gone) {
+        lines.push(`- ${saying}`);
         conv.shown.delete(id);
       }
     }
 
     const core = live.filter((i) => isCore(i) && (again || news(i)));
     if (core.length) {
-      lines.push(first || again ? 'What you know about the user (follow these):' : 'New or changed (follow these):');
-      for (const i of core) say(i, `- ${i.text}${i.status === 'candidate' ? ' (tentative)' : ''}`);
+      const how = core.every(saidInFull) ? 'follow these' : `follow these; ${ONLY_TITLES}`;
+      lines.push(first || again ? `What you know about the user (${how}):` : `New or changed (${how}):`);
+      for (const i of core) say(i, `- ${sayingOf(i)}${i.status === 'candidate' ? ' (tentative)' : ''}`);
     }
 
     // Projects: the most used few at conversation start, plus any the user names.
@@ -400,15 +435,15 @@ export class Memory extends EventEmitter {
 
     const notes = live
       .filter((i) => i.kind === 'note' && news(i))
-      .map((i) => ({ i, n: matches(utterance, i.text) }))
+      .map((i) => ({ i, n: matches(utterance, `${i.title ?? ''} ${i.text}`) }))
       .filter((x) => x.n >= 2)
       .sort((a, b) => b.n - a.n)
       .slice(0, 3);
     if (notes.length) {
-      lines.push('Notes that may matter here:');
+      lines.push(notes.every(({ i }) => saidInFull(i)) ? 'Notes that may matter here:' : `Notes that may matter here (${ONLY_TITLES}):`);
       for (const { i } of notes) {
         i.lastUsed = Date.now();
-        say(i, `- ${i.text}`);
+        say(i, `- ${sayingOf(i)}`);
       }
     }
 
@@ -420,9 +455,10 @@ export class Memory extends EventEmitter {
 
   recall(query) {
     const q = String(query ?? '').trim();
-    const byId = this.items.find((i) => i.id === q);
-    const hits = byId
-      ? [byId]
+    const ids = new Set(q.split(/[\s,;]+/));
+    const byId = this.items.filter((i) => ids.has(i.id)).slice(0, MAX_OPEN);
+    const hits = byId.length
+      ? byId
       : this.active()
           .map((i) => ({ i, n: matches(q, [i.text, i.title, i.when, i.steps].filter(Boolean).join(' ')) }))
           .filter((x) => x.n > 0)
@@ -433,8 +469,9 @@ export class Memory extends EventEmitter {
     for (const i of hits) {
       i.lastUsed = Date.now();
       this.inPlay.add(i.id);
-      if (i.kind === 'playbook') out.push(`[${i.id}] playbook "${i.title}"${i.when ? ` (when ${i.when})` : ''}:\n${i.steps}`);
-      else out.push(`[${i.id}] ${i.kind}: ${i.text}`);
+      const but = i.status === 'archived' ? ' (no longer applies)' : i.status === 'proposed' ? ' (only proposed, the user has not approved it)' : '';
+      if (i.kind === 'playbook') out.push(`[${i.id}] playbook "${i.title}"${i.when ? ` (when ${i.when})` : ''}${but}:\n${i.steps}`);
+      else out.push(`[${i.id}] ${i.kind}${but}: ${i.text}`);
     }
     const projects = this.projects
       .map((p) => ({ p, s: similarity(q, `${p.name} ${p.cwd} ${p.machine}`) }))
@@ -442,7 +479,7 @@ export class Memory extends EventEmitter {
       .sort((a, b) => b.s - a.s)
       .slice(0, 4);
     for (const { p } of projects) out.push(`project ${this.projectLine(p)}`);
-    if (!byId) out.push(...this.searchJournal(q));
+    if (!byId.length) out.push(...this.searchJournal(q));
     if (hits.length) this.saveItems();
     return out.length ? out.join('\n') : 'Nothing relevant in memory.';
   }
@@ -555,7 +592,7 @@ export class Memory extends EventEmitter {
 
   publicState() {
     return {
-      items: this.items.map((i) => ({ ...i, rank: Number(this.rank(i).toFixed(2)) })),
+      items: this.items.map((i) => ({ ...i, rank: Number(this.rank(i).toFixed(2)), ...(i.kind === 'playbook' ? {} : { inFull: saidInFull(i), guards: safeguard(i.text), shownAs: titleOf(i) }) })),
       projects: [...this.projects].sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0)).slice(0, 100),
       review: {
         waiting: this.unreviewed().filter((r) => r.kind === 'user').length,
@@ -572,8 +609,45 @@ export class Memory extends EventEmitter {
 
 const newConversation = () => ({ shown: new Map(), projects: new Set(), turns: 0 });
 
+const ONLY_TITLES = 'a line that starts with an id is only a title, recall the id before you do something it may bear on';
+
+/**
+ * Guards something, or nobody can say that it does not. Only what somebody
+ * judged harmless (`full: false`) and what shows no sign of a safeguard is not:
+ * a mistake of the one is caught by the other, and without a judgement nothing
+ * is held back.
+ */
+export const mayGuard = (i) => i.full !== false || safeguard(i.text);
+
+/** Said in full: what may guard something, and what is no longer than a title. */
+const saidInFull = (i) => i.kind === 'playbook' || i.text.length <= SHORT || mayGuard(i);
+
+/** Still to be judged by the review. What you pinned is yours to judge. */
+export const unjudged = (i) => i.kind !== 'playbook' && !i.pinned && typeof i.full !== 'boolean' && !safeguard(i.text);
+
+/** The title to keep for a new or changed entry, or null: then it is made from the text. */
+function titleFor({ kind, text, title }, actor) {
+  if (kind === 'playbook') return title;
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim();
+  // One that says the contrary of the text would be worse than none; you know what you write.
+  return !t || (actor !== 'user' && opposed(t, text)) ? null : t;
+}
+
+/** The title of an entry: its own, else its first sentence or, when that is too long, its first words. */
+export function titleOf(i) {
+  if (i.title || i.kind === 'playbook') return i.title;
+  const text = i.text.replace(/\s+/g, ' ').trim();
+  if (text.length <= SHORT) return text;
+  const head = text.slice(0, SHORT);
+  const sentence = [...text.slice(0, SHORT + 1).matchAll(/[.;!?](?=\s)/g)].map((m) => m.index).filter((at) => at >= SHORT / 3).at(-1);
+  if (sentence) return `${head.slice(0, sentence)} …`;
+  const space = text.slice(0, SHORT + 1).lastIndexOf(' ');
+  // Some scripts have no spaces; half of a surrogate pair is no character.
+  return `${(space >= SHORT / 3 ? head.slice(0, space) : head.replace(/[\ud800-\udbff]$/, '')).replace(/[\s,:–-]+$/u, '')} …`;
+}
+
 /** The one line that stands for an item in a conversation. */
-const sayingOf = (i) => (i.kind === 'playbook' ? `${i.title}${i.when ? ` (when ${i.when})` : ''}` : i.text);
+const sayingOf = (i) => (i.kind === 'playbook' ? `${i.title}${i.when ? ` (when ${i.when})` : ''}` : saidInFull(i) ? i.text : `${i.id}: ${titleOf(i)}`);
 
 /** The last `n` records of a JSON-lines file; none when it cannot be read. */
 function readJsonlTail(file, n) {

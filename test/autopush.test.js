@@ -18,7 +18,8 @@ const { findPrivate, readLog } = await import('../src/fleet/leaks.js');
 const { routineGit } = await import('../src/orchestrator/approvals.js');
 const { decide } = await import('../src/orchestrator/policy.js');
 const { forbidden, wantsPush } = await import('../src/orchestrator/words.js');
-const { Tidy, isFinished, plannedThreads } = await import('../src/orchestrator/tidy.js');
+const { Tidy, endsAsking, isFinished, questionsIn, plannedThreads } = await import('../src/orchestrator/tidy.js');
+const { Worktrees } = await import('../src/fleet/worktrees.js');
 const { LocalTransport } = await import('../src/fleet/transports.js');
 const transport = new LocalTransport();
 const machine = { id: 'local', label: 'here', exec: (script, { timeoutMs, input } = {}) => transport.exec(script, timeoutMs, input) };
@@ -305,7 +306,7 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
 
   const threads = new Map();
   const m = { ...machine, threads, call: async () => assert.fail('what the conversation shows is no proof') };
-  const jobs = { tidySince: old, touched: {}, off: new Set(), items: [], open: () => [], madeFor: () => null };
+  const jobs = { tidySince: old, touched: {}, off: new Set(), items: [], open: () => [], madeFor: () => null, closed: {} };
   const ultra = { enabled: true, jobs, tasks: { items: [] }, watched: () => false, settings: { get: () => ({ orchestrator: { tidyHours: 24 } }) }, worktrees: { of: () => null }, fleet: { locate: (id) => ({ machine: m, thread: threads.get(id) }) } };
   const tidy = new Tidy({ ultra, wait: 1000 });
   threads.set('t', { id: 't', ...rest });
@@ -321,9 +322,32 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   kept('you wrote there', () => (jobs.touched.t = now), () => delete jobs.touched.t);
   kept('planned', () => (tidy.planned = () => new Set(['t'])), () => (tidy.planned = () => new Set()));
   kept('not read', () => (threads.get('t').unread = true), () => (threads.get('t').unread = false));
-  kept('its job is open', () => (jobs.open = () => [{ items: [{ thread: 't', threads: [] }] }]), () => (jobs.open = () => []));
+  Object.assign(threads.get('t'), { unread: true, settled: true });
+  assert.equal(tidy.free('t'), true, 'put aside: it needs no reading');
+  Object.assign(threads.get('t'), { unread: false, settled: false });
+  kept('its job is open', () => (jobs.open = () => [{ title: 'x', needs: [], items: [{ thread: 't', threads: [], state: 'working' }] }]), () => (jobs.open = () => []));
   kept('Ultra off', () => (ultra.enabled = false), () => (ultra.enabled = true));
   kept('began just now', () => (jobs.tidySince = now), () => (jobs.tidySince = old));
+
+  // Stopped at a limit: it goes only when a job did its part with another agent, and nothing came since.
+  const queue = [{ id: 'u', source: 'limit' }];
+  Object.assign(threads.get('t'), { lastState: 'error', limitedUntil: now + 1e6, queue });
+  assert.equal(tidy.free('t'), false);
+  jobs.closed.t = { at: old + 1, stopped: false };
+  assert.equal(tidy.free('t'), false, 'its part was left out');
+  jobs.closed.t.done = true;
+  assert.equal(tidy.free('t'), true);
+  kept('a message of yours waits there', () => (threads.get('t').queue = [...queue, { id: 'v' }]), () => (threads.get('t').queue = queue));
+  kept('it went on after the job', () => (jobs.closed.t.at = old - 1), () => (jobs.closed.t.at = old + 1));
+  const { call } = m;
+  m.call = async () => ({ items: [{ type: 'text', text: 'Shall I do the rest?' }] });
+  const asked = async () => (await tidy.said('t')).questions;
+  assert.deepEqual(await asked(), ['Shall I do the rest?'], 'stopped, with its part done by another agent: that answers nothing');
+  Object.assign(threads.get('t'), { lastState: 'done', limitedUntil: null, queue: [] });
+  assert.deepEqual(await asked(), ['Shall I do the rest?'], 'nor does the job being done');
+  m.call = call;
+  jobs.closed = {};
+
   assert.deepEqual(plannedThreads({ plans: [{ run: { args: { thread: 'a' } } }, { done: { id: 'b' } }], schedules: [{ last: { session: 'c' } }], fleet: { resolve: () => assert.fail() } }), new Set(['a', 'b', 'c']));
 
   assert.equal(await tidy.kept('t'), true, 'committed on main');
@@ -333,8 +357,100 @@ test('only a session with nothing open and nothing to lose is deleted', async ()
   git(root, 'checkout', '-qb', 'side');
   commit(root, 'side.txt', 'x\n');
   assert.equal(await tidy.kept('t'), false, 'not merged');
+  git(root, 'checkout', '-q', 'main');
+  assert.equal(await tidy.kept('t'), true);
+  threads.get('t').branch = 'side';
+  assert.equal(await tidy.kept('t'), false, 'the branch it worked on, although another one is checked out now');
+  git(root, 'merge', '-q', 'side');
+  assert.equal(await tidy.kept('t'), true);
   threads.get('t').cwd = w;
   await assert.rejects(tidy.kept('t'), 'cannot be looked at');
+});
+
+test('whether an answer ends with a question', () => {
+  for (const t of ['Done. Shall I merge it?', 'Which one do you want?\n\n1. This\n2. That', '**Soll ich das auch umbauen?**', 'Is that fine? Else tell me.']) assert.equal(endsAsking(t), true, t);
+  for (const t of ['', 'Done.', 'The filter `a?b` works.', 'See https://example.com/x?y=1 for more', '```\nwhat?\n```\nDone.', `Why did it fail? ${'Because of this. '.repeat(60)}`]) assert.equal(endsAsking(t), false, t);
+});
+
+test('a question counts however much follows it', () => {
+  const long = 'This one keeps the format and needs a migration. '.repeat(6);
+  const options = `1. ${long}\n2. ${long}\n3. ${long}`;
+  for (const t of [`Done.\n\nWhich variant do you want?\n\n${options}`, `**Which variant do you want?** ${options}`, `Soll ich A oder B nehmen?\n${options}`, `Which one?\n\`\`\`js\na ? b : c\n\`\`\`\n${options}`, `\`\`\`\nnever closed\n\nWhich one? ${options}`, 'Shall I deploy to https://example.com?', '_Shall I go on?_', 'Shall I rename `a`?']) assert.equal(endsAsking(t), true, t);
+  for (const t of [options, `See https://example.com/x?y=1\n${options}`, `\`\`\`js\na ? b : c\n\`\`\`\n${options}`, `~~~\nwhat?\n~~~\n${options}`, 'It is `a ? b : c` now, and x?.y there.']) assert.equal(endsAsking(t), false, t);
+  assert.deepEqual(questionsIn(`Done. **Which variant do you want?**\n${options}\n- And when?`), ['Which variant do you want?', 'And when?']);
+});
+
+test('what an agent asked is open until somebody writes to it, also when it went on by itself', async () => {
+  let items = [];
+  const page = ({ limit, before }) => {
+    const end = before ? items.findIndex((i) => i.id === before) : items.length;
+    return { items: items.slice(Math.max(0, end - limit), end), more: end > limit };
+  };
+  const tidy = new Tidy({ ultra: { fleet: { locate: () => ({ machine: { call: async (_, p) => page(p) }, thread: { id: 't' } }) } } });
+  const asks = async (...list) => {
+    items = list.flat().map((i, n) => ({ id: `i${n}`, ...i }));
+    return (await tidy.said('t')).questions;
+  };
+  const [you, end] = [{ type: 'user', text: 'Why?' }, { type: 'turn' }];
+  const says = (text) => ({ type: 'text', text });
+  const tools = Array.from({ length: 150 }, () => ({ type: 'tool' }));
+  assert.deepEqual(await asks(you, says('Which one?'), end, says('The build is through.'), end), ['Which one?']);
+  assert.deepEqual(await asks(you, says('Which one?'), end, tools, says('The build is through.'), end), ['Which one?'], 'far back');
+  assert.deepEqual(await asks(you, says('Which one?'), end, you, says('Done.'), end), [], 'answered');
+  assert.deepEqual(await asks(you, says('Is it the cache?'), tools, says('It was.'), end), [], 'thinking aloud on the way');
+  // What Vicar's code sends by itself is no answer; what somebody wrote is.
+  for (const more of [{ source: 'orchestrator' }, { source: 'limit' }, { source: 'restart' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Fixed.'), end), ['Which one?'], more.source);
+  for (const more of [{ source: 'user' }, { source: 'orchestrator', show: 'The first.' }]) assert.deepEqual(await asks(you, says('Which one?'), end, { ...you, ...more }, says('Done.'), end), [], more.source);
+  // However the turns ended.
+  const auto = { ...you, source: 'orchestrator' };
+  for (const state of ['error', 'interrupted']) {
+    const cut = { type: 'turn', state };
+    assert.deepEqual(await asks(you, says('Which one?'), end, auto, cut, auto, tools, cut), ['Which one?'], `${state} later`);
+    assert.deepEqual(await asks(you, says('Which one?'), cut), ['Which one?'], `${state} right after it`);
+  }
+  // A card that was taken back is not answered, unless the same was asked again.
+  const card = (state, question = 'A or B?') => ({ type: 'ask', kind: 'question', state, title: question, questions: [{ question }] });
+  assert.deepEqual(await asks(you, card('withdrawn'), { type: 'turn', state: 'interrupted' }, auto, says('Done.'), end), ['A or B?']);
+  assert.deepEqual(await asks(you, card('withdrawn'), card('answered'), says('Done.'), end), []);
+  assert.deepEqual(await asks(you, { ...card('withdrawn'), kind: 'approval' }, says('Done.'), end), [], 'a permission is no question');
+});
+
+test('a copy somebody took away by hand counts by its branch', async () => {
+  const { root } = repo('byhand');
+  const copy = { machineId: 'local', root, path: `${root}-copy`, branch: 'vicar/x', base: 'main' };
+  git(root, 'branch', copy.branch);
+  const t = { id: 't', cwd: copy.path, copy: { path: copy.path } };
+  const tidy = new Tidy({ ultra: { worktrees: { of: () => copy, look: async () => null }, fleet: { locate: () => ({ machine, thread: t }) } } });
+  assert.equal(await tidy.atRisk('t'), null, 'merged');
+  git(root, 'checkout', '-q', copy.branch);
+  commit(root, 'x.txt', 'x\n');
+  git(root, 'checkout', '-q', 'main');
+  assert.match(await tidy.atRisk('t'), /vicar\/x are not merged/);
+  git(root, 'branch', '-D', copy.branch);
+  assert.match(await tidy.atRisk('t'), /its branch vicar\/x are gone/);
+});
+
+test('the branch the agent went on to counts too, whether its copy is there or not', async () => {
+  const { root } = repo('switched');
+  const copy = { machineId: 'local', root, path: `${root}-copy`, branch: 'vicar/x', base: git(root, 'rev-parse', 'HEAD').trim(), from: 'main' };
+  const t = { id: 't', cwd: copy.path, copy: { path: copy.path }, branch: 'feature/y' };
+  const worktrees = new Worktrees(path.join(dir, 'switched-copies.json'));
+  worktrees.of = () => copy;
+  const tidy = new Tidy({ ultra: { worktrees, fleet: { locate: () => ({ machine, thread: t }) } } });
+  git(root, 'worktree', 'add', '-qb', copy.branch, copy.path);
+  git(copy.path, 'checkout', '-qb', 'feature/y');
+  commit(copy.path, 'y.txt', 'y\n');
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/);
+  git(copy.path, 'checkout', '-q', copy.branch);
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/, 'another one is checked out now');
+  git(root, 'worktree', 'remove', copy.path);
+  assert.match(await tidy.atRisk('t'), /feature\/y are not merged/, 'removed by hand');
+  git(root, 'merge', '-q', 'feature/y');
+  assert.equal(await tidy.atRisk('t'), null, 'merged');
+  git(root, 'branch', '-d', 'feature/y');
+  assert.match(await tidy.atRisk('t'), /its branch feature\/y are gone/);
+  Object.assign(copy, { gone: true, ref: 'feature/y' });
+  assert.equal(await tidy.atRisk('t'), null, 'Vicar took it away after the merge');
 });
 
 test('only a plain "clean and merged" from git lets a session go', async () => {
@@ -394,10 +510,12 @@ test('finished sessions go by themselves after a while, said in the conversation
   play.worker = async ({ text, put: write }) => /write/.test(text) && write('open.txt', 'x\n');
   play.orchestrator = undefined;
   const make = async (title, text, more = {}) => (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'claude', title, text, ...more })).body.thread;
-  const [talk, off, copy] = [await make('Only talk', 'hello'), await make('Leave me', 'hello'), await make('Unmerged', 'write', { worktree: true })];
+  const [talk, off, copy, aside, question] = [await make('Only talk', 'hello'), await make('Leave me', 'hello'), await make('Unmerged', 'write', { worktree: true }), await make('Put aside', 'hello'), await make('Question', 'hello')];
   await v.api('POST', `/api/threads/${encodeURIComponent(off)}/ultra`, { off: true });
-  for (const id of [talk, off, copy]) {
+  for (const id of [talk, off, copy, aside, question]) {
     await until(() => world.get(id).summary().doneAt);
+    if (id === aside) await world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
+    if (id === question) world.get(id).item({ id: 'q', type: 'text', text: 'Shall I do the rest?' });
     await world.host.call('thread.seen', { thread: id.replace('local/', '') });
     world.get(id).meta.updated = 0; // as if ten idle minutes had passed: its process ends
     world.host.closeIdle();
@@ -411,7 +529,63 @@ test('finished sessions go by themselves after a while, said in the conversation
   assert.equal(has(talk), true, 'counts from when it was switched on');
   await until(() => !has(talk), 12_000);
   await until(() => told(/Tidied up: .*Only talk/));
-  assert.deepEqual([has(off), has(copy)], [true, true]);
-  assert.equal(await told(/Tidied up: .*(?:Leave me|Unmerged)/), false);
+  await until(() => !has(aside));
+  assert.deepEqual([has(off), has(copy), has(question)], [true, true, true]);
+  assert.equal(await told(/Tidied up: .*(?:Leave me|Unmerged|Question)/), false);
   await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 0 } });
+});
+
+test('a thread of yours that passed the check by itself, but ends with a question, stays and is named', async () => {
+  const { root } = repo('asks');
+  play.worker = async ({ text, t }) => {
+    if (/^An independent check/.test(text)) {
+      commit(t.meta.cwd, 'fixed.txt', 'x\n');
+      return void t.item({ id: 'fixed', type: 'text', text: 'Fixed.' });
+    }
+    const name = /Make (\S+)/.exec(text)[1];
+    commit(t.meta.cwd, `${name}.txt`, 'x\n');
+    t.item({ id: 'end', type: 'text', text: name !== 'plain' ? 'Done. Shall I also migrate the old data?' : 'Done.' });
+  };
+  const make = async (title) => {
+    const id = (await v.api('POST', '/api/threads', { machine: 'local', cwd: root, agent: 'claude', title, text: `Make ${title}` })).body.thread;
+    await until(() => world.get(id).summary().doneAt);
+    await over(title); // adopted, checked and done, without a job of the orchestrator's
+    assert.equal((await job(title)).source, 'thread');
+    return id;
+  };
+  const [asking, plain] = [await make('asking'), await make('plain')];
+  // Its check finds something, and Vicar sends it back: "Fixed." is its last answer then.
+  const { reviewer } = play;
+  let found = 0;
+  play.reviewer = (o) => (found++ ? reviewer(o) : reviewer({ ...o, tool: (name, args) => o.tool(name, { ...args, problems: ['returned.txt:1 is wrong'] }) }));
+  const returned = await make('returned');
+  play.reviewer = reviewer;
+  assert.equal([...world.get(returned).items.values()].findLast((i) => i.type === 'text').text, 'Fixed.');
+  const has = (id) => world.host.threads.has(id.replace('local/', ''));
+
+  const use = async (name, args) => {
+    let out;
+    play.orchestrator = async ({ text, tool }) => void (/User: tidy/.test(text) && (out = await tool(name, args)));
+    await say('tidy');
+    return (await until(() => out)).text;
+  };
+  const list = await use('check_threads', {});
+  const part = (id) => list.split('\n\n').find((p) => p.includes(`- ${id} |`));
+  assert.match(part(asking), /^Need something[\s\S]*asks the user something/);
+  assert.match(part(returned), /asks the user something: “Shall I also migrate the old data\?”/);
+  assert.match(part(plain), /^Finished/);
+  assert.match(await use('delete_finished', { threads: [asking, returned] }), /Nothing was deleted[\s\S]*asks the user something/);
+
+  for (const id of [asking, returned, plain]) {
+    await world.host.call('thread.seen', { thread: id.replace('local/', '') });
+    await world.host.call('thread.update', { thread: id.replace('local/', ''), settled: true });
+    world.get(id).meta.updated = 0;
+    world.host.closeIdle();
+  }
+  await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 24 } });
+  await until(() => !has(plain), 12_000);
+  await new Promise((r) => setTimeout(r, 1000)); // some more rounds
+  assert.deepEqual([has(asking), has(returned)], [true, true]);
+  await v.api('PUT', '/api/settings', { orchestrator: { tidyHours: 0 } });
+  play.orchestrator = undefined;
 });
