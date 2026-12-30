@@ -771,6 +771,15 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     return bootstrap();
   });
 
+  /** Every text in an answer, however deep. */
+  const wordsIn = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(wordsIn) : []);
+  /** Your answer to a question of an agent, from wherever you give it. */
+  const answerThread = ({ machine, thread }, session, ask, reply) => {
+    ultra.touch(session);
+    ultra.heard(wordsIn(reply).join('\n'), { thread: session, answers: reply?.answers });
+    return machine.call('thread.answer', { thread: thread.id, ask, reply });
+  };
+
   // The phone's notification buttons: one of the choices of what is asked (0-based).
   r.on('POST', '/api/questions/answer', async (ctx) => {
     const { session, option, id } = ctx.body ?? {};
@@ -783,11 +792,11 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
       return { ok: true };
     }
     if (typeof session !== 'string' || !Number.isInteger(option)) throw httpError(400, 'session and option are required');
-    const { machine, thread } = findThread(session);
-    const item = thread.asks.find((a) => a.id === id);
+    const found = findThread(session);
+    const item = found.thread.asks.find((a) => a.id === id);
     const choice = item && choicesOf(item)[option];
     if (!choice) throw httpError(409, tr('This question is no longer open.'));
-    await machine.call('thread.answer', { thread: thread.id, ask: id, reply: choice.reply });
+    await answerThread(found, session, id, choice.reply);
     return { ok: true, answered: choice.label };
   });
 
@@ -1120,12 +1129,13 @@ export async function createApp({ ultraTimes = {}, desktopProgram } = {}) {
     if (!said.trim() && !ids.length) throw httpError(400, tr('Empty message.'));
     ultra.touch(ctx.params.id);
     ultra.wrote(ctx.params.id);
+    ultra.heard(said, { thread: ctx.params.id });
     await worktrees.restore(machine, thread.cwd);
     const placed = ids.length ? await attachments.deliver(ids, { machine, dir: thread.cwd }) : [];
     const text = placed.length ? withAttachments(said, placed) : said;
     return machine.call('thread.send', { thread: thread.id, text, show: said, files: placed.map(({ id, name, type }) => ({ id, name, type })), steer: body.steer === true, source: 'user' });
   }));
-  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => ultra.touch(ctx.params.id) ?? machine.call('thread.answer', { thread: thread.id, ask: String(body.ask ?? ''), reply: body.reply })));
+  r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => answerThread({ machine, thread }, ctx.params.id, String(body.ask ?? ''), body.reply)));
   r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body }) => {
     const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };

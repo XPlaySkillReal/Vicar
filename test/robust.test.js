@@ -120,6 +120,16 @@ test('what needs your OK depends on who started the turn', () => {
   assert.equal(decide('automate', { cancel: 'p_1' }, event), null);
 });
 
+test('a look at a thread gives at most the 100 entries its description names', async () => {
+  const items = Array.from({ length: 200 }, (_, i) => ({ type: 'text', text: `e${i}` }));
+  const runner = new ToolRunner({
+    settings: { get: () => ({ orchestrator: {} }) },
+    fleet: { resolve: (id) => ({ session: { id, agent: 'codex', machine: 'dev', status: 'idle' }, thread: { id }, machine: { call: async (_m, p) => ({ items: items.slice(-p.limit) }) } }) },
+  });
+  const entries = async (count) => (await runner.run('read_thread', { thread: 'a', items: count }, { turnKind: 'user' })).text.match(/^\[agent\]/gm).length;
+  assert.deepEqual([await entries(3), await entries(150)], [3, 100]);
+});
+
 test('a task from an event turn: only for the one agent that reported, and no answer is not a no', async () => {
   const sent = [];
   let answer = null;

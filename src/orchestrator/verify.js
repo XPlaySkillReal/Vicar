@@ -40,7 +40,8 @@ export async function snapshot(machine, dir) {
       [
         ...lookOnly(dir),
         `own=$(mktemp) || exit 7; trap 'rm -f "$own" "$own.lock"' EXIT`,
-        `cp "$(${GIT} rev-parse --git-path index)" "$own" 2>/dev/null || rm -f "$own"`,
+        // With its time (-p): by it git knows which files may have changed in the same second unnoticed, and reads those.
+        `cp -p "$(${GIT} rev-parse --git-path index)" "$own" 2>/dev/null || rm -f "$own"`,
         `GIT_INDEX_FILE=$own ${SAFE_GIT} add -A -- . >/dev/null 2>&1 || exit 7`,
         `tree=$(GIT_INDEX_FILE=$own ${GIT} write-tree) || exit 7`,
         `printf '%s\\036%s\\036%s\\036%s\\036%s' "$r" "$(${GIT} rev-parse -q --verify HEAD)" "$(${GIT} symbolic-ref --short -q HEAD)" "$tree" "$(${GIT} rev-parse -q --verify 'HEAD^{tree}')"`,

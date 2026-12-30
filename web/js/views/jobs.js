@@ -7,7 +7,7 @@ import { agentName, findThread } from '../store.js';
 import { toastError } from '../toast.js';
 import { tr } from '../i18n.js';
 
-const STATES = { working: 'at work', checking: 'being checked', needs_you: 'needs you', gave_up: 'open defects', ready: 'checked', done: 'done', stopped: 'stopped' };
+const STATES = { working: 'at work', checking: 'being checked', needs_you: 'needs you', gave_up: 'open defects', ready: 'checked', deploying: 'being deployed', done: 'done', stopped: 'stopped' };
 const ITEM = { waiting: 'waits', working: 'at work', asks: 'needs you', checking: 'being checked', passed: 'checked', gave_up: 'stopped with open defects', stopped: 'left out' };
 const VERDICT = { met: 'met', partly: 'partly met', missing: 'missing' };
 
@@ -51,7 +51,7 @@ function needBox(n, send) {
     'div.job-need',
     h('div.ask-title', n.title),
     n.detail ? (n.kind === 'ask' ? h('p.faint', n.detail) : h('pre.out', n.detail)) : null,
-    h('div.card-acts', n.options.map((o, i) => h(`button.btn${i === 0 ? '.primary' : ''}`, { type: 'button', onclick: () => answer(i) }, o)), n.kind === 'ask' ? h('span.faint.card-hint', tr('Or answer in your own words.')) : null),
+    h('div.card-acts', n.options.map((o, i) => h(`button.btn${i === 0 ? '.primary' : ''}`, { type: 'button', onclick: () => answer(i) }, o)), n.words ? h('span.faint.card-hint', tr('Or answer in your own words.')) : null),
   );
 }
 

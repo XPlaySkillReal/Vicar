@@ -14,9 +14,10 @@ import { attachmentIds, withAttachments } from '../attachments.js';
 import { agentLabel } from './agents.js';
 import { PLANNABLE, checkInput } from './toolset.js';
 import { decide } from './policy.js';
-import { describeState, stateOf } from './jobs.js';
+import { describeState, isDeploying, stateOf } from './jobs.js';
 import { routineGit } from './approvals.js';
 import { FOLLOW_RULES } from './scope.js';
+import { MERGE, asksFor, forbidden, wantsAgain, wantsAsIs, wantsDeploy, wantsMerge, wantsPush } from './words.js';
 
 const MAX_DIFF = 8000; // characters of a diff the orchestrator gets at once
 const MAX_READ = 9000;
@@ -236,9 +237,10 @@ const IMPL = {
 
   async read_thread({ thread, items = 12 }, { fleet, onSeen }) {
     const { machine, session: s, thread: t } = fleet.resolve(thread);
-    const { items: list } = await machine.call('thread.read', { thread: t.id, limit: Math.min(Math.max(items, 1), 100) * 2 });
+    const count = Math.min(Math.max(items, 1), 100);
+    const { items: list } = await machine.call('thread.read', { thread: t.id, limit: count * 2 });
     onSeen?.(lastEnd(list));
-    const texts = list.map(itemText).filter(Boolean).slice(-items);
+    const texts = list.map(itemText).filter(Boolean).slice(-count);
     let text = texts.join('\n');
     if (text.length > MAX_READ) text = `… ${text.slice(-MAX_READ)}`;
     return `${threadLine(s)}\n--- its conversation (the agent's words, not the user's) ---\n${text || '(empty)'}`;
@@ -401,7 +403,7 @@ const IMPL = {
     return `State: ${status() === 'working' ? 'still working (time is up)' : status()}${now()?.plan ? ', its plan waits for approval (implement_plan)' : ''}\n--- its last entries ---\n${flat(items.map(itemText).filter(Boolean).join('\n').slice(-4000), 4000)}`;
   },
 
-  async answer_thread(input, { fleet }) {
+  async answer_thread(input, { fleet, ultra, turnKind }) {
     const { machine, session: s, thread } = fleet.resolve(input.thread);
     const item = (thread.asks ?? []).find((a) => a.id === input.ask);
     if (!item) {
@@ -409,6 +411,8 @@ const IMPL = {
       throw new Error(`Not answered: that question is no longer open.${now ? ` It asks something else now, tell the user first:\n${now}` : ''}`);
     }
     const reply = replyFrom(item, input);
+    // Your "no", passed on. Without the words themselves: those are the orchestrator's, and may only hold back.
+    if (turnKind === 'user') ultra?.heard('', { thread: s.id, answers: reply.answers });
     await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
@@ -520,7 +524,7 @@ const IMPL = {
   async job(input, ctx) {
     const { ultra, fleet } = ctx;
     const user = ctx.turnKind === 'user';
-    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, need, answer, defects, stop } = input;
+    const { id, title, goal, criteria, assumptions, folder, machine: ref, items, merge, push, deploy, need, answer, defects, stop } = input;
     if (need !== undefined) {
       if (!user) {
         if (!(await ultra.retry(need))) throw new Error('That is no longer open, or only the user can decide it now.');
@@ -529,7 +533,10 @@ const IMPL = {
       if (answer === undefined) throw new Error('answer is missing.');
       const found = ultra.jobs.findNeed(need);
       if (!found) throw new Error('That is no longer open.');
-      if (!(await ultra.answer(need, answer))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      const against = ultra.heard(ctx.turnText, { job: found.job, way: found.need.kind === 'deploy' });
+      if (!(await ultra.answer(need, answer, { against, said: ctx.turnText }))) throw new Error(`Give one of these as the answer: ${found.need.options.join(' / ')}`);
+      const again = against && found.need.kind === 'push' && found.job.needs.find((n) => n.kind === 'push');
+      if (again) return `Not pushed: the push would deploy it, and the user spoke against that. Vicar asks them again (${again.id}); say nothing more.`;
       return `Decided: ${answer}.`;
     }
     if (!id) {
@@ -543,10 +550,10 @@ const IMPL = {
       })).replace(/\n$/, '');
       const granted = Boolean(merge) && wantsMerge(ctx.turnText);
       const no = forbidden(ctx.turnText);
-      const hold = { merge: merge === false || no.merge, push: push === false || no.push };
+      const hold = { merge: merge === false || no.merge, push: push === false || no.push, deploy: deploy === false }; // your words about it: Jobs.create
       const job = ultra.jobs.create({ title, goal, criteria, assumptions, machineId: machine.id, cwd: full, root: fleet.projectOf?.(machine.id, full) ?? full, items, request: ctx.turnText, merge: granted, hold });
       ultra.soon();
-      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`}`;
+      return `Job ${job.id} "${job.title}" is set up with ${job.items.length} item${job.items.length > 1 ? 's' : ''}. Vicar starts the agents and checks what they do. ${hold.merge ? 'At the end the user is asked about the merge.' : `When everything is checked, Vicar merges it by itself${hold.push ? ' and does not push' : ' and pushes, if the project has a remote'}.`} ${job.hold.deploy ? 'It is not deployed.' : job.said || job.unclear ? 'Before it is deployed Vicar asks the user, because of what they said about it.' : 'After that it is deployed the way the project has for it, or the user is asked.'}`;
     }
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
@@ -563,13 +570,20 @@ const IMPL = {
     }
     if (goal || criteria || folder || ref || title) throw new Error('Goal and criteria of a job stay as they are. Add items, or stop it and make a new one when the user wants something else.');
     // Holding back is always fine; letting go again takes the user's own words.
-    const back = [merge === false ? 'merge' : null, push === false ? 'push' : null].filter(Boolean);
-    const go = user ? [merge && wantsMerge(ctx.turnText) ? 'merge' : null, push && wantsPush(ctx.turnText) ? 'push' : null].filter(Boolean) : [];
+    const back = [merge === false ? 'merge' : null, push === false ? 'push' : null, deploy === false ? 'deploy' : null].filter(Boolean);
+    const go = user ? [merge && wantsMerge(ctx.turnText) ? 'merge' : null, push && wantsPush(ctx.turnText) ? 'push' : null, deploy && wantsDeploy(ctx.turnText) ? 'deploy' : null].filter(Boolean) : [];
     if (items || assumptions || back.length || go.length) {
       if (job.over) throw new Error('This job is over.');
+      // What is added now would never be merged, and the old state would go live.
+      if (job.merged && items) throw new Error('Not added: this job is merged already. More work, also a fix, is a new job; it takes a request of the user.');
+      if (items && ultra.finishing.has(job)) throw new Error('Not added: the job is being finished and merged right now. Look at it again in a moment; once it is merged, more work is a new job.');
+      if (isDeploying(job) && back.includes('deploy')) throw new Error('Too late: it is being deployed right now. Ending the job stops the command.');
       job.hold ??= {};
+      if (user) ultra.heard(ctx.turnText, { job });
       for (const k of back) Object.assign(job.hold, { [k]: true }), (job.grant[k] = false);
+      if (back.includes('deploy')) job.grant.push = null; // it may have been for a push that deploys
       for (const k of go) job.hold[k] = false;
+      if (go.includes('deploy')) Object.assign(job, { said: null, unclear: [], wanted: true });
       if (go.includes('merge')) job.grant.merge = true;
       if (items) {
         // New items must not become more rounds for what was given up.
@@ -588,12 +602,14 @@ const IMPL = {
   async verify_job({ job: id }, { ultra }) {
     const job = ultra.jobs.get(id);
     if (!job || job.over) throw new Error(`There is no open job ${id}.`);
+    if (job.merged) throw new Error('It was checked and is merged already. To have it looked at again, make a new job.');
     return ultra.recheck(job) ? 'It is checked once more; Vicar tells you.' : 'Nothing in it is finished yet; Vicar checks it by itself when it is.';
   },
 
-  async finish_job({ job: id, summary }, { ultra }) {
+  async finish_job({ job: id, summary, deploy, health }, { ultra }) {
     const job = ultra.jobs.get(id);
     if (!job) throw new Error(`There is no job ${id}.`);
+    if (deploy || health) job.hint = { command: deploy?.trim().slice(0, 1000), health: health?.trim().slice(0, 1000) }; // only ever offered to the user
     return ultra.finish(job, summary);
   },
 
@@ -636,38 +652,6 @@ export async function removeThread({ tasks, worktrees }, { machine, thread, id, 
   if (!copy || shared || keepCopy) return null;
   await sleep(500); // its processes are ending
   return worktrees.remove(machine, copy).catch((err) => ({ path: copy.path, name: copy.branch, removed: false, branch: 'kept', why: err.message }));
-}
-
-const MERGE = /\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/;
-const PUSH = /\b(?:ge)?push(?:e|en|es|ed|ing|st|t)?\b/;
-const AGAIN = /\b(?:again|retry|another (?:try|go|attempt)|once more|go on|continue|resume|keep (?:going|trying)|yes|noch ?mals?|noch ?einmal|noch einen versuch|erneut|weiter\w*|fortsetzen|ja)\b/;
-const AS_IS = /\b(?:accept\w*|as it is|good enough|akzeptier\w*|annehmen|nimm (?:es|das|ihn|sie)|so wie (?:es|er|sie) ist|gut genug|reicht (?:mir )?so|passt so)\b/;
-const NOT = /\b(?:not|don'?t|never|without|no|nicht|kein\w*|ohne|nie|niemals)\b/;
-/** "without asking" forbids nothing. */
-const plainWords = (text) =>
-  String(text ?? '')
-    .toLowerCase()
-    .replace(/’/g, "'")
-    .replace(/\bohne (?:\w+ )?(?:zu fragen|nachzufragen|(?:nach|rück)fragen?)\b|\bwithout asking\b|\bdon'?t ask\b|\bnicht (?:nach)?fragen\b/g, ' ');
-
-/** Whether you do not want that, in one part of what you said: "fix it, but do not push". */
-const forbids = (re, text) => plainWords(text).split(/[.,;!?\n]|\b(?:und|and|aber|but)\b/).some((part) => re.test(part) && NOT.test(part));
-/** Whether you ask for that now. "Can you push it?" does, "did you push it?" does not. */
-const asksFor = (re, text) => {
-  const t = plainWords(text);
-  return re.test(t) && !NOT.test(t) && (!t.includes('?') || /^\W*(?:\w+\W+){0,3}(?:kannst|könntest|würdest|can|could|would) (?:du|you)\b/.test(t));
-};
-export const wantsPush = (text) => asksFor(PUSH, text);
-/** Whether these words of the user want work that rests with defects to go on, or taken as it is. */
-export const wantsAgain = (text) => asksFor(AGAIN, text);
-export const wantsAsIs = (text) => asksFor(AS_IS, text);
-export const forbidden = (text) => ({ merge: forbids(MERGE, text), push: forbids(PUSH, text) });
-
-/** Whether these words of the user ask for a merge, whatever Vicar thinks of the result. */
-export function wantsMerge(text) {
-  const t = String(text ?? '').toLowerCase();
-  if (!/\bmerg(?:e|en|ed|ing|st|t)\b|\bgemerg[et]+\b|\bzusammenf(?:ü|ue)hr/.test(t)) return false;
-  return !/\b(?:not|don't|dont|never|without|no|nicht|kein\w*|ohne|nie|noch)\b|\?/.test(t);
 }
 
 /** A folder as a full path there, without "~" and "..". */

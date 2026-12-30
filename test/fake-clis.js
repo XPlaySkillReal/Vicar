@@ -137,13 +137,15 @@ function agy(args) {
   const update = (u) => notify('session/update', { sessionId, update: u });
   const { notify, ask } = rpc({
     initialize: () => ({ protocolVersion: 1 }),
-    'session/new': () => (setTimeout(() => update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'Until done' }, { name: 'plan', description: 'Its own way to plan', input: { hint: 'task' } }] }), 1), { sessionId, configOptions }),
+    'session/new': () => ({ sessionId, configOptions }),
     'session/resume': (p) => {
       if (p.sessionId !== sessionId) throw new Error('unknown session');
       return { configOptions };
     },
     'session/cancel': () => void cancel(),
     async 'session/prompt'(p) {
+      // Not right after session/new: in one piece with its answer the driver would not know the session yet.
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'Until done' }, { name: 'plan', description: 'Its own way to plan', input: { hint: 'task' } }] });
       const text = p.prompt[0].text;
       const usage = { inputTokens: 100, outputTokens: 10, cachedReadTokens: 50, cachedWriteTokens: 0 };
       update({ sessionUpdate: 'usage_update', used: 500, size: 1000, _meta: { antigravity: { turnUsage: { inputTokens: 40, outputTokens: 4, cachedReadTokens: 50 } } } });

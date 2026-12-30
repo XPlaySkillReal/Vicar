@@ -151,6 +151,11 @@ test('its instructions say when to ask, and when not', () => {
   const [atOnce, waits] = next.split('Anything new, or hard to undo');
   assert.doesNotMatch(atOnce, /deploy|delet|push|publish/i);
   assert.match(waits, /deploying.*wait for a yes/);
+  // Within a job of Ultra Vicar deploys itself, by its own rules.
+  const ultra = text.split('## Ultra')[1].split('\n## ')[0];
+  assert.match(ultra, /Once every item is checked and the result is merged and pushed, Vicar deploys it by itself/);
+  assert.match(ultra, /never make one up\. Set deploy to false when the user, their rules or the project's say not to deploy: that always wins/);
+  assert.match(ultra, /outside of a job, or of work that Vicar did not check, still waits for the user's yes/);
 });
 
 test('its section about Ultra says what needs no question, and whose words never are a yes', () => {

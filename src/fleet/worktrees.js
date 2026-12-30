@@ -146,6 +146,11 @@ export class Worktrees extends EventEmitter {
    * project itself has nothing new (else the result would be one nobody
    * checked), and only into a project without changes of its own. Gives
    * { merged: commit } or { why, text }; the project is as it was then.
+   *
+   * It may be in there already: Vicar was cut off after the merge, or you merged
+   * it yourself. Then `merged` is that merge, if it is one as made here, else
+   * `head` itself with `byHand`. Never simply the newest commit: what you put on
+   * top nobody checked.
    */
   async merge(machine, w, { head, message }) {
     if (!/^[0-9a-f]{40,64}$/.test(head ?? '')) throw new Error('head is required');
@@ -161,7 +166,11 @@ export class Worktrees extends EventEmitter {
         `[ "$(${GIT} symbolic-ref --short -q HEAD)" = ${shQuote(w.from)} ] || say branch "$(${GIT} symbolic-ref --short -q HEAD)"`,
         `[ "$(${GIT} rev-parse -q --verify ${shQuote(`refs/heads/${w.branch}`)})" = ${head} ] || say moved`,
         `before=$(${GIT} rev-parse HEAD)`,
-        `[ "$before" != ${head} ] && ! ${GIT} merge-base --is-ancestor ${head} "$before" || say merged "$before"`,
+        `if ${GIT} merge-base --is-ancestor ${head} "$before"; then`,
+        `  m=$(${GIT} rev-list --first-parent --merges --parents "${head}..$before" | sed -n 's/^\\([0-9a-f]*\\) \\([0-9a-f]*\\) ${head}$/\\1 \\2/p' | tail -n 1)`,
+        `  [ -n "$m" ] && ${GIT} merge-base --is-ancestor "\${m#* }" ${head} && [ "$(${GIT} rev-parse "\${m% *}^{tree}")" = "$(${GIT} rev-parse "${head}^{tree}")" ] && say merged "\${m% *}"`,
+        '  say there',
+        'fi',
         `${GIT} merge-base --is-ancestor "$before" ${head} || say behind`,
         `for f in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD; do [ ! -e "$(${GIT} rev-parse --git-path $f)" ] || say dirty; done`,
         `[ -z "$(${GIT} status --porcelain --untracked-files=no --ignore-submodules=dirty | head -n 1)" ] || say dirty`,
@@ -178,6 +187,7 @@ export class Worktrees extends EventEmitter {
       log.info(`${w.branch} merged into ${w.from} in ${w.root} on ${machine.label}`);
       return { merged: text.trim() };
     }
+    if (state === 'there') return { merged: head, byHand: true };
     return no(state, {
       branch: tr('The project is on the branch {now} and not on {from}.', { now: text.trim() || '?', from: w.from }),
       dirty: tr('The project has changes that are not committed.'),

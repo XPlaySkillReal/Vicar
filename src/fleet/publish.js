@@ -12,7 +12,7 @@ import { GIT, MARK, SAFE_GIT, askGit, inGit, lookOnly } from './changes.js';
 const MAX_DIFF = 400_000; // bytes
 const DIFF = '--no-ext-diff --no-textconv --no-color --ignore-submodules=dirty -M';
 const PUSH_MS = 300_000;
-const GH = 'export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 NO_COLOR=1 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"';
+export const GH = 'export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 NO_COLOR=1 PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"';
 
 /** `from`: the branch a copy was made from, the first choice to compare with. */
 export function branchScript(dir, { from = '', diff = false } = {}) {
