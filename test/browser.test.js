@@ -371,10 +371,17 @@ test('what an agent of the orchestrator asks is a card there, then one line; and
   await click('Deny and say why', card);
   await b.focus('.ask-say input');
   await b.type('keep it');
+  // Enter twice sends it once, as with two clicks: the first one disables the whole card.
+  const { 'thread.answer': answer } = world.host.methods;
+  let sent = 0;
+  world.host.methods['thread.answer'] = async (p) => (sent++, await new Promise((r) => setTimeout(r, 300)), answer(p));
+  await b.enter();
   await b.enter();
   const { replies } = world.drivers.find((d) => `local/${d.thread.id}` === id);
   await until(() => replies.length);
   assert.deepEqual(replies, [{ decision: 'deny', message: 'keep it' }]);
+  assert.equal(sent, 1);
+  world.host.methods['thread.answer'] = answer;
   await until(() => b.ev(`!${card}`));
   await store(`const e = state.transcript.at(-1); e.ask = { ...e.ask, state: 'answered', reply: { decision: 'deny', message: 'keep it' } }; emit('transcript', { op: 'ask', id: e.id, entry: e })`);
   assert.match(await b.ev(line), /Denied\s+\S*\s*Clean up\s+rm -rf build\s+“keep it”/);
