@@ -265,6 +265,7 @@ export class OrchestratorView {
     const t = findThread(ask.session);
     const from = [agentBadge(ask.agent), t ? threadTitle(t) : ask.name];
     el.hidden = this.hasCard(e);
+    if (el.hidden && !this.asks.has(ask.id)) setTimeout(() => (el.hidden = this.hasCard(e)), CARD_COMES_MS + 50); // none came: its machine is away
     clear(el, answeredAsk(ask, t ? h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, from) : h('span.ask-who', from)));
   }
 
@@ -304,7 +305,12 @@ export class OrchestratorView {
   renderBelow() {
     const near = this.atEnd();
     const { question, confirms = [], brainSession } = state.orchestrator;
-    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length && (!r.thread.proposed || r.thread.settled)); // what it asks is a card of its own
+    // What a thread asks and plans are cards of their own; a result it has besides stays what it is.
+    const besidesPlan = (id) => {
+      const t = findThread(id);
+      return t?.proposed && !t.settled ? { ...t, proposed: null } : t;
+    };
+    const results = resultsOf(state.tasks, besidesPlan).filter((r) => !r.thread.asks.length);
     const working = results.filter((r) => r.state === 'working');
     // Checked or brought in: its agent rests, but it is still under way.
     const atWork = agentsAtWork(state.tasks, allThreads());

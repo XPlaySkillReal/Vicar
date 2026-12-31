@@ -199,7 +199,7 @@ export class Orchestrator extends EventEmitter {
   /** An agent does not wait for that any more: `reply` is your answer, null when it was taken back. */
   askOver(id, reply = null) {
     const entry = this.transcript.findLast((e) => e.ask?.id === id);
-    if (!entry || (entry.ask.state !== 'open' && !reply)) return;
+    if (entry?.ask.state !== 'open') return;
     entry.ask = { ...entry.ask, state: reply ? 'answered' : 'withdrawn', ...(reply ? { reply } : {}) };
     this.scheduleSave();
     this.emit('transcript.ask', { id: entry.id, ask: entry.ask });

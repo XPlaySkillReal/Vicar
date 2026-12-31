@@ -34,7 +34,8 @@ export function askWords({ what, title = '', detail = '', path = null }) {
   if (what === 'command') return { does, main: detail || title, code: Boolean(detail), why: detail && title !== detail ? title : '', facts: [], rest: '' };
   if (path) return { does, main: title || path, code: true, why: '', facts: title && !path.endsWith(title) ? [[tr('File'), path]] : [], rest: detail === title ? '' : detail };
   const [, server, tool] = /^(?:([\w.-]+): )?([\w./-]+)$/.exec(title) ?? [];
-  const isTool = tool && (server || !what || ['mcp', 'tool'].includes(what));
+  // Without a server only a plain name: "src/a.js" is no tool.
+  const isTool = tool && (server || (['mcp', 'tool'].includes(what) && /^[\w-]+$/.test(tool)));
   const args = argsIn(detail);
   const about = { does: isTool ? (server ? tr('Use “{tool}” from {server}', { tool: spaced(tool), server: spaced(server) }) : tr('Use “{tool}”', { tool: spaced(tool) })) : does, main: isTool ? '' : title, code: false, why: '', facts: [], rest: '' };
   if (!args) {

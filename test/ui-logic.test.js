@@ -89,6 +89,8 @@ test('what an approval is about, in plain words: arguments instead of JSON, and 
   assert.deepEqual([note.about, askLine(note), askLine(ask)], ['Which port?', 'Use “brain ask” from notes: Which port?', 'Use “brain ask” from notes: Which port?']);
   assert.equal(itemText({ ...ask, type: 'ask', state: 'answered', reply: { decision: 'deny', message: 'later' } }), '[asked the user] Use “brain ask” from notes: Which port? -> Deny: later');
   assert.equal(itemText({ type: 'ask', kind: 'approval', what: 'command', title: 'Delete the build', detail: 'rm -rf build', state: 'withdrawn' }), '[asked the user] Delete the build: rm -rf build -> withdrawn');
+  for (const what of [undefined, 'tool']) assert.equal(askWords({ what, title: 'src/a.js' }).main, 'src/a.js', 'a path is no tool');
+  assert.equal(askWords({ what: 'tool', title: 'Glob' }).does, 'Use “Glob”');
   const wordy = askWords({ what: 'command', title: 'Delete the build' });
   assert.deepEqual([wordy.main, wordy.code], ['Delete the build', false], 'words of the agent are not shown as a command');
   const long = askWords({ ...ask, detail: JSON.stringify({ text: 'x'.repeat(500) }) });

@@ -220,6 +220,13 @@ test('a plan of a thread you started yourself waits with the orchestrator, too',
   const card = `[...document.querySelectorAll('.ask-card')].find((x) => x.innerText.includes('Own plan'))`;
   await until(() => b.ev(`Boolean(${card}?.querySelector('.plan-body'))`));
   assert.match(await b.ev(`${card}.innerText`), /Do it[\s\S]*Implement/);
+  // Work that was checked before stays on the page, to be brought in.
+  const gate = { at: 1, turn: 't', own: true, into: 'main', to: ['merge'], head: 'h', tree: 't', files: 2, add: 3, del: 1, checks: [], look: 'clean', problems: [] };
+  const tasks = (list) => b.ev(`import('/js/store.js').then(({ set }) => set('tasks', ${JSON.stringify(list)}))`);
+  await tasks([{ id: 'x', sessionId: id, text: 'x', gate, state: 'done', createdAt: 1, updatedAt: 1 }]);
+  assert.match(await b.ev(`document.querySelector('.result-card')?.innerText ?? ''`), /ready[\s\S]*Own plan[\s\S]*Merge/);
+  assert.equal(await b.ev(`Boolean(${card})`), true);
+  await tasks([]);
   // Two quick clicks send one answer: the first one disables the buttons.
   const { 'thread.implement': implement } = world.host.methods;
   let sent = 0;
@@ -355,8 +362,7 @@ test('what an agent of the orchestrator asks is a card there, then one line; and
   // An entry comes a moment before the fleet with its card: it is not shown as a line in between.
   await store(`state.transcript.push({ ...state.transcript.at(-1), id: 'e_soon', ts: Date.now(), ask: { ...state.transcript.at(-1).ask, id: 'soon' } }); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
   assert.equal(await b.ev(line), '');
-  await store(`state.transcript.at(-1).ts -= 60_000; emit('fleet')`); // no card came, its machine is away
-  assert.match(await b.ev(line), /Needs your OK/);
+  await until(async () => /Needs your OK/.test(await b.ev(line))); // by itself after 3 s: no card came, its machine is away
   await store(`state.transcript.pop(); emit('transcript')`);
   await store(`set('orchestrator', { ...state.orchestrator, confirms: [{ id: 'c1', title: 'Push it', detail: '' }] })`);
   assert.equal(await b.ev(`document.querySelector('[role=alertdialog]')?.getAttribute('aria-label')`), 'Push it');

@@ -395,6 +395,7 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   // Taken back, or the thread is gone. A machine that is away may still wait.
   fleet.on('change', () => {
     for (const { id, session } of orchestrator.openAsks()) {
+      if (fleet.answering.has(id)) continue;
       const { machine, thread } = fleet.locate(session);
       if (machine?.status === 'online' && thread?.proposed?.id !== id && !thread?.asks.some((a) => a.id === id)) orchestrator.askOver(id);
     }
@@ -743,11 +744,9 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   });
 
   /** Your answer to a question of an agent, from wherever you give it. */
-  const answerThread = async ({ machine, thread }, session, ask, reply) => {
+  const answerThread = ({ machine, thread }, session, ask, reply) => {
     tasks.renew(session);
-    const res = await machine.call('thread.answer', { thread: thread.id, ask, reply });
-    fleet.emit('answered', { id: ask, reply });
-    return res;
+    return fleet.answer(ask, reply, () => machine.call('thread.answer', { thread: thread.id, ask, reply }));
   };
 
   // The phone's notification buttons: one of the choices of what is asked (0-based).
@@ -1093,8 +1092,8 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   r.on('POST', '/api/threads/:id/answer', threadCall(({ machine, thread, body, ctx }) => answerThread({ machine, thread }, ctx.params.id, String(body.ask ?? ''), body.reply)));
   r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body, ctx }) => {
     if (body.fresh !== true) tasks.renew(ctx.params.id);
-    const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
-    fleet.emit('answered', { id: String(body.item ?? ''), reply: { decision: 'implement' } });
+    const item = String(body.item ?? '');
+    const made = await fleet.answer(item, { decision: 'implement' }, () => machine.call('thread.implement', { thread: thread.id, item, fresh: body.fresh === true }));
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };
   }));
   for (const [route, method] of Object.entries({ interrupt: 'thread.interrupt', compact: 'thread.compact' })) {
