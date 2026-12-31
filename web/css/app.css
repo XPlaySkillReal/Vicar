@@ -258,6 +258,9 @@ button {
   display: grid;
   grid-template-columns: 272px minmax(0, 1fr);
   height: 100%;
+  /* Only lists and the chat scroll, never the window: what sticks out is cut off here. */
+  position: relative;
+  overflow: clip;
 }
 
 .drawer-shade {
@@ -339,6 +342,7 @@ button.bar-title {
 }
 
 .page {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding: 16px 24px 64px;
@@ -717,6 +721,7 @@ summary::-webkit-details-marker {
 }
 
 .chat {
+  position: relative; /* else absolute parts of the messages stick out of it, and the window gets their height */
   flex: 1;
   min-height: 0;
   overflow-y: auto;
