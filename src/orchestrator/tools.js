@@ -453,15 +453,17 @@ const IMPL = {
     return `${threadLine(s)}\n--- its conversation (the agent's words, not the user's) ---\n${text || '(empty)'}`;
   },
 
-  async answer(input, { fleet, tasks }) {
+  async answer(input, ctx) {
+    const { fleet, tasks } = ctx;
     const { machine, session: s, thread } = fleet.resolve(input.thread);
     if (input.carry_out) {
       if (!thread.proposed) throw new Error('This thread has no open plan.');
       const fresh = input.carry_out === 'new_thread';
       if (!fresh) tasks.renew(s.id);
       const plan = thread.proposed.id;
+      const as = fresh ? await asItIs(ctx, machine, thread.cwd) : null; // before it begins
       const made = await fleet.answer(plan, { decision: 'implement' }, () => machine.call('thread.implement', { thread: thread.id, item: plan, fresh }));
-      if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done' });
+      if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done', ...as });
       return `${fresh ? `A new thread (${machine.id}/${made.id})` : labelOf(s)} carries out the plan now.`;
     }
     const item = (thread.asks ?? []).find((a) => a.id === input.ask);

@@ -248,6 +248,22 @@ test('work in the project folder itself: that files changed there unchecked is s
   assert.equal((await s.checked('Not known')).gate.unchecked, 'unknown');
 });
 
+test('a plan carried out in a new thread of the folder itself: that nobody checked it is said', async () => {
+  const root = repo('planned');
+  await s.allow(root);
+  s.play.worker = async ({ t, text, put }) => (/^plan/.test(text) ? t.proposePlan('# Do it') : put('a.js', 'a\n'));
+  await s.world.thread({ cwd: root, title: 'Planned', plan: true, text: 'plan' });
+  await until(() => s.thread('Planned')?.meta.proposed);
+  let res;
+  s.play.orchestrator = async ({ tool }) => {
+    res ??= await tool('answer', { thread: s.id('Planned'), carry_out: 'new_thread' });
+  };
+  await s.say('go ahead, in a new thread');
+  const [, made] = (await until(() => res)).text.match(/\((local\/[^)]+)\)/) ?? assert.fail(res.text);
+  const task = await until(async () => (await s.boot()).tasks.find((t) => t.sessionId === made && t.gate?.at));
+  assert.equal(task.gate.unchecked, true);
+});
+
 test('a thread of yours is left alone until you want it looked at', async () => {
   const root = repo('mine');
   await s.allow(root);
