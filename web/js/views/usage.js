@@ -14,6 +14,7 @@ import { locale, tr } from '../i18n.js';
 const ORDER = ['claude', 'codex', 'agy', 'opencode']; // an agent keeps its color
 const KEYS = { c: 'cost', t: 'tokens', l: 'limits' };
 const AUTO_MS = 5 * 60_000; // opening the page reads the limits again at most this often
+const RETRY_MS = 2000; // after a read that got lost
 const VALUE = { cost: 'Cost', tokens: 'Tokens', turns: 'Turns' };
 
 const show = (measure, n) => (measure === 'cost' ? n.toLocaleString(locale(), { style: 'currency', currency: 'USD', maximumFractionDigits: n >= 100 ? 0 : 2 }) : measure === 'tokens' ? tokensText(n) : n.toLocaleString(locale()));
@@ -74,7 +75,10 @@ export class UsageView {
     const of = state.fleet.tree.filter((m) => m.status === 'online').map((m) => m.id).sort().join('\n');
     if (!of || (of === readLimits.of && Date.now() - readLimits.at < AUTO_MS)) return;
     readLimits = { at: Date.now(), of };
-    this.readLimits(true).catch(() => (readLimits.at = 0));
+    this.readLimits(true).catch(() => {
+      readLimits.at = 0;
+      setTimeout(() => this.dead || this.autoRead(), RETRY_MS);
+    });
   }
 
   async readLimits(auto) {
