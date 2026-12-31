@@ -210,48 +210,6 @@ test('a half-typed answer survives another agent asking; then it is the answer',
   assert.deepEqual(other.replies, [{ decision: 'deny', message: 'keep the build' }]);
 });
 
-test('what an agent of the orchestrator asks is a card there, then one line; and the window never scrolls', opts, async () => {
-  const cwd = path.join(dir, 'asks');
-  fs.mkdirSync(cwd, { recursive: true });
-  const [id, busy] = [await world.thread({ cwd, title: 'Clean up' }), await world.thread({ cwd, title: 'Long job' })];
-  const store = (body) => b.ev(`import('/js/store.js').then(({ state, set, emit }) => { ${body} })`);
-  await b.ev(`location.hash = '#/'`);
-  await world.host.call('thread.send', { thread: busy.replace('local/', ''), text: 'hold' });
-  await world.host.call('thread.send', { thread: id.replace('local/', ''), text: 'approve' });
-  const card = `[...document.querySelectorAll('.ask-card')].find((x) => x.innerText.includes('Clean up'))`;
-  await until(() => b.ev(`Boolean(${card})`));
-  await store(`set('tasks', ${JSON.stringify([id, busy].map((sessionId, i) => ({ id: `x${i}`, sessionId, text: 'x', gate: null, state: 'working', createdAt: 1, updatedAt: 1 })))})`);
-  // The server's note of it in the conversation: hidden as long as the card is there.
-  const [asked] = world.get(id).summary().asks;
-  const note = { id: 'e_ask', role: 'assistant', text: 'x', ts: 1, ask: { id: asked.id, session: id, agent: 'claude', name: 'Clean up', kind: 'approval', what: 'command', detail: 'rm -rf build', state: 'open' } };
-  await store(`state.transcript.push(${JSON.stringify(note)}); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
-  const line = `[...document.querySelectorAll('.orch-reply:not([hidden]) .asked')].map((x) => x.innerText).join()`;
-  assert.equal(await b.ev(line), '');
-  assert.match(await b.ev(`${card}.innerText`), /Clean up[\s\S]*Needs your OK\s+Run a command\s+rm build\s+\$ rm -rf build\s+Allow/);
-
-  // Labels for screen readers in the box of agents once stuck out of the chat and made the window longer.
-  await until(() => b.ev(`Boolean(document.querySelector('.agents-box .stepper'))`));
-  for (const [w, h] of [[1400, 420], [390, 420]]) {
-    await b.size(w, h);
-    assert.equal(await b.ev(`(() => { const d = document.scrollingElement; scrollTo(0, 9999); return [d.scrollHeight - d.clientHeight, d.scrollTop, document.querySelector('.app').scrollTop].join(); })()`), '0,0,0', `${w}x${h}`);
-  }
-  await b.size(1400, 900);
-
-  await click('Deny and say why', card);
-  await b.focus('.ask-say input');
-  await b.type('keep it');
-  await b.enter();
-  const { replies } = world.drivers.find((d) => `local/${d.thread.id}` === id);
-  await until(() => replies.length);
-  assert.deepEqual(replies, [{ decision: 'deny', message: 'keep it' }]);
-  await until(() => b.ev(`!${card}`));
-  await store(`const e = state.transcript.at(-1); e.ask = { ...e.ask, state: 'answered', reply: { decision: 'deny', message: 'keep it' } }; emit('transcript', { op: 'ask', id: e.id, entry: e })`);
-  assert.match(await b.ev(line), /Denied\s+\S*\s*Clean up\s+rm -rf build\s+“keep it”/);
-  await store(`state.transcript.pop(); set('tasks', []); emit('transcript')`);
-  world.drivers.find((d) => `local/${d.thread.id}` === busy).finish();
-  for (const t of [id, busy]) await world.host.call('thread.delete', { thread: t.replace('local/', '') });
-});
-
 test('a plan of a thread you started yourself waits with the orchestrator, too', opts, async () => {
   const cwd = path.join(dir, 'plans');
   fs.mkdirSync(cwd, { recursive: true });
@@ -350,6 +308,73 @@ test('the usage page: how much is used of the limits, on a wide and a narrow pag
     await b.ev(`import('/js/i18n.js').then((i) => i.setLanguage('en'))`);
   }
   assert.deepEqual(b.errors, []);
+});
+
+// After the usage page: that needs to be opened for the first time.
+test('what an agent of the orchestrator asks is a card there, then one line; and the window never scrolls', opts, async () => {
+  const cwd = path.join(dir, 'asks');
+  fs.mkdirSync(cwd, { recursive: true });
+  const [id, busy] = [await world.thread({ cwd, title: 'Clean up' }), await world.thread({ cwd, title: 'Long job' })];
+  const store = (body) => b.ev(`import('/js/store.js').then(({ state, set, emit }) => { ${body} })`);
+  await b.ev(`location.hash = '#/'`);
+  await world.host.call('thread.send', { thread: busy.replace('local/', ''), text: 'hold' });
+  await world.host.call('thread.send', { thread: id.replace('local/', ''), text: 'approve' });
+  const card = `[...document.querySelectorAll('.ask-card')].find((x) => x.innerText.includes('Clean up'))`;
+  await until(() => b.ev(`Boolean(${card})`));
+  await store(`set('tasks', ${JSON.stringify([id, busy].map((sessionId, i) => ({ id: `x${i}`, sessionId, text: 'x', gate: null, state: 'working', createdAt: 1, updatedAt: 1 })))})`);
+  // The server's note of it in the conversation: hidden as long as the card is there.
+  const [asked] = world.get(id).summary().asks;
+  const note = { id: 'e_ask', role: 'assistant', text: 'x', ts: Date.now(), ask: { id: asked.id, session: id, agent: 'claude', name: 'Clean up', kind: 'approval', what: 'command', detail: 'rm -rf build', state: 'open' } };
+  // A long conversation: with a short one the box would be in view anyway, and nothing could stick out.
+  const talk = Array.from({ length: 30 }, (_, i) => ({ id: `e_t${i}`, role: 'assistant', text: `Line ${i}`, ts: 1 }));
+  await store(`state.transcript.push(...${JSON.stringify(talk)}); emit('transcript')`);
+  await store(`state.transcript.push(${JSON.stringify(note)}); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
+  const line = `[...document.querySelectorAll('.orch-reply:not([hidden]) .asked')].map((x) => x.innerText).join()`;
+  assert.equal(await b.ev(line), '');
+  assert.match(await b.ev(`${card}.innerText`), /Clean up[\s\S]*Needs your OK\s+Run a command\s+rm build\s+\$ rm -rf build\s+Allow/);
+
+  // Labels for screen readers in the box of agents once stuck out of the chat and made the window longer.
+  await until(() => b.ev(`Boolean(document.querySelector('.agents-box .stepper'))`));
+  // Without the guard on .app: nothing may stick out in the first place. The message box stays in view.
+  await b.ev(`document.head.append(Object.assign(document.createElement('style'), { id: 'bare', textContent: '.app { overflow: visible !important }' }))`);
+  const views = { '#/': '.agents-box', [`#/t/${encodeURIComponent(id)}`]: '.ask-card', '#/new': '.composer-card', '#/usage': '.page', '#/automations': '.page', '#/memory': '.page', '#/souffleur': '.page', '#/history': '.page' };
+  for (const [hash, sel] of Object.entries(views)) {
+    await b.ev(`location.hash = ${JSON.stringify(hash)}`);
+    await until(() => b.ev(`Boolean(document.querySelector('.main ${sel}'))`));
+    for (const [w, h] of [[1800, 580], [1400, 420], [900, 500], [390, 844], [390, 420]]) {
+      await b.size(w, h);
+      const over = await b.ev(`(() => { const d = document.scrollingElement; scrollTo(0, 9999); const box = document.querySelector('.composer-card')?.getBoundingClientRect(); return [d.scrollHeight - d.clientHeight, d.scrollTop, box ? box.bottom <= innerHeight && box.top >= 0 : true].join(); })()`);
+      assert.equal(over, '0,0,true', `${hash} at ${w}x${h}`);
+    }
+  }
+  await b.ev(`document.getElementById('bare').remove()`);
+  await b.ev(`location.hash = '#/'`);
+  await until(() => b.ev(`Boolean(${card})`));
+  await b.size(1400, 900);
+
+  // An entry comes a moment before the fleet with its card: it is not shown as a line in between.
+  await store(`state.transcript.push({ ...state.transcript.at(-1), id: 'e_soon', ts: Date.now(), ask: { ...state.transcript.at(-1).ask, id: 'soon' } }); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
+  assert.equal(await b.ev(line), '');
+  await store(`state.transcript.at(-1).ts -= 60_000; emit('fleet')`); // no card came, its machine is away
+  assert.match(await b.ev(line), /Needs your OK/);
+  await store(`state.transcript.pop(); emit('transcript')`);
+  await store(`set('orchestrator', { ...state.orchestrator, confirms: [{ id: 'c1', title: 'Push it', detail: '' }] })`);
+  assert.equal(await b.ev(`document.querySelector('[role=alertdialog]')?.getAttribute('aria-label')`), 'Push it');
+  await store(`set('orchestrator', { ...state.orchestrator, confirms: [] })`);
+
+  await click('Deny and say why', card);
+  await b.focus('.ask-say input');
+  await b.type('keep it');
+  await b.enter();
+  const { replies } = world.drivers.find((d) => `local/${d.thread.id}` === id);
+  await until(() => replies.length);
+  assert.deepEqual(replies, [{ decision: 'deny', message: 'keep it' }]);
+  await until(() => b.ev(`!${card}`));
+  await store(`const e = state.transcript.at(-1); e.ask = { ...e.ask, state: 'answered', reply: { decision: 'deny', message: 'keep it' } }; emit('transcript', { op: 'ask', id: e.id, entry: e })`);
+  assert.match(await b.ev(line), /Denied\s+\S*\s*Clean up\s+rm -rf build\s+“keep it”/);
+  await store(`state.transcript.splice(-1 - 30); set('tasks', []); emit('transcript')`);
+  world.drivers.find((d) => `local/${d.thread.id}` === busy).finish();
+  for (const t of [id, busy]) await world.host.call('thread.delete', { thread: t.replace('local/', '') });
 });
 
 test('the sidebar: active threads by server and folder; one put aside is an earlier session', opts, async () => {

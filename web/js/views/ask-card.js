@@ -31,7 +31,7 @@ function sender(card, id, answer) {
  * The frame all of them share. `who`: { thread, open } of the agent that asks,
  * a name, or null in the thread itself, where that is clear.
  */
-export function askFrame({ mark, tone = 'amber', tag, who = null, title, label = tag }, ...body) {
+export function askFrame({ mark, tone = 'amber', tag, who = null, title, label = tag, role = null }, ...body) {
   const from = who?.thread
     ? h('button.link.ask-who', { type: 'button', title: tr('Open'), onclick: who.open }, agentBadge(who.thread.agent), h('span.ask-name', threadTitle(who.thread)), h('span.faint.ask-place', projectName(who.thread)))
     : who
@@ -40,7 +40,7 @@ export function askFrame({ mark, tone = 'amber', tag, who = null, title, label =
   const note = h(`span.tag.${tone}`, tag);
   return h(
     `section.card.ask-card.${tone}`,
-    { 'aria-label': label },
+    { 'aria-label': label, role },
     h('div.ask-head', h('span.ask-mark', icon(mark)), h('div.ask-heading', from ? h('div.ask-from', from, note) : null, h('div.ask-title', title)), from ? null : note),
     body,
   );

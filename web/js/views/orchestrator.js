@@ -40,6 +40,7 @@ const TOOL_LABELS = {
   list_tasks: 'Checked tasks',
 };
 const DID = { stop: 'Stopped an agent', settle: 'Put a thread aside', activate: 'Brought a thread back', rename: 'Renamed a thread', delete: 'Deleted a thread' };
+const CARD_COMES_MS = 3000;
 const LANDED_SHOWN = 3; // results that are in the project already
 
 function toolLabel(t) {
@@ -243,7 +244,7 @@ export class OrchestratorView {
 
   fill(el, e) {
     const tools = e.tools ?? [];
-    if (e.ask) return this.fillAsk(el, e.ask);
+    if (e.ask) return this.fillAsk(el, e);
     clear(
       el,
       tools.length ? this.steps(e.id, tools) : null,
@@ -253,11 +254,17 @@ export class OrchestratorView {
     );
   }
 
+  /** Its card is there, or about to be: the fleet comes a moment after the entry. */
+  hasCard({ ask, ts }) {
+    return this.asks.has(ask.id) || (ask.state === 'open' && Date.now() - ts < CARD_COMES_MS);
+  }
+
   /** What an agent asked: below as a card while that is open, here in one line once it is over. */
-  fillAsk(el, ask) {
+  fillAsk(el, e) {
+    const { ask } = e;
     const t = findThread(ask.session);
     const from = [agentBadge(ask.agent), t ? threadTitle(t) : ask.name];
-    el.hidden = this.asks.has(ask.id);
+    el.hidden = this.hasCard(e);
     clear(el, answeredAsk(ask, t ? h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, from) : h('span.ask-who', from)));
   }
 
@@ -322,7 +329,7 @@ export class OrchestratorView {
     }
     this.asks = cards;
     const busy = open.filter((a) => !waits.has(a.id));
-    for (const e of state.transcript) if (e.ask && this.entries.has(e.id)) this.entries.get(e.id).hidden = cards.has(e.ask.id);
+    for (const e of state.transcript) if (e.ask && this.entries.has(e.id)) this.entries.get(e.id).hidden = this.hasCard(e);
     const sig = JSON.stringify([shown.map(({ task, thread, state: st }) => [st, task, thread.title]), question, confirms, busy.map(({ id, state: st, task, thread }) => [id, st, task?.id, task?.gate, task?.land, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
     if (sig === this.belowSig) return;
     this.belowSig = sig;
@@ -380,7 +387,7 @@ export class OrchestratorView {
   confirmCard(c) {
     const answer = (approve) => this.ctx.socket.send({ type: 'confirm', id: c.id, approve });
     return askFrame(
-      { mark: 'shield', tag: tr('Needs your OK'), who: 'Vicar', title: `${c.title}?`, label: c.title },
+      { mark: 'shield', tag: tr('Needs your OK'), who: 'Vicar', title: `${c.title}?`, label: c.title, role: 'alertdialog' },
       c.detail ? h('pre.out', c.detail) : null,
       h('div.card-acts', h('button.btn.primary', { type: 'button', onclick: () => answer(true) }, tr('Yes, do it')), h('button.btn', { type: 'button', onclick: () => answer(false) }, tr('No')), h('span.faint.card-hint', tr('or say “yes” / “no”'))),
     );
