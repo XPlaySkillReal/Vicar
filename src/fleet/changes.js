@@ -119,7 +119,7 @@ function parseLog(text) {
 /** What you were shown, if it is still what is there. */
 async function stillThere(machine, dir, seen) {
   const now = await readChanges(machine, dir);
-  if (now.seen !== seen) throw new Error(tr('Something changed there meanwhile. Look at it again first.'));
+  if (now.seen !== seen) throw Object.assign(new Error(tr('Something changed there meanwhile. Look at it again first.')), { code: 'moved' });
   return now;
 }
 
@@ -192,7 +192,7 @@ const HASH = /^[0-9a-f]{40,64}$/;
  * It began where it left the first of `from` that is there: a branch or commit;
  * none of them: only what is not committed.
  */
-export async function readWork(machine, dir, now, from) {
+export async function readWork(machine, dir, now, from, { context = 3 } = {}) {
   if (!HASH.test(now.tree) || !HASH.test(now.head)) throw new Error('Not a state of the project.');
   const out = await ask(
     machine,
@@ -203,7 +203,7 @@ export async function readWork(machine, dir, now, from) {
       '[ -n "$b" ] || exit 7',
       'printf %s "$b"',
       ...['--no-renames --name-status -z', '--no-renames --numstat -z'].map((how) => `printf '\\036'; ${SAFE_GIT} diff ${DIFF} ${how} "$b" ${now.tree} --`),
-      `printf '\\036'; ${SAFE_GIT} diff ${DIFF} "$b" ${now.tree} -- | head -c ${MAX_DIFF + 1}`,
+      `printf '\\036'; ${SAFE_GIT} diff ${DIFF} -U${Number(context)} "$b" ${now.tree} -- | head -c ${MAX_DIFF + 1}`,
       'exit 0',
     ].join('\n'),
     60_000,

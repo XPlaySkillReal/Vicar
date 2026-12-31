@@ -190,8 +190,13 @@ export class Brain {
       }
       for (const q of before?.queue ?? []) await machine.call('thread.unqueue', { thread: threadId, id: q.id });
       const sent = await machine.call('thread.send', { thread: threadId, text: content, source: 'vicar' });
-      if (!sent.turn) throw limitError(this.thread());
-      cur.id = sent.turn;
+      // At a usage limit it was only put in the queue. Nothing of yours may wait there to run days later: it is tried now, and works or fails.
+      cur.id = sent.turn ?? (await machine.call('thread.sendQueued', { thread: threadId, id: sent.queued }));
+      if (!cur.id) {
+        await machine.call('thread.unqueue', { thread: threadId, id: sent.queued }).catch(() => {}); // you are told that it failed: then it must not run later
+        const t = this.thread();
+        throw t?.limitedUntil > Date.now() ? limitError(t) : trError(() => tr('The orchestrator agent was still busy and did not take the message. Send it again.'));
+      }
       if (signal?.aborted) onAbort();
       const end = await Promise.race([over, this.watchdog(cur, machine, threadId)]);
       this.turns += 1;
@@ -220,7 +225,7 @@ export class Brain {
       }
       const t = machine.all.get(threadId);
       if (!t) throw trError(() => tr('The orchestrator’s thread was deleted. It starts again with your next message.'));
-      if (t.status === 'idle' && Date.now() - (t.doneAt ?? 0) > 1500 && t.lastTurnAt && t.doneAt > t.lastTurnAt) return { state: t.lastState, error: t.error };
+      if (t.status === 'idle' && Date.now() - (t.doneAt ?? 0) > 1500 && t.lastTurnAt && t.doneAt > t.lastTurnAt) return { state: t.lastState, error: t.error, code: t.limitedUntil > Date.now() ? 'limit' : null };
       if (Date.now() > until) {
         machine.call('thread.interrupt', { thread: threadId }).catch(() => {});
         throw trError(() => tr('The orchestrator agent is still busy after 15 minutes.'));

@@ -64,6 +64,8 @@ const skipped = {
 
 /** What the checks and the look are worth, each as one short sentence. What is still open says openPoints(). */
 export function gateFacts(gate) {
+  if (gate?.unchecked === 'unknown') return [tr('Vicar could not find out whether files changed in the project folder itself, and checked nothing there')];
+  if (gate?.unchecked) return [tr('files changed in the project folder itself, where Vicar checks nothing')];
   if (!gate?.at || !gate.files) return [];
   const { checks = [], look } = gate;
   const passed = checks.filter((c) => c.ok);
@@ -72,7 +74,7 @@ export function gateFacts(gate) {
     passed.length ? tr('passed: {names}', { names: passed.map((c) => c.name).join(', ') }) : checks.length || gate.ask ? null : tr('no checks ran'),
     gate.ask ? tr('the project’s checks wait for your OK') : null,
     flaky.length ? tr('unreliable, passed only the second time: {names}', { names: flaky.map((c) => c.name).join(', ') }) : null,
-    look === 'clean' ? tr('the look at the changes found nothing') : look === 'skipped' ? (skipped[gate.why]?.(gate) ?? tr('the look at the changes did not work out')) : null,
+    look === 'clean' ? tr('the look at the changes found nothing') : look === 'skipped' && gate.why ? (skipped[gate.why]?.(gate) ?? tr('the look at the changes did not work out')) : null, // without a why it was not its turn: something else is open
   ].filter(Boolean);
 }
 

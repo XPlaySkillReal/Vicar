@@ -29,7 +29,7 @@ export function stages(task, state) {
   const failed = gate?.checks?.some((c) => !c.ok) || gate?.problems?.length > 0;
   const now = gate?.step;
   const works = !found && !now;
-  const plain = found && !gate.files; // nothing changed: nothing to check or to land
+  const plain = found && !gate.files && !gate.unchecked; // nothing changed: nothing to check or to land
   const check = now === 'checks' ? 'now' : now === 'look' ? 'done' : !found ? 'next' : failed ? 'bad' : gate.checks?.length ? 'done' : 'skipped';
   const look = now === 'look' ? 'now' : !found ? 'next' : Array.isArray(gate.look) ? 'bad' : gate.look === 'clean' ? 'done' : 'skipped';
   const into = land?.step ? 'now' : land?.error || land?.ask ? 'bad' : land?.merged ? 'done' : 'next';

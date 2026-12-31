@@ -1,5 +1,6 @@
 import { signInAgain, staySignedIn, watchDesktopUpdate } from './desktop.js';
 import { watchPhoneUpdate } from './phone-app.js';
+import { askText } from './ask-words.js';
 import { headline } from './headline.js';
 import { ownZone } from './clock.js';
 import { h, clear } from './dom.js';
@@ -239,6 +240,12 @@ function handleMessage(msg) {
       }
       break;
     }
+    case 'transcript.ask': {
+      const e = state.transcript.find((x) => x.id === msg.data.id);
+      if (e) e.ask = msg.data.ask;
+      emit('transcript', { op: 'ask', id: msg.data.id, entry: e });
+      break;
+    }
     case 'confirm.request':
       state.orchestrator.confirms = [...state.orchestrator.confirms.filter((c) => c.id !== msg.data.id), msg.data];
       notifyBrowser({ key: `c:${msg.data.id}`, title: tr('Vicar asks: {title}?', { title: msg.data.title }), body: msg.data.detail ?? '', urgent: true, open: () => navigate('#/') });
@@ -376,7 +383,7 @@ function tellAsks({ quiet = false } = {}) {
       told.add(ask.id);
       if (quiet || !n.announceBlocked) continue;
       const go = () => navigate(`#/t/${encodeURIComponent(t.id)}`);
-      const what = ask.kind === 'approval' ? (ask.detail ?? ask.title ?? '') : (ask.questions?.[0]?.question ?? '');
+      const what = ask.kind === 'approval' ? askText(ask) : (ask.questions?.[0]?.question ?? '');
       notifyBrowser({ key: t.id, title: tr('{who} needs you', { who: threadTitle(t) }), body: what, urgent: true, open: go });
       // The orchestrator's page shows the question itself.
       if (state.view.id !== t.id && state.view.kind !== 'orchestrator') toast(what.slice(0, 200), { level: 'warn', kicker: tr('{who} needs you', { who: threadTitle(t) }), action: { label: tr('Open'), run: go }, timeout: 12000 });

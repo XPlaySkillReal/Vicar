@@ -86,6 +86,8 @@ export class Thread extends EventEmitter {
     const open = [...this.asks.keys()].map((id) => this.items.get(id)).filter(Boolean);
     return {
       ...meta,
+      proposed: meta.proposed?.asked ? null : (meta.proposed ?? null),
+      answers: meta.proposed?.asked ? meta.proposed.id : null, // the plan its agent is just answering you about
       status: this.status,
       unread: this.status === 'idle' && (meta.doneAt ?? 0) > (meta.seenAt ?? 0),
       asks: open,
@@ -380,7 +382,6 @@ export class Thread extends EventEmitter {
     const { turn } = this;
     if (!turn) return;
     this.turn = null;
-    const plan = this.items.get(turn.plan);
     if (turn.run) this.stopRun(turn.run);
     // Not every agent says that a command goes on without it: one that has not ended does.
     const ranOn = this.driver ? [...this.items.values()].filter((i) => i.type === 'tool' && i.kind === 'command' && !i.action && i.status === 'running').map((i) => i.id) : [];
@@ -393,6 +394,8 @@ export class Thread extends EventEmitter {
     const more = state === 'done' && Boolean(this.driver) && this.runningAgents().length > 0;
     if (!more) this.meta.tasks = [];
     this.meta.owed = more; // its real end is still to be told
+    const asked = more ? null : this.planAgain();
+    const plan = asked ?? this.items.get(turn.plan);
     Object.assign(this.meta, { turnOpen: false, doneAt: now, lastState: state, error: state === 'error' ? (error ?? 'The agent stopped with an error') : null });
     if (state === 'done') this.meta.resumes = 0;
     if (state === 'error') this.notice(this.meta.error, { level: 'error', code, turn: turn.id });
@@ -403,7 +406,7 @@ export class Thread extends EventEmitter {
     }
     this.item({ id: `${turn.id}-end`, type: 'turn', turn: turn.id, state, ms: now - turn.at });
     this.changed();
-    this.emit('ended', { state, turn: turn.id, source: turn.source, tasks: more ? [] : turn.tasks, error: this.meta.error, code, more, ...(plan?.state === 'open' ? { plan: { id: plan.id, text: plan.text } } : {}) });
+    this.emit('ended', { state, turn: turn.id, source: turn.source, tasks: more ? [] : turn.tasks, error: this.meta.error, code, more, ...(plan?.state === 'open' ? { plan: { id: plan.id, text: plan.text, ...(asked ? { asked: true } : {}) } } : {}) });
     this.noteChanges(turn).catch((err) => log.debug(`${this.id}: ${err.message}`));
     // Stopped by you or by an error: what waits stays until you send it or a turn ends well.
     if (state === 'done') this.drain();
@@ -421,15 +424,14 @@ export class Thread extends EventEmitter {
     if (files.length) this.item({ id: `${turn.id}-files`, type: 'changes', turn: turn.id, root: after.root, from: turn.before.tree, to: after.tree, files: files.slice(0, 500), count: files.length });
   }
 
-  /** The next message from the queue, if the agent is free. */
+  /** The next message from the queue, if the agent is free. Gives its turn. */
   drain({ id = null } = {}) {
     if (this.turn || (this.limited() && !id)) return false;
     const at = id ? this.meta.queue.findIndex((q) => q.id === id) : 0;
     const [m] = at < 0 ? [] : this.meta.queue.splice(at, 1);
     if (!m) return false;
     if (id) this.meta.limitedUntil = null;
-    this.begin({ ...m, at: Date.now() }, { written: m.at });
-    return true;
+    return this.begin({ ...m, at: Date.now() }, { written: m.at });
   }
 
   /** Send a waiting message now: into the running turn, or as the next one. */
@@ -481,9 +483,22 @@ export class Thread extends EventEmitter {
     return plan;
   }
 
-  /** Something you wrote after its plan is your answer to it: it no longer waits. */
+  /**
+   * Something you wrote after its plan is your answer to it: it no longer waits.
+   * While the thread only plans it is no go-ahead, but a question or a wish:
+   * the plan waits again after that turn, unless a new one replaced it.
+   */
   planAnswered({ at, source }) {
-    if (this.meta.proposed && at > this.meta.proposed.at && !['restart', 'limit'].includes(source)) this.meta.proposed = null;
+    const { proposed, plan } = this.meta;
+    if (proposed && at > proposed.at && !['restart', 'limit'].includes(source)) this.meta.proposed = plan ? { ...proposed, asked: true } : null;
+  }
+
+  /** The answer about its plan is there: the plan waits again. Gives it, or null when you asked nothing. */
+  planAgain() {
+    const { proposed } = this.meta;
+    if (!proposed?.asked) return null;
+    this.meta.proposed = { id: proposed.id, at: proposed.at };
+    return this.items.get(proposed.id) ?? null;
   }
 
   planText(id) {
@@ -608,8 +623,9 @@ export class Thread extends EventEmitter {
     if (this.turn || !(owed || tasks.length)) return;
     clearTimeout(this.settleTimer);
     Object.assign(this.meta, { tasks: [], owed: false, ...(owed ? { doneAt: Date.now() } : {}) });
+    const plan = this.planAgain();
     this.changed();
-    this.emit('ended', { state: 'done', turn: null, source: null, tasks, error: null, code: null, more: false });
+    this.emit('ended', { state: 'done', turn: null, source: null, tasks, error: null, code: null, more: false, ...(plan ? { plan: { id: plan.id, text: plan.text, asked: true } } : {}) });
   }
 
   // --- changes from outside ---------------------------------------------------------
@@ -681,6 +697,7 @@ export class Thread extends EventEmitter {
     }
     if (this.wasOpen) {
       Object.assign(this.meta, { tasks: [], lastState: 'interrupted' });
+      this.planAgain();
       this.changed();
     }
     this.wakeAtLimit();

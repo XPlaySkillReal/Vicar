@@ -1,6 +1,7 @@
 // What an agent asks you, in words: an approval or a question (a host's "ask"
 // item, host/src/thread.js), and an answer in words back into a reply.
 
+import { askBrief, askText } from '../../web/js/ask-words.js';
 import { tr } from '../../web/js/i18n.js';
 import { spokenQuestion } from '../voice/speech.js';
 
@@ -20,9 +21,25 @@ export function describeAsk(item) {
 
 /** One line for a notice or a notification. */
 export function askTitle(item) {
-  if (item.kind === 'approval') return tr('Approve: {what}', { what: oneLine(item.title || item.detail || item.what) });
+  if (item.kind === 'approval') return tr('Approve: {what}', { what: oneLine(askText(item)) });
   return oneLine(item.questions?.[0]?.question ?? item.title);
 }
+
+/** What the conversation keeps of an ask: enough for one line once it is over. */
+export function askNote(session, item) {
+  const { id, kind, what, title, path, questions } = item;
+  const short = (t) => (t === undefined ? undefined : oneLine(t));
+  return {
+    ...from(session, id),
+    kind,
+    ...(kind === 'approval' ? { what, title: short(title), path, ...(what === 'command' ? { detail: short(item.detail) } : { about: short(askBrief(item).replace(/\n/g, ', ')) }) } : { questions: (questions ?? []).map((q) => ({ question: q.question })) }),
+  };
+}
+
+/** The same for a plan that waits for your OK. */
+export const planNote = (session, plan) => ({ ...from(session, plan.id), kind: 'plan' });
+
+const from = (session, id) => ({ id, session: session.id, agent: session.agent, name: session.name, state: 'open' });
 
 /** The ask with its choices, for a notice on the screen. */
 export function shownAsk(label, item) {

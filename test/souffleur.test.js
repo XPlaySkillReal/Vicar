@@ -44,7 +44,7 @@ const machine = {
     if (method === 'think') return think(p);
     if (promptFails) throw promptFails;
     // What Vicar adds to every task comes last; a command of the agent goes out alone.
-    const [, text, added] = /^([\s\S]*?)(\n\n\[Vicar\] Begin your last answer with one sentence in English [^\n]*)?$/.exec(p.text);
+    const [, text, added] = /^([\s\S]*?)(\n\n\[Vicar\] Begin your last answer, also one that a hook makes you add, with one sentence in English [^\n]*)?$/.exec(p.text);
     assert.equal(Boolean(added), !text.startsWith('/'), p.text);
     prompts.push({ ...p, text });
     return { turn: 'r1' };

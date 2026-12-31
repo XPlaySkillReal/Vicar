@@ -101,8 +101,9 @@ test('stopping it keeps what waits until you send again', async () => {
   await once(host, 'ended', id);
   const t = await host.call('thread.get', { thread: id });
   assert.deepEqual([t.status, t.lastState, t.queue.length], ['idle', 'interrupted', 1]);
-  assert.equal(await host.call('thread.sendQueued', { thread: id, id: queued }), true);
-  assert.equal((await once(host, 'ended', id)).reply, 'You said: next');
+  const turn = await host.call('thread.sendQueued', { thread: id, id: queued });
+  const end = await once(host, 'ended', id);
+  assert.deepEqual([end.turn, end.reply], [turn, 'You said: next'], 'it gives the turn that began');
   host.close();
 });
 
@@ -326,6 +327,23 @@ test('a task is over only when the subagents in the background are', async () =>
   const over = once(host, 'ended', id);
   host.threads.get(id).closeDriver();
   assert.deepEqual((await over).tasks, ['k2']);
+  host.close();
+});
+
+test('a question about a plan with subagents in the background: the plan waits again at the real end, however that comes', async () => {
+  const { host, cwd, drivers } = world();
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, plan: true, text: 'plan' });
+  await once(host, 'ended', id);
+  const { id: plan } = host.get(id).summary().proposed;
+  for (const end of [() => drivers[0].finish(), () => host.get(id).closeDriver()]) {
+    await host.call('thread.send', { thread: id, text: 'background why' });
+    const first = await once(host, 'ended', id);
+    assert.deepEqual([first.more, first.plan, host.get(id).summary().proposed, host.get(id).summary().answers], [true, undefined, null, plan]);
+    const over = once(host, 'ended', id);
+    end();
+    assert.deepEqual((await over).plan, { id: plan, text: '# Do it', asked: true });
+    assert.equal(host.get(id).summary().proposed.id, plan);
+  }
   host.close();
 });
 

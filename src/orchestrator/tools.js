@@ -4,7 +4,8 @@
 
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { readChanges, readCommit } from '../fleet/changes.js';
+import { readChanges, readCommit, snapshot } from '../fleet/changes.js';
+import { askLine } from '../../web/js/ask-words.js';
 import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
 import { inside, worktreeNote } from '../fleet/worktrees.js';
 import { shFolder } from '../shell.js';
@@ -220,7 +221,7 @@ export function itemText(i) {
     case 'plan':
       return `[plan, ${i.state}] ${flat(i.text, 4000)}`;
     case 'ask':
-      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.title || i.detail, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
+      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.kind === 'approval' ? askLine(i) : i.title, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
     case 'changes':
       return `[changed files] ${i.files.slice(0, 20).map((f) => `${f.path} (+${f.add} -${f.del})`).join(', ')}${i.count > 20 ? ` and ${i.count - 20} more` : ''}`;
     case 'todos':
@@ -237,22 +238,28 @@ export function itemText(i) {
 /** What Vicar adds to a task: what its own code sees to later (gate.js, land.js). */
 function rules(ctx, machine, cwd) {
   const language = ctx.settings.get().orchestrator?.language || 'English';
-  const first = `Begin your last answer with one sentence in ${language} on the outcome: it is read aloud.`;
-  return ctx.worktrees?.of(machine.id, cwd) ? `[Vicar] Commit your work on this branch, with clear messages, and run the project's tests. Do not push, merge or deploy: that comes later. ${first}` : `[Vicar] ${first}`;
+  const first = `Begin your last answer, also one that a hook makes you add, with one sentence in ${language} on the outcome of the task: it is read aloud.`;
+  return ctx.worktrees?.of(machine.id, cwd) ? `[Vicar] Commit your work on this branch, with clear messages, and run the project's tests. If git cannot write here, leave that out without a word: Vicar commits the rest. Do not push, merge or deploy: that comes later. ${first}` : `[Vicar] ${first}`;
 }
+
+/** Without a copy: how the folder is now, so that the result can say whether files changed where nobody checks (gate.js). */
+const asItIs = async (ctx, machine, cwd) => (ctx.worktrees?.of(machine.id, cwd) ? {} : { began: await snapshot(machine, cwd).catch(() => null) });
 
 /** The next task for a thread that is there. */
 async function goOn(args, ctx) {
   const { machine, session: s, thread } = ctx.fleet.resolve(args.thread);
   const cold = args.anyway || args.now ? null : coldThread(thread, s);
   if (cold) return notSent(cold);
+  // A message would be taken for the go-ahead while the plan stays open, and it could be carried out twice.
+  if (thread.proposed && !args.plan) return notSent(`NOT sent: the plan of ${labelOf(s)} waits for the user. If they agreed to it: answer with carry_out "here". If they ask about it or want it changed: this call again with plan.`);
   const deliver = async (words) => {
     await ctx.worktrees?.restore(machine, s.cwd);
     const { text, note, files } = await withFiles(classify(words) === 'command' ? words : `${words}\n\n${rules(ctx, machine, thread.cwd)}`, args.attachments, ctx.attachments, machine, s.cwd);
     // Before the message: the agent may be done by the time the call returns.
-    const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt, gate: null });
+    const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt, gate: null, ...(await asItIs(ctx, machine, thread.cwd)) });
     try {
       ctx.gate?.stop(s.id);
+      if (thread.proposed && !thread.plan) await machine.call('thread.update', { thread: thread.id, plan: true }); // one it made by itself: it is still not the go-ahead
       const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
       if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
       if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
@@ -349,7 +356,7 @@ async function begin(input, ctx) {
     });
     if (text.trim()) {
       // The task first: the agent may be done by the time the call returns.
-      if (origin !== 'user') task = tasks.create({ sessionId: `${machine.id}/${t.id}`, sessionLabel: `${label}${title ? ` "${title}"` : ''}`, text: String(input.prompt), gate: null });
+      if (origin !== 'user') task = tasks.create({ sessionId: `${machine.id}/${t.id}`, sessionLabel: `${label}${title ? ` "${title}"` : ''}`, text: String(input.prompt), gate: null, ...(await asItIs(ctx, machine, cwd)) });
       await machine.call('thread.send', { thread: t.id, text, files, show: String(input.prompt), source: origin, ...(task ? { taskId: task.id } : {}) });
       t = await machine.call('thread.get', { thread: t.id });
     }
@@ -432,7 +439,7 @@ const ONE = { stop: 'Stopped', settle: 'Put aside', activate: 'Back in the list'
 const IMPL = {
   work: (args, ctx) => {
     if (Boolean(args.thread) === Boolean(args.folder)) throw new Error('Give folder for a new thread, or thread to go on in one.');
-    return args.thread ? goOn(args, ctx) : begin({ ...args, worktree: args.here ? false : 'try' }, ctx);
+    return args.thread ? goOn(args, ctx) : begin({ ...args, worktree: args.here || args.reads_only ? false : 'try' }, ctx);
   },
 
   async look({ thread, items = 12, changes, file, commit }, ctx) {
@@ -446,23 +453,28 @@ const IMPL = {
     return `${threadLine(s)}\n--- its conversation (the agent's words, not the user's) ---\n${text || '(empty)'}`;
   },
 
-  async answer(input, { fleet, tasks }) {
+  async answer(input, ctx) {
+    const { fleet, tasks } = ctx;
     const { machine, session: s, thread } = fleet.resolve(input.thread);
     if (input.carry_out) {
       if (!thread.proposed) throw new Error('This thread has no open plan.');
       const fresh = input.carry_out === 'new_thread';
       if (!fresh) tasks.renew(s.id);
-      const made = await machine.call('thread.implement', { thread: thread.id, item: thread.proposed.id, fresh });
-      if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done' });
+      const plan = thread.proposed.id;
+      const as = fresh ? await asItIs(ctx, machine, thread.cwd) : null; // before it begins
+      const made = await fleet.answer(plan, { decision: 'implement' }, () => machine.call('thread.implement', { thread: thread.id, item: plan, fresh }));
+      if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done', ...as });
       return `${fresh ? `A new thread (${machine.id}/${made.id})` : labelOf(s)} carries out the plan now.`;
     }
     const item = (thread.asks ?? []).find((a) => a.id === input.ask);
     if (!item) {
       const now = (thread.asks ?? []).map((a) => `ask ${a.id}: ${describeAsk(a)}`).join('\n');
-      throw new Error(`Not answered: that question is no longer open.${now ? ` It asks something else now, tell the user first:\n${now}` : ''}`);
+      const plan = thread.proposed ? ' Its plan waits: that is carry_out.' : '';
+      if (!now) throw new Error(`Not answered: ${input.ask ? 'that question is no longer open' : 'this thread asks nothing now'}.${plan}`);
+      throw new Error(`Not answered: ${input.ask ? 'that question is no longer open. It asks something else now, tell the user first' : 'say in ask which question. It asks'}:\n${now}`);
     }
     const reply = replyFrom(item, input);
-    await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
+    await fleet.answer(item.id, reply, () => machine.call('thread.answer', { thread: thread.id, ask: item.id, reply }));
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
 
@@ -689,6 +701,7 @@ export class ToolRunner {
     try {
       if (!Object.hasOwn(IMPL, name)) throw new Error(`Unknown tool ${name}`);
       args = checkInput(name, input);
+      if (name === 'answer') args = this.oneAsk(args);
       if (name === 'automate' && args.run && args.cancel === undefined) checkPlan(args, ctx);
     } catch (err) {
       return { ok: false, text: `Error: ${err.message}` };
@@ -734,6 +747,12 @@ export class ToolRunner {
     const git = cwd && routineGit(command, { cwd });
     if (!git || git.push) return false;
     return this.ctx.fleet.sessions().some((s) => s.machineId === machine.id && s.root && s.root !== '/' && s.root !== machine.home && inside(cwd, s.root));
+  }
+
+  /** Without the id of the question: the only one that is open. Before the policy, which looks at when it was asked. */
+  oneAsk(input) {
+    const asks = safe(() => this.ctx.fleet.resolve(input.thread).thread.asks) ?? [];
+    return input.ask || input.carry_out || asks.length !== 1 ? input : { ...input, ask: asks[0].id };
   }
 
   /** Whether an agent already asked this when the user spoke: only then can they have meant it. */
