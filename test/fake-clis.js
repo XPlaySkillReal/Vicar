@@ -159,6 +159,12 @@ function agy(args) {
       if (text === 'edit') update({ sessionUpdate: 'tool_call', toolCallId: 'call_2', name: 'edit_file', kind: 'edit', status: 'completed', title: 'a.js', rawInput: { Path: '/p/a.js' }, content: [{ type: 'diff', path: '/p/a.js', oldText: 'old', newText: 'new' }] });
       if (text === 'plan') update({ sessionUpdate: 'tool_call', toolCallId: 'call_3', name: 'write_file', kind: 'edit', status: 'completed', rawInput: { Path: '/x/implementation_plan.md', Content: '# The plan\n1. Go', ArtifactMetadata: { RequestFeedback: true } } });
       if (text === 'question') await ask('elicitation/create', { mode: 'form', message: 'Please answer', requestedSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Which color?', oneOf: [{ const: '1', title: 'Red' }, { const: '2', title: 'Blue' }] }, q1_other: { type: 'string', title: 'Other' }, q2: { type: 'array', title: 'Which sizes?', items: { anyOf: [{ const: '1', title: 'S' }, { const: '2', title: 'L' }] } }, q2_other: { type: 'string', title: 'Other' } } } });
+      // As agy 1.6 does it: an error is a text like any other, and the turn ends as if all were well.
+      if (text.startsWith('quota')) {
+        if (text !== 'quota') update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-3', content: { type: 'text', text: 'I will write the file now.' } });
+        update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-4', content: { type: 'text', text: '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 86h9m25s.\n' } });
+        if (text !== 'quota passes') return { stopReason: 'end_turn' };
+      }
       for (const part of ['Said', `: ${text}`]) update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-4', content: { type: 'text', text: part } });
       return { stopReason: 'end_turn', usage };
     },

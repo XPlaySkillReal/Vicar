@@ -2,7 +2,7 @@
 // what is going on around it (details) or one thing opened up (its changes, a
 // subagent).
 
-import { h, clear, icon, debounce } from '../dom.js';
+import { h, clear, clockTime, icon, debounce } from '../dom.js';
 import { del, get, post, put } from '../api.js';
 import { latestTodos } from '../blocks.js';
 import { menuItem, menuLine, popover } from '../menu.js';
@@ -302,7 +302,7 @@ export class ThreadView {
       const text = tr('Working for {time}', { time });
       if (this.statusText !== text) clear(this.status, h('span.spin'), h('span', (this.statusText = text)));
     } else if (t?.limitedUntil > Date.now()) {
-      const text = tr('The usage limit is reached. It resets {time}.', { time: new Date(t.limitedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+      const text = tr('The usage limit is reached. It resets {time}.', { time: clockTime(t.limitedUntil) });
       if (this.statusText === text) return;
       this.statusText = text;
       const auto = h('input', { type: 'checkbox', checked: t.autoContinue === true, onchange: () => put(url(this.id), { autoContinue: auto.checked }).catch(toastError) });

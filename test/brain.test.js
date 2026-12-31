@@ -82,7 +82,8 @@ Driver.prototype.send = async function send({ text }) {
   else if (text.includes('delete it')) {
     say('a', 'One moment.');
     say('b', (await tool('thread', { do: 'delete', threads: ['api'] })).text);
-  } else if (text.includes('hang')) return void (await new Promise(() => {}));
+  } else if (text.includes('at the limit')) return void t.turnEnded({ state: 'error', error: 'Quota reached', code: 'limit', until: Date.now() + 3 * 86_400_000 });
+  else if (text.includes('hang')) return void (await new Promise(() => {}));
   else say('a', 'Hello from the agent.');
   await t.turnEnded();
 };
@@ -141,9 +142,18 @@ test('the orchestrator is a thread of its own and acts through its tools', async
     assert.match(result.text, /^One moment\. The user declined/);
     assert.ok(world.get(api));
 
+    // At its usage limit: each message of yours is tried, and none stays in the queue to run days later.
+    for (const n of [5, 6]) {
+      result = await say('at the limit');
+      assert.equal(result.state, 'error');
+      assert.match(result.error, /itself is at its usage limit: “Quota reached”/);
+      assert.deepEqual([world.got(id).length, world.get(id).meta.queue], [n, []]);
+    }
+    assert.equal((await say('and now?')).text, 'Hello from the agent.');
+
     // Stopped in the middle.
     const hanging = say('hang');
-    await until(() => world.got(id).length === 5);
+    await until(() => world.got(id).length === 8);
     orchestrator.cancel();
     assert.equal((await hanging).state, 'cancelled');
     await until(() => !world.get(id).turn);

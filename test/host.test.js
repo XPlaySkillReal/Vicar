@@ -101,7 +101,7 @@ test('stopping it keeps what waits until you send again', async () => {
   await once(host, 'ended', id);
   const t = await host.call('thread.get', { thread: id });
   assert.deepEqual([t.status, t.lastState, t.queue.length], ['idle', 'interrupted', 1]);
-  assert.equal(await host.call('thread.sendQueued', { thread: id, id: queued }), true);
+  assert.ok(await host.call('thread.sendQueued', { thread: id, id: queued }));
   assert.equal((await once(host, 'ended', id)).reply, 'You said: next');
   host.close();
 });

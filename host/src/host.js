@@ -23,6 +23,7 @@ export class Host extends EventEmitter {
     this.store = store;
     this.agents = agents;
     this.usage = usage;
+    this.agents.used = (r) => this.usage.add(r); // calls outside of any thread
     this.mcp = mcp; // (thread) => MCP server definition for its agent, see mcp.js
     this.threads = new Map();
     this.toolCalls = new Map(); // id -> { resolve, thread }
@@ -84,7 +85,7 @@ export class Host extends EventEmitter {
     t.on('delta', (d) => this.emit('items', t.id, { thread: t.id, delta: d }));
     t.on('ask', (item) => now('ask', { thread: t.id, item }));
     t.on('ended', (e) => now('ended', { thread: t.id, ...e, reply: lastReply(t) }));
-    t.on('untitled', (text) => this.agents.title?.(text).then((title) => title && t.titled(title), (err) => log.debug(`title: ${err.message}`)));
+    t.on('untitled', (text) => this.agents.title?.(text, t.meta.cwd).then((title) => title && t.titled(title), (err) => log.debug(`title: ${err.message}`)));
     t.on('commands', (list) => !t.meta.via && this.agents.offered?.(t.meta.agent, t.meta.cwd, list));
     t.on('limits', (l) => {
       l.agent = t.meta.agent;
