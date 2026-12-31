@@ -55,6 +55,7 @@ export class OrchestratorView {
     this.ctx = ctx;
     this.voice = ctx.voice;
     this.entries = new Map();
+    this.shownAt = new Map(); // entry of an ask -> when this page first drew it
     this.openSteps = new Set(); // replies whose steps you unfolded; survives redraws
     this.asks = new Map(); // cards of open asks and plans: id -> element
 
@@ -255,8 +256,8 @@ export class OrchestratorView {
   }
 
   /** Its card is there, or about to be: the fleet comes a moment after the entry. */
-  hasCard({ ask, ts }) {
-    return this.asks.has(ask.id) || (ask.state === 'open' && Date.now() - ts < CARD_COMES_MS);
+  hasCard({ id, ask }) {
+    return this.asks.has(ask.id) || (ask.state === 'open' && Date.now() - this.shownAt.get(id) < CARD_COMES_MS);
   }
 
   /** What an agent asked: below as a card while that is open, here in one line once it is over. */
@@ -264,8 +265,12 @@ export class OrchestratorView {
     const { ask } = e;
     const t = findThread(ask.session);
     const from = [agentBadge(ask.agent), t ? threadTitle(t) : ask.name];
+    // By this page's clock: the server's may be ahead. Looked at again in any case: none may come (its machine is away), or one that came may be gone.
+    if (!this.shownAt.has(e.id)) {
+      this.shownAt.set(e.id, Date.now());
+      setTimeout(() => this.entries.has(e.id) && (this.entries.get(e.id).hidden = this.hasCard(e)), CARD_COMES_MS + 50);
+    }
     el.hidden = this.hasCard(e);
-    if (el.hidden && !this.asks.has(ask.id)) setTimeout(() => (el.hidden = this.hasCard(e)), CARD_COMES_MS + 50); // none came: its machine is away
     clear(el, answeredAsk(ask, t ? h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, from) : h('span.ask-who', from)));
   }
 

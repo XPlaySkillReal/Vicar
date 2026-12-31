@@ -364,7 +364,7 @@ test('what an agent of the orchestrator asks is a card there, then one line; and
   await b.size(1400, 900);
 
   // An entry comes a moment before the fleet with its card: it is not shown as a line in between.
-  await store(`state.transcript.push({ ...state.transcript.at(-1), id: 'e_soon', ts: Date.now(), ask: { ...state.transcript.at(-1).ask, id: 'soon' } }); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
+  await store(`state.transcript.push({ ...state.transcript.at(-1), id: 'e_soon', ts: Date.now() + 3600_000, ask: { ...state.transcript.at(-1).ask, id: 'soon' } }); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
   assert.equal(await b.ev(line), '');
   await until(async () => /Needs your OK/.test(await b.ev(line))); // by itself after 3 s: no card came, its machine is away
   await store(`state.transcript.pop(); emit('transcript')`);
