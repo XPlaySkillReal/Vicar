@@ -164,7 +164,10 @@ export class Gate extends EventEmitter {
       const dir = thread.cwd;
       const copy = this.worktrees.of(machine.id, dir);
       // In a folder it shares with you, it is not Vicar's to say what belongs to the task.
-      if (!copy && !asked) return done();
+      if (!copy && !asked) {
+        const now = task.began && (await snapshot(machine, dir));
+        return done(now && !sameStamp(task.began, now) ? { unchecked: true } : {});
+      }
       at('commit');
       const problems = [];
       const left = copy ? await readChanges(machine, dir) : null;

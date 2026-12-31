@@ -203,6 +203,21 @@ test('a folder without git: the agent works in it, and Vicar says that it checke
   assert.equal(has(plain, 'a.txt'), true);
 });
 
+test('work in the project folder itself: that files changed there unchecked is said, and nothing when none did', async () => {
+  const root = repo('here');
+  await s.allow(root);
+  s.play.worker = async ({ put, t }) => (put('broken', 'x\n'), git(t.meta.cwd, 'add', '-A'), git(t.meta.cwd, 'commit', '-qm', 'broken'));
+  await s.give('Here', root, 'Break it', { here: true });
+  const t = await s.checked('Here');
+  assert.deepEqual([t.gate.unchecked, t.gate.checks, t.gate.files], [true, [], null]);
+  const [said] = await until(async () => ((await s.told(/“Here”/)).length ? s.told(/“Here”/) : null));
+  assert.match(said.text, /- files changed in the project folder itself, where Vicar checks nothing/);
+  s.play.worker = async ({ say }) => say('There are two.');
+  await s.give('Only read', root, 'Count them', { here: true });
+  assert.equal((await s.checked('Only read')).gate.unchecked, undefined);
+  assert.doesNotMatch((await until(async () => ((await s.told(/“Only read”/)).length ? s.told(/“Only read”/) : null)))[0].text, /files changed/);
+});
+
 test('a thread of yours is left alone until you want it looked at', async () => {
   const root = repo('mine');
   await s.allow(root);

@@ -16,7 +16,7 @@ export function checkedReport(task, thread) {
   const title = nameOf(task, thread);
   const said = headline(result ?? '') || tr('It is done.');
   // Nothing changed: the answer is the result.
-  if (!gate.files) return lines([tr('“{title}”: {said}', { title, said }), ...rest(result, said), bullets(openPoints(gate).map(pointWords))]);
+  if (!gate.files) return lines([tr('“{title}”: {said}', { title, said }), ...rest(result, said), bullets([...gateFacts(gate), ...openPoints(gate).map(pointWords)])]);
   const open = openPoints(gate);
   const first = open.length ? tr('Open points in “{title}”: {n}. {said}', { title, n: open.length, said }) : tr('“{title}”: {said}', { title, said });
   return lines([first, '', bullets([tr('files changed: {n}', { n: gate.files }), ...gateFacts(gate)]), ...(open.length ? ['', bullets(open.map(pointWords))] : [])]);

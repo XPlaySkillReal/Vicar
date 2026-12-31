@@ -64,6 +64,7 @@ const skipped = {
 
 /** What the checks and the look are worth, each as one short sentence. What is still open says openPoints(). */
 export function gateFacts(gate) {
+  if (gate?.unchecked) return [tr('files changed in the project folder itself, where Vicar checks nothing')];
   if (!gate?.at || !gate.files) return [];
   const { checks = [], look } = gate;
   const passed = checks.filter((c) => c.ok);
