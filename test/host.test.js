@@ -330,6 +330,23 @@ test('a task is over only when the subagents in the background are', async () =>
   host.close();
 });
 
+test('a question about a plan with subagents in the background: the plan waits again at the real end, however that comes', async () => {
+  const { host, cwd, drivers } = world();
+  const { id } = await host.call('thread.create', { agent: 'fake', cwd, plan: true, text: 'plan' });
+  await once(host, 'ended', id);
+  const { id: plan } = host.get(id).summary().proposed;
+  for (const end of [() => drivers[0].finish(), () => host.get(id).closeDriver()]) {
+    await host.call('thread.send', { thread: id, text: 'background why' });
+    const first = await once(host, 'ended', id);
+    assert.deepEqual([first.more, first.plan, host.get(id).summary().proposed, host.get(id).summary().answers], [true, undefined, null, plan]);
+    const over = once(host, 'ended', id);
+    end();
+    assert.deepEqual((await over).plan, { id: plan, text: '# Do it', asked: true });
+    assert.equal(host.get(id).summary().proposed.id, plan);
+  }
+  host.close();
+});
+
 test('a message the agent cannot take right now waits instead of getting lost', async () => {
   const { host, cwd, drivers } = world();
   const { id } = await host.call('thread.create', { agent: 'fake', cwd, text: 'hold' });
