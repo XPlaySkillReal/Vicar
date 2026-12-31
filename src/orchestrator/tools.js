@@ -238,7 +238,7 @@ export function itemText(i) {
 function rules(ctx, machine, cwd) {
   const language = ctx.settings.get().orchestrator?.language || 'English';
   const first = `Begin your last answer with one sentence in ${language} on the outcome: it is read aloud.`;
-  return ctx.worktrees?.of(machine.id, cwd) ? `[Vicar] Commit your work on this branch, with clear messages, and run the project's tests. Do not push, merge or deploy: that comes later. ${first}` : `[Vicar] ${first}`;
+  return ctx.worktrees?.of(machine.id, cwd) ? `[Vicar] Commit your work on this branch, with clear messages, and run the project's tests. If git cannot write here, leave that out without a word: Vicar commits the rest. Do not push, merge or deploy: that comes later. ${first}` : `[Vicar] ${first}`;
 }
 
 /** The next task for a thread that is there. */
@@ -246,6 +246,8 @@ async function goOn(args, ctx) {
   const { machine, session: s, thread } = ctx.fleet.resolve(args.thread);
   const cold = args.anyway || args.now ? null : coldThread(thread, s);
   if (cold) return notSent(cold);
+  // A message would be taken for the go-ahead while the plan stays open, and it could be carried out twice.
+  if (thread.proposed && !args.plan) return notSent(`NOT sent: the plan of ${labelOf(s)} waits for the user. If they agreed to it: answer with carry_out "here". If they want it changed: this call again with plan.`);
   const deliver = async (words) => {
     await ctx.worktrees?.restore(machine, s.cwd);
     const { text, note, files } = await withFiles(classify(words) === 'command' ? words : `${words}\n\n${rules(ctx, machine, thread.cwd)}`, args.attachments, ctx.attachments, machine, s.cwd);

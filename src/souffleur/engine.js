@@ -15,12 +15,12 @@ export class EngineError extends Error {
 
 /** @param {{machine: () => object, model: () => string}} opts */
 export function claudeEngine({ machine, model }) {
-  return async function run({ system, input, schema, timeoutMs, effort = 'low', signal }) {
+  return async function run({ system, input, schema, timeoutMs, effort = 'low', signal, cwd, purpose }) {
     const stopped = new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new EngineError('cancelled', tr('Cancelled.'))), { once: true }));
     let r;
     try {
       if (signal?.aborted) throw new EngineError('cancelled', tr('Cancelled.'));
-      const call = machine().call('think', { system, input: JSON.stringify(input), schema, model: model(), effort, timeoutMs }, { timeoutMs: (timeoutMs ?? 60000) + 10000 });
+      const call = machine().call('think', { system, input: typeof input === 'string' ? input : JSON.stringify(input), schema, model: model(), effort, timeoutMs, cwd, purpose }, { timeoutMs: (timeoutMs ?? 60000) + 10000 });
       r = await (signal ? Promise.race([call, stopped]) : call);
     } catch (err) {
       throw err instanceof EngineError ? err : new EngineError('offline', err.message);

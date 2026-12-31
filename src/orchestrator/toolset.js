@@ -28,7 +28,7 @@ export const TOOLS = [
       model: str('Only when the user named one.'),
       effort: str('Only when the user named one.'),
       mode: str('Only when the user named one.', { enum: ['ask', 'edits', 'auto', 'full'] }),
-      plan: bool('It proposes a plan first; the user approves it before anything changes.'),
+      plan: bool('It proposes a plan first, which the user has to approve. Only when they want that.'),
       now: bool('For a thread at work: into its running turn instead of after it.'),
       attachments: { type: 'array', items: { type: 'string' }, description: 'Ids of files the user attached.' },
       anyway: bool('Send although its cache is cold. Only when the user chose that.'),

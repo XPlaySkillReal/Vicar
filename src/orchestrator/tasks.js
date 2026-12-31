@@ -79,7 +79,7 @@ export class Tasks {
   /** You had more to say in its thread: what was found out so far no longer counts. One that is landing right now goes on. */
   renew(sessionId) {
     const task = this.of(sessionId);
-    if (task?.gate !== undefined && !task.land?.step) this.set(task.id, { gate: null, sent: false, land: undefined, was: seenIn(task).was });
+    if (task?.gate !== undefined && !task.land?.step) this.set(task.id, { gate: null, sent: false, found: undefined, land: undefined, was: seenIn(task).was });
   }
 
   /** Its prompt never reached the agent: as if it had not been made. */

@@ -44,3 +44,20 @@ test('a thread whose cache is cold gets nothing until you chose it', async () =>
   assert.equal((await send({ anyway: true })).ok, true);
   assert.equal(sent.length, 1);
 });
+
+test('a thread whose plan waits gets no message that could pass for the go-ahead', async () => {
+  const sent = [];
+  const thread = { id: 't', status: 'idle', asks: [], queue: [], proposed: { id: 'p', at: 1 } };
+  const runner = new ToolRunner({
+    settings: { get: () => ({ orchestrator: {} }) },
+    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (m, p) => (sent.push([m, p]), { turn: 'r' }) } }) },
+    tasks: { create: () => ({ id: 't1' }), drop() {}, renew() {} },
+    confirm: async () => true,
+  });
+  const held = await runner.run('work', { thread: 'local/t', prompt: 'Approved, carry it out' }, { turnKind: 'user' });
+  assert.match(held.text, /NOT sent[^]*carry_out/);
+  assert.deepEqual([held.sent, sent.length], [false, 0]);
+  assert.equal((await runner.run('work', { thread: 'local/t', prompt: 'Per week instead', plan: true }, { turnKind: 'user' })).ok, true);
+  assert.equal((await runner.run('answer', { thread: 'local/t', carry_out: 'here' }, { turnKind: 'user' })).ok, true);
+  assert.deepEqual(sent.map(([m]) => m), ['thread.send', 'thread.implement']);
+});
