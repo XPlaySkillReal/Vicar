@@ -73,7 +73,7 @@ export function gateFacts(gate) {
     passed.length ? tr('passed: {names}', { names: passed.map((c) => c.name).join(', ') }) : checks.length || gate.ask ? null : tr('no checks ran'),
     gate.ask ? tr('the project’s checks wait for your OK') : null,
     flaky.length ? tr('unreliable, passed only the second time: {names}', { names: flaky.map((c) => c.name).join(', ') }) : null,
-    look === 'clean' ? tr('the look at the changes found nothing') : look === 'skipped' ? (skipped[gate.why]?.(gate) ?? tr('the look at the changes did not work out')) : null,
+    look === 'clean' ? tr('the look at the changes found nothing') : look === 'skipped' && gate.why ? (skipped[gate.why]?.(gate) ?? tr('the look at the changes did not work out')) : null, // without a why it was not its turn: something else is open
   ].filter(Boolean);
 }
 

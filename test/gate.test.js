@@ -57,7 +57,9 @@ test('a failed check goes back once, with its output; what is left then waits fo
   assert.equal(t.gate.look, 'skipped', 'no model looks at what does not pass');
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(turns, 2, 'and not again by itself');
-  assert.equal((await s.told(/“Broken”/)).length, 1);
+  const said = await s.told(/“Broken”/);
+  assert.equal(said.length, 1);
+  assert.doesNotMatch(said[0].text, /look at the changes/, 'it was not its turn');
 
   // You have it fixed: that is a new instruction, with one message back again.
   s.play.worker = async ({ t: thread }) => (turns++, fs.rmSync(path.join(thread.meta.cwd, 'broken')), put(thread.meta.cwd, 'fine.js', 'x\n'));
