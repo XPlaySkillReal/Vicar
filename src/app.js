@@ -23,7 +23,7 @@ import { Projects } from './fleet/projects.js';
 import { Actions, isPlain } from './fleet/actions.js';
 import { Worktrees, inside, worktreeNote } from './fleet/worktrees.js';
 import { History, perDay } from './orchestrator/history.js';
-import { checkPlan, removeThread } from './orchestrator/tools.js';
+import { asItIs, checkPlan, removeThread } from './orchestrator/tools.js';
 import { mayInterrupt } from '../web/js/quiet.js';
 import { headline } from '../web/js/headline.js';
 import { auditOutcome, taskOutcome } from '../web/js/outcomes.js';
@@ -1106,17 +1106,18 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   // --- its result ---------------------------------------------------------------
 
   /** The task the check belongs to; for a thread of yours there is none before you want one. */
-  const lookedAfter = (id, thread) => {
-    const task = tasks.of(id);
-    if (task?.gate !== undefined) return task;
+  const lookAfter = async (id, machine, thread) => {
+    if (tasks.of(id)?.gate !== undefined) return;
+    const as = await asItIs({ worktrees }, machine, thread.cwd); // so that later turns can say whether files changed
+    if (tasks.of(id)?.gate !== undefined) return;
     const s = fleet.sessions().find((x) => x.id === id);
-    return tasks.create({ sessionId: id, sessionLabel: s ? sessionLabel(s) : id, text: thread.title ?? '', gate: null, state: 'done' });
+    tasks.create({ sessionId: id, sessionLabel: s ? sessionLabel(s) : id, text: thread.title ?? '', gate: null, state: 'done', ...as });
   };
   // Checks and the look, now. It answers at once; the page sees the steps in the task.
-  r.on('POST', '/api/threads/:id/check', threadCall(({ thread, ctx }) => {
+  r.on('POST', '/api/threads/:id/check', threadCall(async ({ machine, thread, ctx }) => {
     if (thread.status !== 'idle') throw new Error(tr('It is still at work.'));
     if (tasks.of(ctx.params.id)?.land?.step) throw new Error(tr('It is just being brought in.'));
-    lookedAfter(ctx.params.id, thread);
+    await lookAfter(ctx.params.id, machine, thread);
     gate.run(ctx.params.id, { asked: true });
   }));
   r.on('POST', '/api/threads/:id/fix', threadCall(({ ctx }) => gate.fix(ctx.params.id).then(() => null)));

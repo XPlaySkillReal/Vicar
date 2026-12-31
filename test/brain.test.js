@@ -151,6 +151,15 @@ test('the orchestrator is a thread of its own and acts through its tools', async
     }
     assert.equal((await say('and now?')).text, 'Hello from the agent.');
 
+    // Its agent does not take it for another reason: no word of a limit, and it does not run later either.
+    const { 'thread.send': send, 'thread.sendQueued': sendQueued } = world.host.methods;
+    world.host.methods['thread.send'] = () => (world.get(id).meta.queue.push({ id: 'u_busy', text: 'x', at: Date.now() }), { queued: 'u_busy' });
+    world.host.methods['thread.sendQueued'] = () => false;
+    result = await say('are you there?');
+    Object.assign(world.host.methods, { 'thread.send': send, 'thread.sendQueued': sendQueued });
+    assert.match(result.error, /was still busy and did not take the message/);
+    assert.deepEqual([orchestrator.canWake(), world.get(id).meta.queue], [true, []]);
+
     // Stopped in the middle.
     const hanging = say('hang');
     await until(() => world.got(id).length === 8);

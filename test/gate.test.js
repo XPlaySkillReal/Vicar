@@ -284,6 +284,13 @@ test('a thread of yours is left alone until you want it looked at', async () => 
   assert.deepEqual([gate.files, gate.own, gate.look], [1, false, 'clean']);
   assert.equal(git(root, 'status', '--porcelain'), '?? a.js', 'your folder: nothing is committed there');
   assert.equal((await s.post('Mine', 'land', { to: 'merge' })).status, 409);
+  // From then on Vicar says whether files changed there; after a question it does not claim not to know.
+  for (const [work, unchecked] of [[({ say }) => say('Two.'), undefined], [({ put }) => put('b.js', 'b\n'), true]]) {
+    const { doneAt } = s.thread('Mine').meta;
+    s.play.worker = async (o) => work(o);
+    assert.equal((await s.post('Mine', 'send', { text: 'go on' })).status, 200);
+    assert.equal((await s.when('Mine', (x) => x.gate?.at && x.gate.turn > doneAt)).gate.unchecked, unchecked);
+  }
 });
 
 test('Vicar was off when the agent finished: checked at the next start, once', async () => {

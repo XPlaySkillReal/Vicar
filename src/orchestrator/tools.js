@@ -243,7 +243,7 @@ function rules(ctx, machine, cwd) {
 }
 
 /** Without a copy: how the folder is now, so that the result can say whether files changed where nobody checks (gate.js). */
-const asItIs = async (ctx, machine, cwd) => (ctx.worktrees?.of(machine.id, cwd) ? {} : { began: await snapshot(machine, cwd).catch(() => null) });
+export const asItIs = async (ctx, machine, cwd) => (ctx.worktrees?.of(machine.id, cwd) ? {} : { began: await snapshot(machine, cwd).catch(() => null) });
 
 /** The next task for a thread that is there. */
 async function goOn(args, ctx) {
