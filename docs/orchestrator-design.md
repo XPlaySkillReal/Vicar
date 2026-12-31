@@ -89,7 +89,7 @@ The state is not stored but read from the thread and these fields of its entry i
 gate:   { turn, at, head, tree, files, checks: [{ name, ok, flaky, tail }], look: 'clean' | 'skipped' | [defect], ask, problems, unchecked }
 sent:   true once findings went back
 found:  [text]   what the last look said, for the next one to judge
-began:  how the project's folder looked before work in it began (only without a copy)
+began:  how the project's folder looked before work in it began (only without a copy; null: could not be read)
 land:   { to, step, merged, pushed, deployed, run, error | ask }
 merges: [{ commit, head, since }]   what of the project's history was checked
 ```
@@ -254,7 +254,7 @@ Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHour
 
 ## Tried with real agents
 
-30 and 31 December 2026, in a throwaway project of a few small files with 9 to 25 tests, on a test instance. Orchestrator and agents were Claude Haiku 5.5, before that a few turns with Antigravity until its quota ran out. Plans were written by Sonnet, which Claude Code chose by itself. Everything here is measured, but on few runs: it shows what goes wrong, not how often.
+30 and 31 December 2026, in a throwaway project of a few small files with 9 to 25 tests, on a test instance. Orchestrator and agents were Claude Haiku 5.5, before that a few turns with Antigravity until its quota ran out. Plans were written by Sonnet, which Claude Code chose by itself. The figures were counted from the usage records and results of these runs, but there are few of them: they show what goes wrong, not how often.
 
 **What went wrong, and is fixed**
 
@@ -291,7 +291,7 @@ The cases are small and were made up for this. The last two rows count most, sin
 | Look, 9 of them | 13,300 on average, $0.003 |
 | Checks | 0 |
 
-For the report that is about 4 % for the orchestrator, 5 % for two looks and 91 % for the agent. The estimate above had two calls with 13,800 tokens each and a look with 28,000 for a larger change.
+For the report that is about 4 % for the orchestrator, 5 % for two looks and 91 % for the agent (calculated; the orchestrator's part from its usual turn). The estimate above had two calls with 13,800 tokens each and a look with 28,000 for a larger change.
 
 **Not tried with real agents:** push, deploy, Codex and OpenCode, and large projects. The limit case ran with Antigravity itself; for the other agents only the tests cover it.
 

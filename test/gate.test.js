@@ -218,6 +218,12 @@ test('work in the project folder itself: that files changed there unchecked is s
   await s.give('Only read', root, 'Count them', { here: true });
   assert.equal((await s.checked('Only read')).gate.unchecked, undefined);
   assert.doesNotMatch((await until(async () => ((await s.told(/“Only read”/)).length ? s.told(/“Only read”/) : null)))[0].text, /files changed/);
+  // How it was before could not be read, here for want of a repository: then nobody can say that nothing changed.
+  const bare = path.join(path.dirname(root), 'bare');
+  put(bare, 'a.txt', 'a\n');
+  s.play.worker = async ({ t: thread }) => (git(thread.meta.cwd, 'init', '-q'), git(thread.meta.cwd, 'add', '-A'), git(thread.meta.cwd, 'commit', '-qm', 'first'));
+  await s.give('Not known', bare, 'Make a repository', { here: true });
+  assert.equal((await s.checked('Not known')).gate.unchecked, 'unknown');
 });
 
 test('a thread of yours is left alone until you want it looked at', async () => {

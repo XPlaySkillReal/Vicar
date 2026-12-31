@@ -1570,6 +1570,7 @@ export default {
   "no checks ran": "keine Tests gelaufen",
   "the project’s checks wait for your OK": "die Tests des Projekts warten auf dein OK",
   "unreliable, passed only the second time: {names}": "unzuverlässig, erst beim zweiten Mal bestanden: {names}",
+  "Vicar could not find out whether files changed in the project folder itself, and checked nothing there": "Vicar konnte nicht feststellen, ob sich im Projektordner selbst Dateien geändert haben, und hat dort nichts geprüft",
   "files changed in the project folder itself, where Vicar checks nothing": "im Projektordner selbst haben sich Dateien geändert, dort prüft Vicar nichts",
   "the look at the changes found nothing": "die Durchsicht der Änderungen fand nichts",
   "the look at the changes did not work out": "die Durchsicht der Änderungen hat nicht geklappt",

@@ -165,6 +165,10 @@ function agy(args) {
         update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-4', content: { type: 'text', text: '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 86h9m25s.\n' } });
         if (text !== 'quota passes') return { stopReason: 'end_turn' };
       }
+      if (text === 'pieces' || text === 'warns') {
+        for (const part of ['\n', '⚠ Individual quota', ' reached. Resets in 1h0m0s.', ...(text === 'pieces' ? ['\n'] : [])]) update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-5', content: { type: 'text', text: part } });
+        return { stopReason: 'end_turn' };
+      }
       for (const part of ['Said', `: ${text}`]) update({ sessionUpdate: 'agent_message_chunk', messageId: 'step-4', content: { type: 'text', text: part } });
       return { stopReason: 'end_turn', usage };
     },

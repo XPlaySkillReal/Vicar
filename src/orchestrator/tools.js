@@ -250,7 +250,7 @@ async function goOn(args, ctx) {
   const cold = args.anyway || args.now ? null : coldThread(thread, s);
   if (cold) return notSent(cold);
   // A message would be taken for the go-ahead while the plan stays open, and it could be carried out twice.
-  if (thread.proposed && !args.plan) return notSent(`NOT sent: the plan of ${labelOf(s)} waits for the user. If they agreed to it: answer with carry_out "here". If they want it changed: this call again with plan.`);
+  if (thread.proposed && !args.plan) return notSent(`NOT sent: the plan of ${labelOf(s)} waits for the user. If they agreed to it: answer with carry_out "here". If they ask about it or want it changed: this call again with plan.`);
   const deliver = async (words) => {
     await ctx.worktrees?.restore(machine, s.cwd);
     const { text, note, files } = await withFiles(classify(words) === 'command' ? words : `${words}\n\n${rules(ctx, machine, thread.cwd)}`, args.attachments, ctx.attachments, machine, s.cwd);
@@ -258,6 +258,7 @@ async function goOn(args, ctx) {
     const task = ctx.tasks.create({ sessionId: s.id, sessionLabel: labelOf(s), text: args.prompt, gate: null, ...(await asItIs(ctx, machine, thread.cwd)) });
     try {
       ctx.gate?.stop(s.id);
+      if (thread.proposed && !thread.plan) await machine.call('thread.update', { thread: thread.id, plan: true }); // one it made by itself: it is still not the go-ahead
       const res = await machine.call('thread.send', { thread: thread.id, text, show: args.prompt, files, source: 'orchestrator', steer: Boolean(args.now), taskId: task.id });
       if (res.queued) return `${labelOf(s)} gets it${note} when its current turn is over${thread.limitedUntil > Date.now() ? ' and its usage limit has reset' : ''}. Task ${task.id}.`;
       if (res.steered) return `${labelOf(s)} got it${note} into its running turn. Task ${task.id}.`;
@@ -464,7 +465,9 @@ const IMPL = {
     const item = (thread.asks ?? []).find((a) => a.id === input.ask);
     if (!item) {
       const now = (thread.asks ?? []).map((a) => `ask ${a.id}: ${describeAsk(a)}`).join('\n');
-      throw new Error(`Not answered: ${input.ask ? 'that question is no longer open' : 'say in ask which question'}.${now ? ` It asks something else now, tell the user first:\n${now}` : ''}`);
+      const plan = thread.proposed ? ' Its plan waits: that is carry_out.' : '';
+      if (!now) throw new Error(`Not answered: ${input.ask ? 'that question is no longer open' : 'this thread asks nothing now'}.${plan}`);
+      throw new Error(`Not answered: ${input.ask ? 'that question is no longer open. It asks something else now, tell the user first' : 'say in ask which question. It asks'}:\n${now}`);
     }
     const reply = replyFrom(item, input);
     await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });

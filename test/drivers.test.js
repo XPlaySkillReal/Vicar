@@ -208,6 +208,13 @@ test('antigravity: a used up quota is no answer, and the turn it ended is not do
   assert.equal((await w.run('quota passes')).state, 'done');
   assert.equal(w.items('notice').at(-1).level, 'warn');
   assert.match(w.items('text').at(-1).text, /^Said: quota passes/);
+  // In pieces it is the same error, and what only begins like one is not lost.
+  const texts = w.items('text').length;
+  assert.equal((await w.run('pieces')).state, 'error');
+  assert.deepEqual([ends.at(-1), w.items('text').length], [['error', 'limit'], texts]);
+  w.thread().meta.limitedUntil = null;
+  assert.equal((await w.run('warns')).state, 'done');
+  assert.equal(w.items('text').at(-1).text, '⚠ Individual quota reached. Resets in 1h0m0s.');
   w.host.close();
 });
 

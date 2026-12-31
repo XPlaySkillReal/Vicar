@@ -14,7 +14,8 @@ const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const LOOK_MS = 1500; // at the files of its subagents
 const QUIET_MS = 4000; // work of its own accord has no end that is told
-const DIED = /^\n\u26a0 ([^]+)\n$/; // it tells an error that ended its turn as a text, in one piece, and the turn as a normal end
+const DIED = /^\n\u26a0 ([^]+)\n$/; // it tells an error that ended its turn as a text, and the turn as a normal end
+const DYING = /^\n(\u26a0( [^]*)?)?$/; // the first pieces of one
 const brain = () => path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
 
 export class AntigravityDriver {
@@ -26,6 +27,7 @@ export class AntigravityDriver {
     this.subs = new Map(); // item id -> { conversation, role, type, seen }
     this.writing = null; // the text item that is being written
     this.died = null; // the error its turn seems to end with
+    this.held = null; // a text that may become one
   }
 
   get full() {
@@ -80,7 +82,7 @@ export class AntigravityDriver {
     }));
     await this.apply();
     this.stopping = false;
-    this.died = null;
+    this.died = this.held = null;
     this.prompt(text);
   }
 
@@ -103,6 +105,7 @@ export class AntigravityDriver {
     this.prompts = Math.max(0, this.prompts - 1);
     if (r?.usage) this.used(r.usage);
     if (this.prompts) return;
+    this.letGo();
     this.done();
     this.usedNow = null;
     if (err) return this.failed(err.message);
@@ -114,7 +117,7 @@ export class AntigravityDriver {
   }
 
   failed(message) {
-    this.died = null;
+    this.died = this.held = null;
     const limit = /quota|rate.?limit|RESOURCE_EXHAUSTED|429/i.test(message);
     this.thread.turnEnded({ state: 'error', error: friendly(message), code: limit ? 'limit' : loginCode(message), until: limit ? resetOf(message) : null });
   }
@@ -209,14 +212,18 @@ export class AntigravityDriver {
       // A subagent or a command in the background came back to it.
       t.turnStarted();
       clearTimeout(this.quiet);
-      this.quiet = setTimeout(() => !this.prompts && !t.asks.size && (this.done(), this.died ? this.failed(this.died) : t.turnEnded({ state: 'done' })), QUIET_MS);
+      this.quiet = setTimeout(() => !this.prompts && !t.asks.size && (this.letGo(), this.done(), this.died ? this.failed(this.died) : t.turnEnded({ state: 'done' })), QUIET_MS);
     }
     // It goes on: that was not the end.
-    if (works && this.died) this.died = void t.notice(this.died, { level: 'warn' });
+    if (works && this.died) this.died = this.held = void t.notice(this.died, { level: 'warn' });
+    if (works && u.sessionUpdate !== 'agent_message_chunk') this.letGo();
     switch (u.sessionUpdate) {
-      case 'agent_message_chunk':
-        this.died = DIED.exec(u.content?.text ?? '')?.[1].trim() || null;
-        return this.died ? undefined : this.write('text', u);
+      case 'agent_message_chunk': {
+        const text = (this.held?.content.text ?? '') + (u.content?.text ?? '');
+        this.held = DYING.test(text) ? { ...u, content: { type: 'text', text } } : null;
+        this.died = DIED.exec(text)?.[1].trim() || null;
+        return this.held ? undefined : this.write('text', { ...u, content: { type: 'text', text } });
+      }
       case 'agent_thought_chunk':
         return this.write('thinking', u);
       case 'tool_call':
@@ -233,6 +240,14 @@ export class AntigravityDriver {
         return this.mcp ? undefined : t.setCommands((u.availableCommands ?? []).map((c) => ({ name: c.name, note: c.description, hint: c.input?.hint })));
       default:
     }
+  }
+
+  /** What was held back was no error after all. */
+  letGo() {
+    const { held } = this;
+    if (!held || this.died) return;
+    this.held = null;
+    this.write('text', held);
   }
 
   write(type, u) {
