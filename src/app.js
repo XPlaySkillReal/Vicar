@@ -303,7 +303,8 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
       return;
     }
     const limit = code === 'limit' ? `\n\n${tr('Its account is at the usage limit until {time}.', { time: timeOf(thread?.limitedUntil) })}${thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''}` : '';
-    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${(plan.asked && reply) || plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan), ask: plan && !failed ? planNote(session, plan) : null });
+    // An answer about a plan is there to be read; the plan has its card and its note already.
+    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${(plan.asked && reply) || plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan), ask: plan && !plan.asked && !failed ? planNote(session, plan) : null });
   });
 
   /** On your clock. */
@@ -399,7 +400,7 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
     for (const { id, session } of orchestrator.openAsks()) {
       if (fleet.answering.has(id)) continue;
       const { machine, thread } = fleet.locate(session);
-      if (machine?.status === 'online' && thread?.proposed?.id !== id && !thread?.asks.some((a) => a.id === id)) orchestrator.askOver(id);
+      if (machine?.status === 'online' && thread?.proposed?.id !== id && thread?.answers !== id && !thread?.asks.some((a) => a.id === id)) orchestrator.askOver(id);
     }
   });
 

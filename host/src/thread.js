@@ -86,7 +86,8 @@ export class Thread extends EventEmitter {
     const open = [...this.asks.keys()].map((id) => this.items.get(id)).filter(Boolean);
     return {
       ...meta,
-      proposed: meta.proposed?.asked ? null : (meta.proposed ?? null), // its agent is just answering you about it
+      proposed: meta.proposed?.asked ? null : (meta.proposed ?? null),
+      answers: meta.proposed?.asked ? meta.proposed.id : null, // the plan its agent is just answering you about
       status: this.status,
       unread: this.status === 'idle' && (meta.doneAt ?? 0) > (meta.seenAt ?? 0),
       asks: open,

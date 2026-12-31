@@ -224,7 +224,7 @@ At its first start the new version reads `data/jobs.json` once. It writes the re
 | Planned without asking you under Ultra | Taken off and listed in the message. Your own plans stay, with their tools under the new names |
 | A deployment you once answered for a project | Kept as its command. *Always for this project* starts off, for everybody |
 
-Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHours` is kept where Ultra was on and set to *never* where it was off, so that no installation begins to delete sessions with the update. An answer from an old notification on a phone gets "no longer open", as today. The host needs no new version for it; 0.5.6 brings what the [trial with real agents](#tried-with-real-agents) found, and that a question about a plan leaves it open. To go back to the old version, rename `jobs.old.json` to `jobs.json`.
+Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHours` is kept where Ultra was on and set to *never* where it was off, so that no installation begins to delete sessions with the update. An answer from an old notification on a phone gets "no longer open", as today. The host needs no new version for it; 0.5.7 brings what the [trial with real agents](#tried-with-real-agents) found, and that a question about a plan leaves it open. To go back to the old version, rename `jobs.old.json` to `jobs.json`.
 
 ## What became different when it was built
 
