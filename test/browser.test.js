@@ -210,6 +210,48 @@ test('a half-typed answer survives another agent asking; then it is the answer',
   assert.deepEqual(other.replies, [{ decision: 'deny', message: 'keep the build' }]);
 });
 
+test('what an agent of the orchestrator asks is a card there, then one line; and the window never scrolls', opts, async () => {
+  const cwd = path.join(dir, 'asks');
+  fs.mkdirSync(cwd, { recursive: true });
+  const [id, busy] = [await world.thread({ cwd, title: 'Clean up' }), await world.thread({ cwd, title: 'Long job' })];
+  const store = (body) => b.ev(`import('/js/store.js').then(({ state, set, emit }) => { ${body} })`);
+  await b.ev(`location.hash = '#/'`);
+  await world.host.call('thread.send', { thread: busy.replace('local/', ''), text: 'hold' });
+  await world.host.call('thread.send', { thread: id.replace('local/', ''), text: 'approve' });
+  const card = `[...document.querySelectorAll('.ask-card')].find((x) => x.innerText.includes('Clean up'))`;
+  await until(() => b.ev(`Boolean(${card})`));
+  await store(`set('tasks', ${JSON.stringify([id, busy].map((sessionId, i) => ({ id: `x${i}`, sessionId, text: 'x', gate: null, state: 'working', createdAt: 1, updatedAt: 1 })))})`);
+  // The server's note of it in the conversation: hidden as long as the card is there.
+  const [asked] = world.get(id).summary().asks;
+  const note = { id: 'e_ask', role: 'assistant', text: 'x', ts: 1, ask: { id: asked.id, session: id, agent: 'claude', name: 'Clean up', kind: 'approval', what: 'command', detail: 'rm -rf build', state: 'open' } };
+  await store(`state.transcript.push(${JSON.stringify(note)}); emit('transcript', { op: 'add', entry: state.transcript.at(-1) })`);
+  const line = `[...document.querySelectorAll('.orch-reply:not([hidden]) .asked')].map((x) => x.innerText).join()`;
+  assert.equal(await b.ev(line), '');
+  assert.match(await b.ev(`${card}.innerText`), /Clean up[\s\S]*Needs your OK\s+Run a command\s+rm build\s+\$ rm -rf build\s+Allow/);
+
+  // Labels for screen readers in the box of agents once stuck out of the chat and made the window longer.
+  await until(() => b.ev(`Boolean(document.querySelector('.agents-box .stepper'))`));
+  for (const [w, h] of [[1400, 420], [390, 420]]) {
+    await b.size(w, h);
+    assert.equal(await b.ev(`(() => { const d = document.scrollingElement; scrollTo(0, 9999); return [d.scrollHeight - d.clientHeight, d.scrollTop, document.querySelector('.app').scrollTop].join(); })()`), '0,0,0', `${w}x${h}`);
+  }
+  await b.size(1400, 900);
+
+  await click('Deny and say why', card);
+  await b.focus('.ask-say input');
+  await b.type('keep it');
+  await b.enter();
+  const { replies } = world.drivers.find((d) => `local/${d.thread.id}` === id);
+  await until(() => replies.length);
+  assert.deepEqual(replies, [{ decision: 'deny', message: 'keep it' }]);
+  await until(() => b.ev(`!${card}`));
+  await store(`const e = state.transcript.at(-1); e.ask = { ...e.ask, state: 'answered', reply: { decision: 'deny', message: 'keep it' } }; emit('transcript', { op: 'ask', id: e.id, entry: e })`);
+  assert.match(await b.ev(line), /Denied\s+\S*\s*Clean up\s+rm -rf build\s+“keep it”/);
+  await store(`state.transcript.pop(); set('tasks', []); emit('transcript')`);
+  world.drivers.find((d) => `local/${d.thread.id}` === busy).finish();
+  for (const t of [id, busy]) await world.host.call('thread.delete', { thread: t.replace('local/', '') });
+});
+
 test('a plan is a card; carried out in a new thread, that one opens', opts, async () => {
   await open(one);
   await b.focus(box);

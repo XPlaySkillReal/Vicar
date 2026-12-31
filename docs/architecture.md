@@ -111,6 +111,8 @@ The orchestrator is a thread like any other, on the machine chosen in the settin
 
 Its standing instructions are its system prompt (`prompt.js`). A changed version of them takes effect with the next start of its agent; the conversation stays.
 
+**What waits for you is a card.** `views/ask-card.js` draws approvals, questions, plans and Vicar's own confirmations in one frame, with the orchestrator and in the thread. `ask-words.js` puts an approval into plain words (the tool, what it is about, the other arguments as a list); notifications use the same words. Nothing of this costs the agent tokens: Vicar tells an ask in one line, and that entry of the conversation carries a small note (`ask`, from `askNote` in `fleet/asks.js`). The page hides the entry while the card is open and then shows it as one line with your answer.
+
 **Headline and details.** The first line of an answer is its headline, the details follow after an empty line. Only the headline is spoken and shown in notifications (`web/js/headline.js`). The details are in the orchestrator's tab. A turn speaks its headline once details follow it, or at its end; a remark between tool calls is not spoken (`HeadlineStream` in `voice/speech.js`). An agent's request for permission is announced in fixed words (`spokenAsk` in `fleet/asks.js`) instead of the orchestrator's headline, and a confirmation by its title. A question from `ask_user` is spoken with its choices if both are short.
 
 **The limit is in the code.** Whatever is to be spoken, by Vicar's own voice or the browser's, goes through `VoicePipeline.speak`, which takes one line of at most 140 characters of it (`spokenLine`).

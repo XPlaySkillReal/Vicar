@@ -73,6 +73,23 @@ test('an approval and questions in words, as buttons, and back into a reply', ()
   for (const [answers, why] of [[['3', '1'], /no option 3/], [['1'], /missing for: Which sizes/], [[['1', '2'], '1'], /Only one/]]) assert.throws(() => replyFrom(both, { answers }), why);
 });
 
+test('what an approval is about, in plain words: arguments instead of JSON, and nothing left out', async () => {
+  const { askText, askWords } = await import('../web/js/ask-words.js');
+  const ask = { kind: 'approval', what: 'mcp', title: 'notes: brain_ask', detail: JSON.stringify({ question: 'Which port?', use_model: false, limit: 5, in: { a: 1 } }, null, 2) };
+  const words = askWords(ask);
+  assert.deepEqual([words.does, words.main, words.rest], ['Use “brain ask” from notes', 'Which port?', '']);
+  assert.deepEqual(words.facts, [['use model', 'no'], ['limit', '5'], ['in', '{"a":1}']]);
+  assert.equal(askText(ask), 'Use “brain ask” from notes');
+  const long = askWords({ ...ask, detail: JSON.stringify({ text: 'x'.repeat(500) }) });
+  assert.deepEqual([long.main.length, long.facts[0][1].length], [281, 500], 'cut in the card, whole in the details');
+  const broken = askWords({ ...ask, detail: '{ "question": "cut o' });
+  assert.deepEqual([broken.main, broken.rest], ['', '{ "question": "cut o']);
+  const command = { what: 'command', title: 'Delete the build', detail: 'rm -rf build' };
+  assert.deepEqual([askWords(command).main, askWords(command).why, askText(command)], ['rm -rf build', 'Delete the build', 'Delete the build']);
+  assert.deepEqual([askWords({ what: 'edit', title: 'src/a.js', path: '/srv/shop/src/a.js' }).facts, askText({ what: 'edit', title: 'src/a.js', path: '/srv/shop/src/a.js' })], [[], 'Change a file: src/a.js']);
+  assert.equal(askWords({ what: 'web', title: 'https://example.com', detail: 'Read the prices' }).rest, 'Read the prices');
+});
+
 test('limits of the accounts: in words, and which one is nearly used up', async () => {
   const soon = Date.now() + 3600e3;
   const machine = (id, kind, limits, more) => ({ id, kind, label: id, status: 'online', limits, setLimits(l) { this.limits = l; }, ...more });

@@ -1094,34 +1094,228 @@ div.step,
   font-size: 13px;
 }
 
+/* What waits for you: approvals, questions, plans */
+
 .ask-card {
-  border-color: color-mix(in srgb, var(--st-blocked) 45%, var(--line));
+  --tone: var(--st-blocked);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border-color: color-mix(in srgb, var(--tone) 38%, var(--line));
 }
 
-.ask-card > * + *:not(.card-acts) {
-  margin-top: 8px;
+.ask-card.blue {
+  --tone: var(--accent);
+}
+
+.ask-card > * {
+  min-width: 0;
+  margin: 0;
+}
+
+.ask-card > .card-acts {
+  margin-top: 4px;
 }
 
 .ask-card p {
-  margin: 8px 0 0;
   font-size: 14px;
-}
-
-.ask-title {
-  font-weight: 550;
   overflow-wrap: anywhere;
 }
 
-.ask-from {
+.ask-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ask-mark {
   display: grid;
-  gap: 4px;
+  place-items: center;
+  flex: none;
+  align-self: flex-start;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  color: var(--tone);
+}
+
+.ask-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask-from {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .ask-who {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.ask-who .agent-badge {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.ask-name,
+.ask-place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-place {
+  flex: 0 1 auto;
+}
+
+.ask-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ask-why {
+  color: var(--text-soft);
+}
+
+.ask-main code {
+  font: 13px var(--mono);
+}
+
+.ask-main.quote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  white-space: pre-wrap;
+}
+
+.ask-reason {
+  display: flex;
+  gap: 7px;
+  color: var(--text-soft);
+}
+
+.ask-reason .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 3px;
+}
+
+.ask-card .out.cut {
+  max-height: 128px;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 55%, transparent);
+}
+
+.ask-card > .link,
+.ask-plan > .link {
   justify-self: start;
+}
+
+.ask-more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ask-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ask-more > summary:hover {
+  color: var(--text);
+}
+
+.ask-more > summary + * {
+  margin-top: 8px;
+}
+
+.ask-facts {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 4px 16px;
+  max-height: 280px;
+  margin: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+  font-size: 13.5px;
+}
+
+.ask-facts dt {
+  color: var(--text-faint);
+}
+
+.ask-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ask-plan {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.ask-plan .plan-body.cut {
+  max-height: 190px;
+}
+
+.ask-plan .md h1 {
+  font-size: 16px;
+}
+
+.ask-plan .md h2 {
+  font-size: 15px;
+}
+
+.q-dots {
+  display: flex;
+  gap: 6px;
+}
+
+@media (max-width: 480px) {
+  .ask-card {
+    padding: 14px;
+  }
+
+  .ask-place {
+    display: none;
+  }
+
+  .ask-card .card-acts .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 44px;
+  }
+
+  .ask-card .card-acts .btn.ghost {
+    min-height: 38px;
+    padding: 0 6px;
+    font-size: 13.5px;
+  }
+
+  .ask-card .card-acts .input {
+    flex-basis: 100%;
+    min-height: 44px;
+  }
 }
 
 .options {
@@ -1229,7 +1423,19 @@ div.step,
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
+}
+
+.asked-what.mono {
   font: 12.5px var(--mono);
+}
+
+.asked .ask-who {
+  flex: 0 1 auto;
+}
+
+.asked-why {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .asked-list {
@@ -2354,8 +2560,29 @@ p.menu-note {
 
 /* ---------- orchestrator ---------- */
 
+.orch .agents-box .agent-row {
+  gap: 12px;
+  margin: 0;
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.orch .agent-text {
+  display: grid;
+  gap: 0;
+}
+
 .orch .agent-title {
-  max-width: 45%;
+  max-width: none;
+  font-weight: 500;
+}
+
+.orch .agent-last {
+  font-size: 13px;
+}
+
+.agent-last.waits {
+  color: var(--st-blocked);
 }
 
 .orch-reply {
@@ -4461,9 +4688,13 @@ details.set-more {
   clip-path: inset(50%);
 }
 
+.agent-row .stepper li {
+  gap: 0;
+}
+
 .agent-row .stepper li + li::before {
   width: 8px;
-  margin: 0 3px 0 -3px;
+  margin: 0 3px;
 }
 
 .agent-row .step-mark {

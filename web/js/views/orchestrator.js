@@ -12,7 +12,7 @@ import { STATE_LABEL, allThreads, brainLabel, findThread, on, state, threadTitle
 import { resultsOf } from '../results.js';
 import { stepsLine } from '../steps.js';
 import { toastError } from '../toast.js';
-import { askCard } from './ask-card.js';
+import { answeredAsk, askCard, askFrame, planCard } from './ask-card.js';
 import { sentFiles } from './attach.js';
 import { planRows } from './automations.js';
 import { Composer } from './composer.js';
@@ -55,7 +55,7 @@ export class OrchestratorView {
     this.voice = ctx.voice;
     this.entries = new Map();
     this.openSteps = new Set(); // replies whose steps you unfolded; survives redraws
-    this.asks = new Map(); // cards of open asks: id -> { item, el }
+    this.asks = new Map(); // cards of open asks and plans: id -> element
 
     this.sub = h('span.bar-sub');
     this.bar = h(
@@ -243,6 +243,7 @@ export class OrchestratorView {
 
   fill(el, e) {
     const tools = e.tools ?? [];
+    if (e.ask) return this.fillAsk(el, e.ask);
     clear(
       el,
       tools.length ? this.steps(e.id, tools) : null,
@@ -250,6 +251,14 @@ export class OrchestratorView {
       e.state === 'cancelled' ? h('div.divider', h('span', tr('stopped'))) : null,
       e.error ? h('div.notice.error', icon('alert'), h('div', e.error)) : null,
     );
+  }
+
+  /** What an agent asked: below as a card while that is open, here in one line once it is over. */
+  fillAsk(el, ask) {
+    const t = findThread(ask.session);
+    const from = [agentBadge(ask.agent), t ? threadTitle(t) : ask.name];
+    el.hidden = this.asks.has(ask.id);
+    clear(el, answeredAsk(ask, t ? h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, from) : h('span.ask-who', from)));
   }
 
   /** One line for all steps of a reply; unfolded, each with its result. */
@@ -288,33 +297,44 @@ export class OrchestratorView {
   renderBelow() {
     const near = this.atEnd();
     const { question, confirms = [], brainSession } = state.orchestrator;
-    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length); // what it asks is a card of its own
+    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length && !r.thread.proposed); // what it asks is a card of its own
     const working = results.filter((r) => r.state === 'working');
     // Checked or brought in: its agent rests, but it is still under way.
     const atWork = agentsAtWork(state.tasks, allThreads());
     const open = [...atWork, ...working.filter((r) => !atWork.some((a) => a.id === r.task.sessionId)).map(({ task, thread }) => ({ id: task.sessionId, state: 'working', task, thread }))];
+    const waits = new Set(); // the threads with a card of their own below
     const landed = results.filter((r) => r.state === 'landed').slice(0, LANDED_SHOWN);
     const shown = [...landed, ...results.filter((r) => ['ready', 'needs_you'].includes(r.state))];
     const cards = new Map();
     for (const t of allThreads({ own: true })) {
       if (t.role && t.id !== brainSession) continue;
       for (const item of t.asks) {
-        const old = this.asks.get(item.id);
-        cards.set(item.id, old ?? { el: this.askFor(t, item) });
+        waits.add(t.id);
+        cards.set(item.id, this.asks.get(item.id) ?? this.askFor(t, item));
       }
     }
+    for (const { thread } of resultsOf(state.tasks, findThread)) {
+      const id = thread.proposed?.id;
+      if (!id || thread.status !== 'idle') continue;
+      waits.add(thread.id);
+      cards.set(id, this.asks.get(id) ?? planCard(thread, (to) => this.open(to)));
+    }
     this.asks = cards;
-    const sig = JSON.stringify([shown.map(({ task, thread, state: st }) => [st, task, thread.title]), question, confirms, open.map(({ id, state: st, task, thread }) => [id, st, task?.id, task?.gate, task?.land, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
+    const busy = open.filter((a) => !waits.has(a.id));
+    for (const e of state.transcript) if (e.ask && this.entries.has(e.id)) this.entries.get(e.id).hidden = cards.has(e.ask.id);
+    const sig = JSON.stringify([shown.map(({ task, thread, state: st }) => [st, task, thread.title]), question, confirms, busy.map(({ id, state: st, task, thread }) => [id, st, task?.id, task?.gate, task?.land, thread?.todos, thread?.agents[0]?.title, thread?.title]), [...cards.keys()]]);
     if (sig === this.belowSig) return;
     this.belowSig = sig;
+    const typing = this.below.contains(document.activeElement) ? document.activeElement : null;
     clear(
       this.below,
       shown.map((r) => resultCard(r, { open: (id) => this.open(id) })),
-      open.length ? this.running(open) : null,
-      [...cards.values()].map((c) => c.el),
+      busy.length ? this.running(busy) : null,
+      [...cards.values()],
       question ? this.questionCard(question) : null,
       confirms.map((c) => this.confirmCard(c)),
     );
+    if (typing?.isConnected) typing.focus({ preventScroll: true });
     if (near) this.toEnd();
   }
 
@@ -323,9 +343,16 @@ export class OrchestratorView {
       'div.agents-box',
       h('div.agents-head', icon('conductor'), h('strong', tr(agents.length === 1 ? '1 agent at work for you' : '{n} agents at work for you', { n: agents.length }))),
       agents.map(({ id, state: st, task, thread }) => {
-        const step = task && stepNow(task);
-        const now = step ?? thread?.todos?.now ?? thread?.agents[0]?.title ?? task?.text ?? tr(st === 'blocked' ? STATE_LABEL.waiting : STATE_LABEL.working);
-        return h('button.agent-row', { type: 'button', onclick: () => this.open(id) }, st === 'blocked' ? h('span.dot.waiting') : h('span.spin'), h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (task.sessionLabel ?? '')), h('span.agent-last', now)), task?.gate !== undefined ? stepper(task, 'working') : h('span.agent-meta', thread ? projectName(thread) : ''), icon('chevron'));
+        const waits = st === 'blocked';
+        const now = waits ? tr(STATE_LABEL.waiting) : ((task && stepNow(task)) ?? thread?.todos?.now ?? thread?.agents[0]?.title ?? tr(STATE_LABEL.working));
+        return h(
+          'button.agent-row',
+          { type: 'button', onclick: () => this.open(id) },
+          waits ? h('span.dot.waiting') : h('span.spin'),
+          h('span.agent-text', h('span.agent-title', thread ? threadTitle(thread) : (task.sessionLabel ?? '')), h('span.agent-last', { class: waits ? 'waits' : '' }, [now, thread ? projectName(thread) : null].filter(Boolean).join(' · '))),
+          task?.gate !== undefined ? stepper(task, waits ? 'needs_you' : 'working') : null,
+          icon('chevron'),
+        );
       }),
     );
   }
@@ -336,29 +363,23 @@ export class OrchestratorView {
 
   /** What an agent asks, answered without leaving. */
   askFor(t, item) {
-    const card = askCard(item, (reply) => post(`/api/threads/${encodeURIComponent(t.id)}/answer`, { ask: item.id, reply }).then(() => true, (err) => (toastError(err), false)));
-    return h('div.ask-from', t.role ? null : h('button.link.ask-who', { type: 'button', onclick: () => this.open(t.id) }, agentBadge(t.agent), threadTitle(t), h('span.faint', projectName(t))), card);
+    return askCard(item, (reply) => post(`/api/threads/${encodeURIComponent(t.id)}/answer`, { ask: item.id, reply }).then(() => true, (err) => (toastError(err), false)), { who: t.role ? 'Vicar' : { thread: t, open: () => this.open(t.id) } });
   }
 
   /** It cannot give out a task before it knows this. Typing or talking answers, too. */
   questionCard(q) {
     const answer = (option) => this.ctx.socket.send({ type: 'answer', id: q.id, option });
-    return h(
-      'section.card.ask-card',
-      { 'aria-label': tr('Vicar asks you something') },
-      h('div.card-head', h('span.tag.blue', tr('Question'))),
-      h('div.ask-title', q.text),
-      q.why ? h('p.faint', q.why) : null,
+    return askFrame(
+      { mark: 'help', tone: 'blue', tag: tr('Question'), who: 'Vicar', title: q.text, label: tr('Vicar asks you something') },
+      q.why ? h('p.ask-why', q.why) : null,
       h('div.card-acts', q.options.map((o, i) => h('button.btn', { type: 'button', onclick: () => answer(i) }, o)), h('button.btn.ghost', { type: 'button', onclick: () => answer(null) }, tr('Decide yourself')), h('span.faint.card-hint', tr('Or answer in your own words.'))),
     );
   }
 
   confirmCard(c) {
     const answer = (approve) => this.ctx.socket.send({ type: 'confirm', id: c.id, approve });
-    return h(
-      'section.card.ask-card',
-      { role: 'alertdialog', 'aria-label': c.title },
-      h('div.card-head', h('span.tag.amber', tr('Needs your OK')), h('strong.grow', `${c.title}?`)),
+    return askFrame(
+      { mark: 'shield', tag: tr('Needs your OK'), who: 'Vicar', title: `${c.title}?`, label: c.title },
       c.detail ? h('pre.out', c.detail) : null,
       h('div.card-acts', h('button.btn.primary', { type: 'button', onclick: () => answer(true) }, tr('Yes, do it')), h('button.btn', { type: 'button', onclick: () => answer(false) }, tr('No')), h('span.faint.card-hint', tr('or say “yes” / “no”'))),
     );

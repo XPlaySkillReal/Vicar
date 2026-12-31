@@ -452,7 +452,9 @@ const IMPL = {
       if (!thread.proposed) throw new Error('This thread has no open plan.');
       const fresh = input.carry_out === 'new_thread';
       if (!fresh) tasks.renew(s.id);
-      const made = await machine.call('thread.implement', { thread: thread.id, item: thread.proposed.id, fresh });
+      const plan = thread.proposed.id;
+      const made = await machine.call('thread.implement', { thread: thread.id, item: plan, fresh });
+      fleet.emit?.('answered', { id: plan, reply: { decision: 'implement' } });
       if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done' });
       return `${fresh ? `A new thread (${machine.id}/${made.id})` : labelOf(s)} carries out the plan now.`;
     }
@@ -463,6 +465,7 @@ const IMPL = {
     }
     const reply = replyFrom(item, input);
     await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
+    fleet.emit?.('answered', { id: item.id, reply });
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
 

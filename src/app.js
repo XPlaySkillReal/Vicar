@@ -14,7 +14,7 @@ import { Auth, sessionCookie } from './auth.js';
 import { Heard } from './fleet/heard.js';
 import { Fleet, LOCAL_ID } from './fleet/fleet.js';
 import { Machine, statusOf } from './fleet/machine.js';
-import { askTitle, choicesOf, describeAsk, shownAsk, spokenAsk } from './fleet/asks.js';
+import { askNote, askTitle, choicesOf, planNote, shownAsk, spokenAsk } from './fleet/asks.js';
 import { Attachments, IMAGE_TYPES, attachmentIds, withAttachments } from './attachments.js';
 import { Usage } from './fleet/usage.js';
 import { commitChanges, discardFile, readChanges, readCommit } from './fleet/changes.js';
@@ -227,7 +227,7 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   /** Something planned starts in that copy of a project. */
   const startsIn = (machineId, dir) => [...schedules.items.map((s) => [s.machine || LOCAL_ID, s.cwd]), ...plans.items.map((p) => [fleet.findMachine(p.run?.args?.machine)?.id ?? LOCAL_ID, p.run?.args?.folder])].some(([id, cwd]) => id === machineId && inside(cwd, dir));
   worktrees.watch({ fleet, wanted: startsIn });
-  for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'confirm.request', 'confirm.done']) {
+  for (const ev of ['transcript.add', 'transcript.delta', 'transcript.tool', 'transcript.done', 'transcript.ask', 'confirm.request', 'confirm.done']) {
     orchestrator.on(ev, (data) => hub.broadcast({ type: ev, data }));
   }
   orchestrator.on('state', (state) => hub.broadcast({ type: 'orchestrator', state }));
@@ -303,7 +303,7 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
       return;
     }
     const limit = code === 'limit' ? `\n\n${tr('Its account is at the usage limit until {time}.', { time: timeOf(thread?.limitedUntil) })}${thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''}` : '';
-    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan) });
+    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan), ask: plan && !failed ? planNote(session, plan) : null });
   });
 
   /** On your clock. */
@@ -388,7 +388,16 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
     // Spoken in fixed words: a command is for reading.
     const spoken = () => spokenAsk(label, item);
     if (!task) return notice(() => shownAsk(label, item), { level: 'warn', urgent: true, said: spoken });
-    orchestrator.tell(`${tr('{label} on {machine} asks: {title}', { ...at(session), title: askTitle(item) })}\n\n${describeAsk(item)}`, { spoken, urgent: true });
+    // One line: the page shows a card, and the agent finds the details in what is open (fleetText).
+    orchestrator.tell(tr('{label} on {machine} asks: {title}', { ...at(session), title: askTitle(item) }), { spoken, urgent: true, ask: askNote(session, item) });
+  });
+  fleet.on('answered', ({ id, reply }) => orchestrator.askOver(id, reply));
+  // Taken back, or the thread is gone. A machine that is away may still wait.
+  fleet.on('change', () => {
+    for (const { id, session } of orchestrator.openAsks()) {
+      const { machine, thread } = fleet.locate(session);
+      if (machine?.status === 'online' && thread?.proposed?.id !== id && !thread?.asks.some((a) => a.id === id)) orchestrator.askOver(id);
+    }
   });
 
   /** Start a thread as the page, or a schedule, describes it. Gives its id. */
@@ -734,9 +743,11 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   });
 
   /** Your answer to a question of an agent, from wherever you give it. */
-  const answerThread = ({ machine, thread }, session, ask, reply) => {
+  const answerThread = async ({ machine, thread }, session, ask, reply) => {
     tasks.renew(session);
-    return machine.call('thread.answer', { thread: thread.id, ask, reply });
+    const res = await machine.call('thread.answer', { thread: thread.id, ask, reply });
+    fleet.emit('answered', { id: ask, reply });
+    return res;
   };
 
   // The phone's notification buttons: one of the choices of what is asked (0-based).
@@ -1083,6 +1094,7 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
   r.on('POST', '/api/threads/:id/implement', threadCall(async ({ machine, thread, body, ctx }) => {
     if (body.fresh !== true) tasks.renew(ctx.params.id);
     const made = await machine.call('thread.implement', { thread: thread.id, item: String(body.item ?? ''), fresh: body.fresh === true });
+    fleet.emit('answered', { id: String(body.item ?? ''), reply: { decision: 'implement' } });
     return { thread: body.fresh === true ? `${machine.id}/${made.id}` : null };
   }));
   for (const [route, method] of Object.entries({ interrupt: 'thread.interrupt', compact: 'thread.compact' })) {
