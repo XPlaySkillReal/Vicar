@@ -17,7 +17,7 @@ import { renderSVG } from 'uqr';
 import { ROOT_DIR } from './config.js';
 import { sessionLabel } from './orchestrator/agents.js';
 import { choicesFor } from './orchestrator/report.js';
-import { askWords } from '../web/js/ask-words.js';
+import { askBrief } from '../web/js/ask-words.js';
 import { askTitle, choicesOf } from './fleet/asks.js';
 import { httpError, sendFile } from './http/http.js';
 import { lanAddresses } from './tls.js';
@@ -285,7 +285,7 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
 
 function askEvent({ session, item, role }) {
   const choices = choicesOf(item);
-  const detail = item.kind === 'approval' ? String(askWords(item).main ?? '').split('\n').filter(Boolean).slice(0, 2).join('\n') : '';
+  const detail = item.kind === 'approval' ? askBrief(item) : '';
   return {
     kind: 'attention',
     key: `q:${session.id}`,

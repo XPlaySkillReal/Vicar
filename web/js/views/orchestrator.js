@@ -297,7 +297,7 @@ export class OrchestratorView {
   renderBelow() {
     const near = this.atEnd();
     const { question, confirms = [], brainSession } = state.orchestrator;
-    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length && !r.thread.proposed); // what it asks is a card of its own
+    const results = resultsOf(state.tasks, findThread).filter((r) => !r.thread.asks.length && (!r.thread.proposed || r.thread.settled)); // what it asks is a card of its own
     const working = results.filter((r) => r.state === 'working');
     // Checked or brought in: its agent rests, but it is still under way.
     const atWork = agentsAtWork(state.tasks, allThreads());
@@ -313,10 +313,11 @@ export class OrchestratorView {
         cards.set(item.id, this.asks.get(item.id) ?? this.askFor(t, item));
       }
     }
-    for (const { thread } of resultsOf(state.tasks, findThread)) {
+    // A plan waits at once, also while subagents of its thread go on: then that shows as at work, too.
+    for (const thread of allThreads()) {
       const id = thread.proposed?.id;
-      if (!id || thread.status !== 'idle') continue;
-      waits.add(thread.id);
+      if (!id || thread.settled) continue;
+      if (thread.status === 'idle') waits.add(thread.id);
       cards.set(id, this.asks.get(id) ?? planCard(thread, (to) => this.open(to)));
     }
     this.asks = cards;

@@ -55,6 +55,12 @@ export function askWords({ what, title = '', detail = '', path = null }) {
   return about;
 }
 
+/** What it is about for a notification, which has no details to unfold: at most two lines. */
+export function askBrief(item) {
+  const { main, facts, rest } = askWords(item);
+  return (main || facts.map(([k, v]) => `${k}: ${v}`).join('\n') || rest).split('\n').filter(Boolean).slice(0, 2).join('\n');
+}
+
 /** The same in one line. */
 export function askText(item) {
   const { does, main, why } = askWords(item);

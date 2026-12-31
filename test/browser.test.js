@@ -252,6 +252,27 @@ test('what an agent of the orchestrator asks is a card there, then one line; and
   for (const t of [id, busy]) await world.host.call('thread.delete', { thread: t.replace('local/', '') });
 });
 
+test('a plan of a thread you started yourself waits with the orchestrator, too', opts, async () => {
+  const cwd = path.join(dir, 'plans');
+  fs.mkdirSync(cwd, { recursive: true });
+  const id = await world.thread({ cwd, title: 'Own plan' });
+  const thread = id.replace('local/', '');
+  await b.ev(`location.hash = '#/'`);
+  await world.host.call('thread.send', { thread, text: 'plan' });
+  const card = `[...document.querySelectorAll('.ask-card')].find((x) => x.innerText.includes('Own plan'))`;
+  await until(() => b.ev(`Boolean(${card}?.querySelector('.plan-body'))`));
+  assert.match(await b.ev(`${card}.innerText`), /Do it[\s\S]*Implement/);
+  // Two quick clicks send one answer: the first one disables the buttons.
+  const { 'thread.implement': implement } = world.host.methods;
+  let sent = 0;
+  world.host.methods['thread.implement'] = (p) => (sent++, implement(p));
+  await b.ev(`(() => { const go = [...${card}.querySelectorAll('button')].find((x) => x.textContent === 'Implement'); go.click(); go.click(); })()`);
+  await until(() => b.ev(`!${card}`));
+  world.host.methods['thread.implement'] = implement;
+  assert.equal(sent, 1);
+  await world.host.call('thread.delete', { thread });
+});
+
 test('a plan is a card; carried out in a new thread, that one opens', opts, async () => {
   await open(one);
   await b.focus(box);
