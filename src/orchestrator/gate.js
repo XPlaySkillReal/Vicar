@@ -179,9 +179,10 @@ export class Gate extends EventEmitter {
       const copy = this.worktrees.of(machine.id, dir);
       // In a folder it shares with you, it is not Vicar's to say what belongs to the task.
       if (!copy && !asked) {
-        const now = task.began !== undefined && (await snapshot(machine, dir));
-        if (!now || (task.began && sameStamp(task.began, now))) return done();
-        return done({ unchecked: task.began ? true : 'unknown' }); // unknown: how it was before could not be read
+        const { began } = task;
+        const now = await snapshot(machine, dir);
+        if (began ? sameStamp(began, now) : !now) return done(); // nothing changed, or no git there at all
+        return done({ unchecked: began && now ? true : 'unknown' }); // unknown: how it was before, or is now, could not be read
       }
       at('commit');
       const problems = [];

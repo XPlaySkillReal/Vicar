@@ -246,6 +246,11 @@ test('work in the project folder itself: that files changed there unchecked is s
   s.play.worker = async ({ t: thread }) => (git(thread.meta.cwd, 'init', '-q'), git(thread.meta.cwd, 'add', '-A'), git(thread.meta.cwd, 'commit', '-qm', 'first'));
   await s.give('Not known', bare, 'Make a repository', { here: true });
   assert.equal((await s.checked('Not known')).gate.unchecked, 'unknown');
+  // Nor when it cannot be read any more.
+  const gone = repo('gone');
+  s.play.worker = async ({ t: thread }) => fs.rmSync(path.join(thread.meta.cwd, '.git'), { recursive: true });
+  await s.give('Gone', gone, 'Make a mess', { here: true });
+  assert.equal((await s.checked('Gone')).gate.unchecked, 'unknown');
 });
 
 test('a plan carried out in a new thread of the folder itself: that nobody checked it is said', async () => {
