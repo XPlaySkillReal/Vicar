@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readChanges, readCommit, snapshot } from '../fleet/changes.js';
+import { askLine } from '../../web/js/ask-words.js';
 import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
 import { inside, worktreeNote } from '../fleet/worktrees.js';
 import { shFolder } from '../shell.js';
@@ -220,7 +221,7 @@ export function itemText(i) {
     case 'plan':
       return `[plan, ${i.state}] ${flat(i.text, 4000)}`;
     case 'ask':
-      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.title || i.detail, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
+      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.kind === 'approval' ? askLine(i) : i.title, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
     case 'changes':
       return `[changed files] ${i.files.slice(0, 20).map((f) => `${f.path} (+${f.add} -${f.del})`).join(', ')}${i.count > 20 ? ` and ${i.count - 20} more` : ''}`;
     case 'todos':
@@ -458,7 +459,8 @@ const IMPL = {
       if (!thread.proposed) throw new Error('This thread has no open plan.');
       const fresh = input.carry_out === 'new_thread';
       if (!fresh) tasks.renew(s.id);
-      const made = await machine.call('thread.implement', { thread: thread.id, item: thread.proposed.id, fresh });
+      const plan = thread.proposed.id;
+      const made = await fleet.answer(plan, { decision: 'implement' }, () => machine.call('thread.implement', { thread: thread.id, item: plan, fresh }));
       if (fresh) tasks.create({ sessionId: `${machine.id}/${made.id}`, sessionLabel: labelOf(s), text: tr('Carry out the plan'), gate: null, state: 'done' });
       return `${fresh ? `A new thread (${machine.id}/${made.id})` : labelOf(s)} carries out the plan now.`;
     }
@@ -470,7 +472,7 @@ const IMPL = {
       throw new Error(`Not answered: ${input.ask ? 'that question is no longer open. It asks something else now, tell the user first' : 'say in ask which question. It asks'}:\n${now}`);
     }
     const reply = replyFrom(item, input);
-    await machine.call('thread.answer', { thread: thread.id, ask: item.id, reply });
+    await fleet.answer(item.id, reply, () => machine.call('thread.answer', { thread: thread.id, ask: item.id, reply }));
     return `Answered ${labelOf(s)}: ${replyText(item, reply)}.`;
   },
 

@@ -87,6 +87,7 @@ const ICONS = {
   alert: '<path d="M12 4 2.800 19.500h18.400z"/><path d="M12 10v4M12 17h.01"/>',
   circle: '<circle cx="12" cy="12" r="6.500"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 1 1 3.700 2.200c-.8.500-1.200 1-1.200 1.800M12 16.500h.01"/>',
   chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',

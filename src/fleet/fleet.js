@@ -23,6 +23,7 @@ export class Fleet extends EventEmitter {
     this.heard = heard;
     this.machines = new Map();
     this.changeTimer = null;
+    this.answering = new Set(); // asks and plans whose answer is on its way
     this.projectOf = (_machineId, cwd) => cwd ?? null; // the project a folder belongs to (projects.js)
     this.beforeWork = null; // (machine, thread): before its agent gets something to do
     vault.on('unlocked', () => this.syncFromVault());
@@ -204,6 +205,23 @@ export class Fleet extends EventEmitter {
     const machine = this.machines.get(session.machineId);
     if (!machine || machine.status !== 'online') throw new Error(tr('{machine} is not connected.', { machine: session.machine }));
     return { session, machine, thread: machine.threads.get(session.threadId) };
+  }
+
+  /**
+   * Your answer to an ask or a plan: `send()` hands it to the host. 'answered'
+   * says so; until then the ask is in `answering`, though its thread may
+   * already have let go of it.
+   */
+  async answer(id, reply, send) {
+    this.answering.add(id);
+    try {
+      const res = await send();
+      this.emit('answered', { id, reply });
+      return res;
+    } finally {
+      this.answering.delete(id);
+      this.scheduleChange(); // one that failed may be gone all the same
+    }
   }
 
   /** Everything that waits for you: open questions and approvals of all threads. */

@@ -200,3 +200,17 @@ test('the orchestrator is a thread of its own and acts through its tools', async
     fleet.stopAll();
   }
 });
+
+test('what an agent asked is one line in the conversation, with your answer once there is one', () => {
+  const o = new Orchestrator({ settings: { get: () => ({ language: 'en', orchestrator: {} }) }, fleet: { asks: () => [], get: () => null, list: () => [], sessions: () => [] }, tasks: {} });
+  const heard = [];
+  o.on('transcript.ask', (e) => heard.push(e.ask.state));
+  const entry = o.tell('shop asks: Approve: x', { ask: { id: 'q1', session: 'local/t', kind: 'approval', state: 'open' } });
+  assert.deepEqual(o.openAsks().map((a) => a.id), ['q1']);
+  o.askOver('q1', { decision: 'deny', message: 'no' });
+  o.askOver('q1'); // its thread let go of it, which is no news
+  o.askOver('other');
+  assert.deepEqual(heard, ['answered']);
+  assert.deepEqual([entry.ask.state, entry.ask.reply.message, o.openAsks()], ['answered', 'no', []]);
+  o.saveTranscript();
+});

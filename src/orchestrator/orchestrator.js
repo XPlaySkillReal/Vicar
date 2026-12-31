@@ -180,12 +180,29 @@ export class Orchestrator extends EventEmitter {
     this.enqueue({ text: t, source, attachments: this.pending.splice(0) });
   }
 
-  /** Something of Vicar's own for you, without a turn of the agent: shown, and its first line spoken. */
-  tell(text, { spoken = null, urgent = false } = {}) {
-    const entry = this.addEntry({ role: 'assistant', text, tools: [], state: 'done' });
+  /**
+   * Something of Vicar's own for you, without a turn of the agent: shown, and its first line spoken.
+   * `ask`: what an agent waits for (askNote in fleet/asks.js); the page shows that as a card, not the text.
+   */
+  tell(text, { spoken = null, urgent = false, ask = null } = {}) {
+    const entry = this.addEntry({ role: 'assistant', text, tools: [], state: 'done', ...(ask ? { ask } : {}) });
     this.told = [...this.told, text].slice(-MAX_TOLD);
     this.emit('speech.say', { text: spoken ?? (() => headline(text)), unasked: true, urgent });
     return entry;
+  }
+
+  /** What agents asked and nobody has answered yet, as far as the conversation knows. */
+  openAsks() {
+    return this.transcript.filter((e) => e.ask?.state === 'open').map((e) => e.ask);
+  }
+
+  /** An agent does not wait for that any more: `reply` is your answer, null when it was taken back. */
+  askOver(id, reply = null) {
+    const entry = this.transcript.findLast((e) => e.ask?.id === id);
+    if (entry?.ask.state !== 'open') return;
+    entry.ask = { ...entry.ask, state: reply ? 'answered' : 'withdrawn', ...(reply ? { reply } : {}) };
+    this.scheduleSave();
+    this.emit('transcript.ask', { id: entry.id, ask: entry.ask });
   }
 
   enqueue({ text, source, attachments }) {
