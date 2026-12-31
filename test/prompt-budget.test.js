@@ -32,7 +32,7 @@ test('a thread whose cache is cold gets nothing until you chose it', async () =>
   const thread = { id: 't', status: 'idle', asks: [], queue: [], cache: { until: 1 }, context: { used: 90_000 } };
   const runner = new ToolRunner({
     settings: { get: () => ({ orchestrator: {} }) },
-    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (_m, p) => (sent.push(p), { turn: 'r' }) } }) },
+    fleet: { answer: (id, reply, send) => send(), resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (_m, p) => (sent.push(p), { turn: 'r' }) } }) },
     tasks: { create: () => ({ id: 't1' }), drop() {} },
     confirm: async () => true,
   });
@@ -52,7 +52,7 @@ test('an answer without the id of the question goes to the only one that is open
   let confirmed = 0;
   const runner = new ToolRunner({
     settings: { get: () => ({ orchestrator: { confirmDangerous: true } }) },
-    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop' }, thread, machine: { id: 'local', call: async (m, p) => sent.push([m, p.ask]) } }) },
+    fleet: { answer: (id, reply, send) => send(), resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop' }, thread, machine: { id: 'local', call: async (m, p) => sent.push([m, p.ask]) } }) },
     confirm: async () => (confirmed++, true),
   });
   const allow = (turnAt) => runner.run('answer', { thread: 'local/t', decision: 'allow' }, { turnKind: 'user', turnAt });
@@ -72,7 +72,7 @@ test('a thread whose plan waits gets no message that could pass for the go-ahead
   const thread = { id: 't', status: 'idle', asks: [], queue: [], proposed: { id: 'p', at: 1 } };
   const runner = new ToolRunner({
     settings: { get: () => ({ orchestrator: {} }) },
-    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (m, p) => (sent.push([m, p]), { turn: 'r' }) } }) },
+    fleet: { answer: (id, reply, send) => send(), resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (m, p) => (sent.push([m, p]), { turn: 'r' }) } }) },
     tasks: { create: () => ({ id: 't1' }), drop() {}, renew() {} },
     confirm: async () => true,
   });

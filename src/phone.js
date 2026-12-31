@@ -256,10 +256,10 @@ export function setupPhones({ r, passwordFirst, devices, notifier, auth, fleet, 
 
   return {
     /** A turn of an agent is over, with the task it settled (if any). */
-    turnEnded(session, { state, error, plan }, task) {
+    turnEnded(session, { state, error, plan, reply }, task) {
       if (state === 'interrupted') return;
       const label = sessionLabel(session);
-      if (plan && state === 'done') return void notifier.send({ kind: task ? 'tasks' : 'agents', key: `a:${session.id}`, title: tr('{label} has a plan for you', { label }), body: plain(headline(plan.text)), session: session.id });
+      if (plan && state === 'done') return void notifier.send({ kind: task ? 'tasks' : 'agents', key: `a:${session.id}`, title: plan.asked ? tr('{label} answered about its plan', { label }) : tr('{label} has a plan for you', { label }), body: plain(headline((plan.asked && reply) || plan.text)), session: session.id });
       const done = state === 'done';
       if (task) notifier.send({ kind: 'tasks', key: `t:${task.id}`, title: done ? tr('{label} finished its task', { label }) : tr('{label} stopped with an error', { label }), body: done ? task.text : (error ?? ''), session: session.id });
       else notifier.send({ kind: 'agents', key: `a:${session.id}`, title: done ? tr('{label} is done', { label }) : tr('{label} stopped with an error', { label }), body: done ? tr('on {machine}', { machine: session.machine }) : (error ?? ''), session: session.id });

@@ -73,7 +73,7 @@ They are signed in with your own accounts, as in the terminal; no API key passes
 | **Auto** (`auto`, the default) | `auto` (its own check; `default` for models without it) | as before, its reviewer decides | `auto` | not offered, runs as *Supervised* |
 | **Full access** (`full`) | `bypassPermissions` (not as root) | no sandbox, never asks | `--dangerously-skip-permissions` | everything |
 
-*Plan first* is separate from the mode: the agent reads and proposes a plan as a card. *Implement* carries it out in the same thread, *Implement in a new thread* starts one with nothing but the plan. A plan can be carried out once. Until you carry it out or answer it, the thread's summary names it as `proposed` and the end of its turn carries it, whether the thread plans first or the agent made it unasked: the orchestrator tells you and has it in its snapshot.
+*Plan first* is separate from the mode: the agent reads and proposes a plan as a card. *Implement* carries it out in the same thread, *Implement in a new thread* starts one with nothing but the plan. A plan can be carried out once. Until you carry it out or answer it, the thread's summary names it as `proposed` and the end of its turn carries it, whether the thread plans first or the agent made it unasked. A message to a thread that plans first is a question or a wish and no go-ahead: after that turn the same plan waits again, unless a new one replaced it. So the orchestrator tells you and has it in its snapshot.
 
 Antigravity runs with a settings folder of its own (`--cli_dir_name vicar`), since rules you allowed in its terminal would otherwise let it skip questions here.
 

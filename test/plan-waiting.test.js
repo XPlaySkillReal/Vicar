@@ -58,6 +58,25 @@ test('a plan made later, and one your answer changes', async () => {
   await until(async () => !(await listed(id)).proposed);
 });
 
+test('a question about a plan leaves it open: the answer is told, and then it can be approved', async () => {
+  const id = await world.thread({ plan: true, cwd: dir, title: 'Asked', text: 'plan' });
+  const { id: item } = await until(async () => (await listed(id))?.proposed);
+  await until(async () => (await listed(id)).status === 'idle');
+  const run = (tool, args) => orchestrator.runner.run(tool, { thread: id, ...args }, { turnKind: 'user' });
+  assert.equal((await run('work', { prompt: 'hold on', plan: true })).ok, true);
+  const driver = await until(() => world.drivers.find((d) => `local/${d.thread.id}` === id && d.finish));
+  await until(async () => !(await listed(id)).proposed); // while its agent may be writing a new one
+  driver.thread.item({ id: 'why', type: 'text', text: 'Because of the tests.' });
+  driver.finish();
+  assert.equal((await until(async () => (await listed(id)).proposed)).id, item);
+  const entry = await until(() => orchestrator.transcript.find((e) => /answered about its plan/.test(e.text)));
+  assert.match(entry.text, /still waits for your approval: Because of the tests/);
+  assert.equal((await until(() => about(id).find((x) => /answered about its plan/.test(x.title)))).body, 'Because of the tests.');
+  assert.equal((await run('answer', { carry_out: 'here' })).ok, true);
+  await until(() => world.got(id).some((x) => x.includes('# Do it')));
+  assert.equal((await listed(id)).proposed, null);
+});
+
 test('a message that waited since before the plan is no answer to it', async () => {
   const id = await world.thread({ cwd: dir, text: 'hold' });
   const driver = await until(() => world.drivers.find((d) => `local/${d.thread.id}` === id && d.finish));

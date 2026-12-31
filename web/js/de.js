@@ -511,6 +511,8 @@ export default {
   "Show all": "Alles zeigen",
   "answered": "beantwortet",
   "Submit": "Absenden",
+  "{label} on {machine} answered about its plan, which still waits for your approval: {said}": "{label} auf {machine} hat zu seinem Plan geantwortet, der weiter auf deine Freigabe wartet: {said}",
+  "{label} answered about its plan": "{label} hat zu seinem Plan geantwortet",
   "{label} on {machine} has a plan that waits for your approval.": "{label} auf {machine} hat einen Plan, der auf deine Freigabe wartet.",
   "{label} has a plan for you": "{label} hat einen Plan für dich",
   "Limits": "Limits",

@@ -293,17 +293,17 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
       if (mine !== task && reply) tasks.setResult(mine.id, reply);
       return void gate.run(session.id);
     }
-    if (!reads) phones.turnEnded(session, { state, error, plan }, task);
+    if (!reads) phones.turnEnded(session, { state, error, plan, reply }, task);
     const n = settings.get().notifications;
-    if (state === 'interrupted' || reads || !(n.announceDone || (plan && n.announceBlocked)) || (!task && noticedRecently(`${session.id}:${plan?.id ?? state}`))) return;
+    if (state === 'interrupted' || reads || !(n.announceDone || (plan && n.announceBlocked)) || (!task && noticedRecently(`${session.id}:${plan && !plan.asked ? plan.id : state}`))) return;
     const failed = state === 'error';
-    const label = () => (plan && !failed ? tr('{label} on {machine} has a plan that waits for your approval.', at(session)) : failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
+    const label = () => (plan?.asked && !failed && reply ? tr('{label} on {machine} answered about its plan, which still waits for your approval: {said}', { ...at(session), said: headline(reply) }) : plan && !failed ? tr('{label} on {machine} has a plan that waits for your approval.', at(session)) : failed ? tr('{label} on {machine} stopped: {error}', { ...at(session), error: error ?? '' }) : tr('{label} on {machine} is done.', at(session)));
     if (!task) {
       if (failed || plan || source !== 'restart') notice(label, { speak: Boolean(plan) || n.speakUntracked, level: failed ? 'warn' : 'info' });
       return;
     }
     const limit = code === 'limit' ? `\n\n${tr('Its account is at the usage limit until {time}.', { time: timeOf(thread?.limitedUntil) })}${thread?.autoContinue ? ` ${tr('It goes on by itself then.')}` : ''}` : '';
-    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan), ask: plan && !failed ? planNote(session, plan) : null });
+    orchestrator.tell(`${label()}${limit}${plan ? `\n\n${(plan.asked && reply) || plan.text}` : ''}`, { spoken: label, urgent: Boolean(plan), ask: plan && !failed ? planNote(session, plan) : null });
   });
 
   /** On your clock. */
@@ -336,7 +336,9 @@ export async function createApp({ times = {}, desktopProgram } = {}) {
     const { items } = await m.call('thread.read', { thread: t.id, limit: 60 }).catch(() => ({ items: [] }));
     const reply = items.findLast((i) => i.type === 'text' && !i.hidden && i.text)?.text ?? '';
     const turn = items.findLast((i) => i.type === 'turn')?.turn ?? null;
-    m.emit('ended', { thread: t, state: t.lastState ?? 'done', reply: reply.slice(0, 4000), error: t.error, code: t.limitedUntil > Date.now() ? 'limit' : null, tasks: ids, source: null, turn, plan: items.find((i) => i.id === t.proposed?.id) ?? null });
+    const open = items.find((i) => i.id === t.proposed?.id);
+    const plan = open ? { id: open.id, text: open.text, asked: items.some((i) => i.type === 'user' && i.at > open.at) } : null; // you asked about it: then the answer counts
+    m.emit('ended', { thread: t, state: t.lastState ?? 'done', reply: reply.slice(0, 4000), error: t.error, code: t.limitedUntil > Date.now() ? 'limit' : null, tasks: ids, source: null, turn, plan });
   }
   /** Tasks whose turn is over without a word of it. One made just now may be on its way: looked at again. */
   const telling = new Set(); // tasks that end with a thread that is being told about
