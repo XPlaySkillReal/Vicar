@@ -57,9 +57,9 @@ export async function stage({ times = {} } = {}) {
   const looks = [];
   let defects = [];
   world.agents.answer = (job) => {
-    looks.push({ ...job, input: JSON.parse(job.input) });
+    looks.push({ ...job, input: Object.fromEntries([...job.input.matchAll(/^<(\w+)>\n([^]*?)\n<\/\1>$/gm)].map((m) => [m[1], m[2]])) });
     const found = typeof defects === 'function' ? defects(looks.at(-1)) : defects;
-    return found?.code !== undefined ? found : { code: 0, stdout: JSON.stringify({ structured_output: { defects: found } }) };
+    return found?.code !== undefined ? found : { code: 0, stdout: JSON.stringify({ structured_output: { defects: found.map((d) => ({ kind: 'wrong', against: 'Nothing.', ...d })) } }) };
   };
   const s = { world, play, seen, looks, find: (d) => (defects = d), v: null };
   s.start = async () => {

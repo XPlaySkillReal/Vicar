@@ -191,6 +191,33 @@ test('antigravity: a model once with all its efforts, and limits per group', asy
   assert.deepEqual((await AGENTS.agy.limits()).limits.map((l) => [l.id, l.used]), [['10080m', 25], ['300m:Other', 0]]);
 });
 
+test('antigravity: a used up quota is no answer, and the turn it ended is not done', async () => {
+  const w = await start('agy');
+  const ends = [];
+  w.thread().on('ended', (e) => ends.push([e.state, e.code]));
+  for (const text of ['quota', 'quota in the middle']) {
+    w.thread().meta.limitedUntil = null;
+    assert.equal((await w.run(text)).state, 'error');
+    assert.match(w.thread().meta.error, /^Individual quota reached/);
+    assert.ok(Math.abs(w.thread().meta.limitedUntil - Date.now() - (86 * 3600 + 9 * 60 + 25) * 1000) < 5000, 'until when it says');
+  }
+  assert.deepEqual(ends, [['error', 'limit'], ['error', 'limit']]);
+  assert.deepEqual(w.items('text').map((i) => i.text), ['I will write the file now.'], 'its error is not taken for its words');
+  // It got past it by itself: a remark, not the end.
+  w.thread().meta.limitedUntil = null;
+  assert.equal((await w.run('quota passes')).state, 'done');
+  assert.equal(w.items('notice').at(-1).level, 'warn');
+  assert.match(w.items('text').at(-1).text, /^Said: quota passes/);
+  // In pieces it is the same error, and what only begins like one is not lost.
+  const texts = w.items('text').length;
+  assert.equal((await w.run('pieces')).state, 'error');
+  assert.deepEqual([ends.at(-1), w.items('text').length], [['error', 'limit'], texts]);
+  w.thread().meta.limitedUntil = null;
+  assert.equal((await w.run('warns')).state, 'done');
+  assert.equal(w.items('text').at(-1).text, '⚠ Individual quota reached. Resets in 1h0m0s.');
+  w.host.close();
+});
+
 test('antigravity: Vicar’s own agent gets no commands', async () => {
   const { AntigravityDriver } = await import('../host/src/agents/antigravity.js');
   const d = new AntigravityDriver({ meta: { mode: 'ask' } }, { mcp: { vicar: {} } });
@@ -370,4 +397,22 @@ test('claude, agy: what runs on in the background is known after the turn', asyn
   assert.equal(t.summary().background, true);
   t.driver = null;
   w.host.close();
+});
+
+test('a single call outside of any thread is noted with what it used, for the project it was about', async () => {
+  const { Agents } = await import('../host/src/agents/index.js');
+  const out = [{ type: 'system' }, { type: 'result', structured_output: {}, modelUsage: { haiku: { canonicalModel: 'claude-haiku', inputTokens: 5, outputTokens: 6, cacheReadInputTokens: 7, cacheCreationInputTokens: 8, costUSD: 0.01 } } }];
+  const asked = [];
+  let stdout = JSON.stringify(out);
+  const agents = new Agents({ claude: { id: 'claude', think: async (job) => (asked.push(job), { code: 0, stdout, stderr: '' }) } });
+  agents.list = async () => [{ id: 'claude', installed: true, signedIn: true }];
+  const notes = [];
+  agents.used = (r) => notes.push(r);
+  await agents.think({ system: 'S', input: 'I', model: 'haiku', cwd: '/srv/shop', purpose: 'look' });
+  assert.deepEqual(asked, [{ system: 'S', input: 'I', model: 'haiku' }]);
+  const [{ at, ...r }] = notes;
+  assert.deepEqual(r, { agent: 'claude', cwd: '/srv/shop', purpose: 'look', model: 'claude-haiku', input: 5, output: 6, cacheRead: 7, cacheWrite: 8, cost: 0.01 });
+  stdout = 'Not logged in';
+  assert.equal((await agents.think({ system: 'S', input: 'I' })).stdout, stdout);
+  assert.equal(notes.length, 1);
 });

@@ -57,7 +57,9 @@ test('a failed check goes back once, with its output; what is left then waits fo
   assert.equal(t.gate.look, 'skipped', 'no model looks at what does not pass');
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(turns, 2, 'and not again by itself');
-  assert.equal((await s.told(/“Broken”/)).length, 1);
+  const said = await s.told(/“Broken”/);
+  assert.equal(said.length, 1);
+  assert.doesNotMatch(said[0].text, /look at the changes/, 'it was not its turn');
 
   // You have it fixed: that is a new instruction, with one message back again.
   s.play.worker = async ({ t: thread }) => (turns++, fs.rmSync(path.join(thread.meta.cwd, 'broken')), put(thread.meta.cwd, 'fine.js', 'x\n'));
@@ -80,6 +82,9 @@ test('what the look finds goes back once; the answer of the agent is looked at w
   assert.equal(t.gate.look, 'clean');
   assert.equal(s.looks.length, from + 2);
   assert.match(s.looks.at(-1).input.answer_to_earlier_findings, /one is right here/);
+  assert.equal(s.looks.at(-1).input.earlier_findings, '- a.js:1: It is off by one.');
+  assert.match(s.looks.at(-1).system, /This is the second look/);
+  assert.doesNotMatch(s.looks.at(-2).system, /second look/);
   assert.match(s.seen.worker.at(-1), /- a\.js:1: It is off by one\.\n[^]*leave the code as it is and say why/);
   s.find([]);
 
@@ -88,6 +93,47 @@ test('what the look finds goes back once; the answer of the agent is looked at w
   assert.equal((await s.post('Looked', 'send', { text: 'Why one?' })).status, 200);
   const later = await s.when('Looked', (x) => x.gate?.known);
   assert.deepEqual([later.gate.look, s.looks.length], ['clean', from + 2]);
+});
+
+test('what the look itself calls rare, old or minor sends nothing back; it sees the code as it is, with what surrounds the change', async () => {
+  const before = Array.from({ length: 70 }, (_, i) => `line ${i}\n`).join('');
+  const root = repo('corner', { files: { 'big.js': before } });
+  await s.allow(root);
+  const from = s.looks.length;
+  const turns = s.seen.worker.length;
+  s.find(['rare', 'before', 'minor'].map((kind) => ({ where: 'big.js:71', what: `A ${kind} thing.`, kind })));
+  s.play.worker = async ({ put }) => put('big.js', `${before}say('a\\n');\n`);
+  await s.give('Corner', root);
+  const { gate, sent } = await s.checked('Corner');
+  assert.deepEqual([gate.look, Boolean(sent), s.looks.length, s.seen.worker.length], ['clean', false, from + 1, turns + 1]);
+  const { diff } = s.looks.at(-1).input;
+  assert.match(diff, /\+say\('a\\n'\);/, 'no backslash doubled');
+  assert.match(diff, / line 11\n/);
+  assert.doesNotMatch(diff, / line 5\n/);
+  s.find([]);
+});
+
+test('after a failed check the look is a first one; one that you ask for, too', async () => {
+  const root = repo('late');
+  await s.allow(root);
+  s.play.worker = async ({ text, put, t }) => (/A check of your work/.test(text) ? fs.rmSync(path.join(t.meta.cwd, 'broken')) : (put('broken', 'x\n'), put('a.js', 'a\n')));
+  s.find([{ where: 'a.js:1', what: 'It is wrong.' }]);
+  await s.give('Late', root);
+  const t = await s.when('Late', (x) => x.sent && x.gate?.at);
+  assert.deepEqual([t.gate.look, s.looks.at(-1).input.earlier_findings], [['a.js:1: It is wrong.'], undefined]);
+
+  // Handed to the agent by you, the next look judges its answer, also when no file changed.
+  s.find([]);
+  s.play.worker = async ({ say }) => say('It is right: a has to be there.');
+  const from = s.looks.length;
+  assert.equal((await s.post('Late', 'fix')).status, 200);
+  const fixed = await s.when('Late', (x) => x.gate?.at && x.gate.look === 'clean');
+  assert.deepEqual([fixed.gate.look, s.looks.length], ['clean', from + 1]);
+  assert.match(s.looks.at(-1).input.answer_to_earlier_findings, /a has to be there/);
+  assert.equal((await s.post('Late', 'check')).status, 200);
+  await until(() => s.looks.length === from + 2);
+  assert.equal(s.looks.at(-1).input.earlier_findings, undefined);
+  await s.checked('Late');
 });
 
 test('commands the project wants to run wait for your yes, once per project; the rest is there already', async () => {
@@ -157,6 +203,27 @@ test('a folder without git: the agent works in it, and Vicar says that it checke
   assert.match(await s.give('Plain', plain), /works in the folder itself/);
   assert.equal((await s.checked('Plain')).gate.files, null);
   assert.equal(has(plain, 'a.txt'), true);
+});
+
+test('work in the project folder itself: that files changed there unchecked is said, and nothing when none did', async () => {
+  const root = repo('here');
+  await s.allow(root);
+  s.play.worker = async ({ put, t }) => (put('broken', 'x\n'), git(t.meta.cwd, 'add', '-A'), git(t.meta.cwd, 'commit', '-qm', 'broken'));
+  await s.give('Here', root, 'Break it', { here: true });
+  const t = await s.checked('Here');
+  assert.deepEqual([t.gate.unchecked, t.gate.checks, t.gate.files], [true, [], null]);
+  const [said] = await until(async () => ((await s.told(/“Here”/)).length ? s.told(/“Here”/) : null));
+  assert.match(said.text, /- files changed in the project folder itself, where Vicar checks nothing/);
+  s.play.worker = async ({ say }) => say('There are two.');
+  await s.give('Only read', root, 'Count them', { here: true });
+  assert.equal((await s.checked('Only read')).gate.unchecked, undefined);
+  assert.doesNotMatch((await until(async () => ((await s.told(/“Only read”/)).length ? s.told(/“Only read”/) : null)))[0].text, /files changed/);
+  // How it was before could not be read, here for want of a repository: then nobody can say that nothing changed.
+  const bare = path.join(path.dirname(root), 'bare');
+  put(bare, 'a.txt', 'a\n');
+  s.play.worker = async ({ t: thread }) => (git(thread.meta.cwd, 'init', '-q'), git(thread.meta.cwd, 'add', '-A'), git(thread.meta.cwd, 'commit', '-qm', 'first'));
+  await s.give('Not known', bare, 'Make a repository', { here: true });
+  assert.equal((await s.checked('Not known')).gate.unchecked, 'unknown');
 });
 
 test('a thread of yours is left alone until you want it looked at', async () => {

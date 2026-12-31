@@ -421,15 +421,14 @@ export class Thread extends EventEmitter {
     if (files.length) this.item({ id: `${turn.id}-files`, type: 'changes', turn: turn.id, root: after.root, from: turn.before.tree, to: after.tree, files: files.slice(0, 500), count: files.length });
   }
 
-  /** The next message from the queue, if the agent is free. */
+  /** The next message from the queue, if the agent is free. Gives its turn. */
   drain({ id = null } = {}) {
     if (this.turn || (this.limited() && !id)) return false;
     const at = id ? this.meta.queue.findIndex((q) => q.id === id) : 0;
     const [m] = at < 0 ? [] : this.meta.queue.splice(at, 1);
     if (!m) return false;
     if (id) this.meta.limitedUntil = null;
-    this.begin({ ...m, at: Date.now() }, { written: m.at });
-    return true;
+    return this.begin({ ...m, at: Date.now() }, { written: m.at });
   }
 
   /** Send a waiting message now: into the running turn, or as the next one. */

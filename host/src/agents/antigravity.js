@@ -14,6 +14,8 @@ const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const LOOK_MS = 1500; // at the files of its subagents
 const QUIET_MS = 4000; // work of its own accord has no end that is told
+const DIED = /^\n\u26a0 ([^]+)\n$/; // it tells an error that ended its turn as a text, and the turn as a normal end
+const DYING = /^\n(\u26a0( [^]*)?)?$/; // the first pieces of one
 const brain = () => path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
 
 export class AntigravityDriver {
@@ -24,6 +26,8 @@ export class AntigravityDriver {
     this.tools = new Map(); // toolCallId -> what is known of it
     this.subs = new Map(); // item id -> { conversation, role, type, seen }
     this.writing = null; // the text item that is being written
+    this.died = null; // the error its turn seems to end with
+    this.held = null; // a text that may become one
   }
 
   get full() {
@@ -78,6 +82,7 @@ export class AntigravityDriver {
     }));
     await this.apply();
     this.stopping = false;
+    this.died = this.held = null;
     this.prompt(text);
   }
 
@@ -100,16 +105,21 @@ export class AntigravityDriver {
     this.prompts = Math.max(0, this.prompts - 1);
     if (r?.usage) this.used(r.usage);
     if (this.prompts) return;
+    this.letGo();
     this.done();
     this.usedNow = null;
-    if (err) {
-      const limit = /quota|rate.?limit|RESOURCE_EXHAUSTED|429/i.test(err.message);
-      return this.thread.turnEnded({ state: 'error', error: friendly(err.message), code: limit ? 'limit' : loginCode(err.message) });
-    }
+    if (err) return this.failed(err.message);
     const stopped = this.stopping || r.stopReason === 'cancelled';
+    if (this.died && !stopped) return this.failed(this.died);
     if (r.stopReason === 'refusal') this.thread.notice('The model refused to go on.', { level: 'warn' });
     if (r.stopReason === 'max_tokens') this.thread.notice('The answer was too long and was cut off.', { level: 'warn' });
     this.thread.turnEnded({ state: stopped ? 'interrupted' : 'done' });
+  }
+
+  failed(message) {
+    this.died = this.held = null;
+    const limit = /quota|rate.?limit|RESOURCE_EXHAUSTED|429/i.test(message);
+    this.thread.turnEnded({ state: 'error', error: friendly(message), code: limit ? 'limit' : loginCode(message), until: limit ? resetOf(message) : null });
   }
 
   async interrupt() {
@@ -202,11 +212,18 @@ export class AntigravityDriver {
       // A subagent or a command in the background came back to it.
       t.turnStarted();
       clearTimeout(this.quiet);
-      this.quiet = setTimeout(() => !this.prompts && !t.asks.size && (this.done(), t.turnEnded({ state: 'done' })), QUIET_MS);
+      this.quiet = setTimeout(() => !this.prompts && !t.asks.size && (this.letGo(), this.done(), this.died ? this.failed(this.died) : t.turnEnded({ state: 'done' })), QUIET_MS);
     }
+    // It goes on: that was not the end.
+    if (works && this.died) this.died = this.held = void t.notice(this.died, { level: 'warn' });
+    if (works && u.sessionUpdate !== 'agent_message_chunk') this.letGo();
     switch (u.sessionUpdate) {
-      case 'agent_message_chunk':
-        return this.write('text', u);
+      case 'agent_message_chunk': {
+        const text = (this.held?.content.text ?? '') + (u.content?.text ?? '');
+        this.held = DYING.test(text) ? { ...u, content: { type: 'text', text } } : null;
+        this.died = DIED.exec(text)?.[1].trim() || null;
+        return this.held ? undefined : this.write('text', { ...u, content: { type: 'text', text } });
+      }
       case 'agent_thought_chunk':
         return this.write('thinking', u);
       case 'tool_call':
@@ -223,6 +240,14 @@ export class AntigravityDriver {
         return this.mcp ? undefined : t.setCommands((u.availableCommands ?? []).map((c) => ({ name: c.name, note: c.description, hint: c.input?.hint })));
       default:
     }
+  }
+
+  /** What was held back was no error after all. */
+  letGo() {
+    const { held } = this;
+    if (!held || this.died) return;
+    this.held = null;
+    this.write('text', held);
   }
 
   write(type, u) {
@@ -394,6 +419,14 @@ function describe({ name = '', kind, title, rawInput: i = {}, locations, content
 }
 
 const loginCode = (s) => (/auth|sign.?in|log.?in|credential/i.test(s) ? 'login' : null);
+/** When a limit ends: "Resets in 86h9m25s". */
+function resetOf(message) {
+  const [, span] = /resets? in ((?:\d+[dhms]\s*)+)/i.exec(message) ?? [];
+  if (!span) return null;
+  const unit = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+  return Date.now() + [...span.matchAll(/(\d+)([dhms])/gi)].reduce((ms, [, n, u]) => ms + n * unit[u.toLowerCase()], 0);
+}
+
 const friendly = (s) => (loginCode(s) ? `Antigravity is not signed in on this server. ${s}` : s).slice(0, 2000);
 
 export const antigravity = {

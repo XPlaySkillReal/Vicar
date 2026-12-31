@@ -44,3 +44,43 @@ test('a thread whose cache is cold gets nothing until you chose it', async () =>
   assert.equal((await send({ anyway: true })).ok, true);
   assert.equal(sent.length, 1);
 });
+
+test('an answer without the id of the question goes to the only one that is open, never to one of two', async () => {
+  const sent = [];
+  const ask = (id, at) => ({ id, at, type: 'ask', kind: 'approval', title: 'rm build', detail: 'rm -rf build' });
+  const thread = { id: 't', status: 'waiting', asks: [ask('q1', 5)], queue: [] };
+  let confirmed = 0;
+  const runner = new ToolRunner({
+    settings: { get: () => ({ orchestrator: { confirmDangerous: true } }) },
+    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop' }, thread, machine: { id: 'local', call: async (m, p) => sent.push([m, p.ask]) } }) },
+    confirm: async () => (confirmed++, true),
+  });
+  const allow = (turnAt) => runner.run('answer', { thread: 'local/t', decision: 'allow' }, { turnKind: 'user', turnAt });
+  assert.equal((await allow(9)).ok, true);
+  assert.deepEqual([sent, confirmed], [[['thread.answer', 'q1']], 0]);
+  await allow(1);
+  assert.equal(confirmed, 1, 'asked after you spoke: you have to see it first');
+  thread.asks.push(ask('q2', 6));
+  assert.match((await allow(9)).text, /say in ask which question[^]*ask q1[^]*ask q2/);
+  assert.equal(sent.length, 2);
+  thread.asks.length = 0;
+  assert.match((await allow(9)).text, /this thread asks nothing now\.$/);
+});
+
+test('a thread whose plan waits gets no message that could pass for the go-ahead', async () => {
+  const sent = [];
+  const thread = { id: 't', status: 'idle', asks: [], queue: [], proposed: { id: 'p', at: 1 } };
+  const runner = new ToolRunner({
+    settings: { get: () => ({ orchestrator: {} }) },
+    fleet: { resolve: (id) => ({ session: { id, agent: 'claude', machine: 'dev', cwd: '/srv/shop', status: 'idle' }, thread, machine: { id: 'local', call: async (m, p) => (sent.push([m, p]), { turn: 'r' }) } }) },
+    tasks: { create: () => ({ id: 't1' }), drop() {}, renew() {} },
+    confirm: async () => true,
+  });
+  const held = await runner.run('work', { thread: 'local/t', prompt: 'Approved, carry it out' }, { turnKind: 'user' });
+  assert.match(held.text, /NOT sent[^]*carry_out[^]*ask about it[^]*with plan/);
+  assert.deepEqual([held.sent, sent.length], [false, 0]);
+  assert.equal((await runner.run('work', { thread: 'local/t', prompt: 'Why this step?', plan: true }, { turnKind: 'user' })).ok, true);
+  assert.equal((await runner.run('answer', { thread: 'local/t', carry_out: 'here' }, { turnKind: 'user' })).ok, true);
+  assert.deepEqual(sent.map(([m]) => m), ['thread.update', 'thread.send', 'thread.implement']);
+  assert.equal(sent[0][1].plan, true, 'a question is no go-ahead');
+});
