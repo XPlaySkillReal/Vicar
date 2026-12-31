@@ -119,7 +119,7 @@ function parseLog(text) {
 /** What you were shown, if it is still what is there. */
 async function stillThere(machine, dir, seen) {
   const now = await readChanges(machine, dir);
-  if (now.seen !== seen) throw new Error(tr('Something changed there meanwhile. Look at it again first.'));
+  if (now.seen !== seen) throw Object.assign(new Error(tr('Something changed there meanwhile. Look at it again first.')), { code: 'moved' });
   return now;
 }
 

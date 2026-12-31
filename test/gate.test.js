@@ -153,6 +153,28 @@ test('commands the project wants to run wait for your yes, once per project; the
   assert.equal((await s.post('Never', 'checks', { commands: null })).status, 200);
 });
 
+test('a commit of yours while the checks run: it begins again with what is there now, and nothing goes back', async () => {
+  const root = repo('moving');
+  await s.allow(root);
+  const from = s.seen.worker.length;
+  s.play.worker = async ({ put }) => put('a.js', 'a\n');
+  const { Gate } = await import('../src/orchestrator/gate.js');
+  const real = Gate.prototype.check;
+  let runs = 0;
+  Gate.prototype.check = async function (machine, thread, dir, signal) {
+    if (thread.title === 'Moving' && runs++ === 0) git(dir, 'commit', '--allow-empty', '-qm', 'Yours');
+    return real.call(this, machine, thread, dir, signal);
+  };
+  try {
+    await s.give('Moving', root);
+    const t = await s.checked('Moving');
+    assert.deepEqual([runs, t.gate.look, t.gate.problems, t.gate.head], [2, 'clean', [], git(s.thread('Moving').meta.cwd, 'rev-parse', 'HEAD')]);
+    assert.equal(s.seen.worker.length, from + 1);
+  } finally {
+    Gate.prototype.check = real;
+  }
+});
+
 test('a check that passes the second time is said to be unreliable', async () => {
   const root = repo('flaky', { files: { 'check.sh': 'c="$(git rev-parse --git-dir)/ran"; [ -e "$c" ] || { touch "$c"; exit 1; }\n' } });
   await s.allow(root);

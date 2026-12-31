@@ -77,6 +77,8 @@ const KINDS = [...COUNTS, 'rare', 'before', 'minor'];
 export const material = (parts) => Object.entries(parts).map(([name, value]) => `<${name}>\n${value}\n</${name}>`).join('\n\n');
 
 const abandoned = Symbol('abandoned');
+const moved = Symbol('moved'); // files changed under it: it begins again
+const TRIES = 3;
 const lastSaid = (items) => items.findLast((i) => i.type === 'text' && !i.hidden && !i.parent && i.text)?.text ?? '';
 
 export class Gate extends EventEmitter {
@@ -134,7 +136,7 @@ export class Gate extends EventEmitter {
     const abort = new AbortController();
     const entry = { turn, abort };
     this.running.set(session, entry);
-    entry.done = this.look(session, task, { turn, look, asked, signal: abort.signal })
+    entry.done = this.steady(session, task, { turn, look, asked, signal: abort.signal })
       .then(async (gate) => {
         if (abort.signal.aborted || !gate) return null;
         if (back && !asked && !gate.known && !task.sent && openPoints(gate).length && (await this.sendBack(session, task, gate))) return null;
@@ -150,7 +152,19 @@ export class Gate extends EventEmitter {
     return entry.done;
   }
 
-  async look(session, task, { turn, look, asked, signal }) {
+  /** Somebody else may work there, you for one: that is no defect of the work, and the result is about one state. */
+  async steady(session, task, o) {
+    for (let n = 1; ; n++) {
+      try {
+        return await this.look(session, task, { ...o, last: n === TRIES });
+      } catch (err) {
+        if (err !== moved) throw err;
+        await sleep(this.poll);
+      }
+    }
+  }
+
+  async look(session, task, { turn, look, asked, signal, last }) {
     const { machine, thread } = this.fleet.locate(session);
     const before = task.gate;
     const at = (step) => {
@@ -172,7 +186,10 @@ export class Gate extends EventEmitter {
       at('commit');
       const problems = [];
       const left = copy ? await readChanges(machine, dir) : null;
-      if (left?.files.length) await commitChanges(machine, dir, { message: thread.title || 'Work in progress', seen: left.seen }).catch((err) => problems.push(`Not everything is committed, and committing it failed: ${err.message}`));
+      if (left?.files.length) await commitChanges(machine, dir, { message: thread.title || 'Work in progress', seen: left.seen }).catch((err) => {
+        if (err.code === 'moved' && !last) throw moved;
+        problems.push(`Not everything is committed, and committing it failed: ${err.message}`);
+      });
       const now = await snapshot(machine, dir);
       if (!now?.head) return done();
       if (copy && now.branch !== copy.branch) problems.push(`The work has to be on the branch ${copy.branch}, but ${now.branch ?? 'no branch'} is checked out.`);
@@ -191,8 +208,9 @@ export class Gate extends EventEmitter {
       Object.assign(result, { checks: ran.checks, ...(ran.ask ? { ask: ran.ask } : {}) });
       problems.push(...ran.problems);
       const after = await snapshot(machine, dir);
-      if (after?.head !== now.head) throw abandoned; // somebody works there
-      if (!sameStamp(after, now)) problems.push('Running the checks changes files that git tracks or does not ignore. Commit what belongs to the work, and have the rest ignored or not written.');
+      if (after?.head !== now.head && !last) throw moved;
+      if (after?.head !== now.head) problems.push('New commits keep coming in while Vicar checks it. Look again once that is over.');
+      else if (!sameStamp(after, now)) problems.push('Running the checks changes files that git tracks or does not ignore. Commit what belongs to the work, and have the rest ignored or not written.');
       if (openPoints(result).length) return done();
 
       if (!look) return done({ look: before?.look ?? 'skipped', why: before?.why });
@@ -202,6 +220,7 @@ export class Gate extends EventEmitter {
       return done(await this.oneLook(machine, thread, wide.truncated || wide.diff.length > MAX_LOOK ? work : wide, { found: asked ? null : task.found, signal }));
     } catch (err) {
       if (err === abandoned || signal.aborted) throw abandoned;
+      if (err === moved) throw err;
       if (machine.status !== 'online') return null;
       return done({ problems: [`Vicar could not check it: ${err.message}`] });
     }
