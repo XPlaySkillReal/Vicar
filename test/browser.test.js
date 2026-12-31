@@ -264,10 +264,11 @@ test('the usage page: how much is used of the limits, on a wide and a narrow pag
   const useds = () => b.ev(`[...document.querySelectorAll('.limit-card .limit-used b')].map((x) => x.textContent).join(' ')`);
   const fits = async () => assert.equal(await b.ev(`(() => { const p = document.querySelector('.page'); return p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()`), true, 'nothing sticks out');
   // What it reads in the first second gets lost on the way: the page tries again by itself.
-  await b.ev(`(() => { const real = window.fetch; const until = Date.now() + 1000; window.lost = 0; window.fetch = (url, ...more) => (String(url).includes('/api/usage/limits') && Date.now() < until ? (window.lost++, Promise.reject(new TypeError('Failed to fetch'))) : real(url, ...more)); })()`);
+  await b.ev(`(() => { const real = (window.realFetch = window.fetch); const until = Date.now() + 1000; window.lost = 0; window.fetch = (url, ...more) => (String(url).includes('/api/usage/limits') && Date.now() < until ? (window.lost++, Promise.reject(new TypeError('Failed to fetch'))) : real(url, ...more)); })()`);
   await b.ev(`location.hash = '#/usage'`);
   await until(async () => (await useds()) === '64% 38% 12% 0% 91%');
   assert.ok(await b.ev('window.lost > 0'));
+  await b.ev('void (window.fetch = window.realFetch)');
   await fits();
   await shot('wide');
 
