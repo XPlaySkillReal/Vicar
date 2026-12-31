@@ -4,7 +4,7 @@
 
 import { h, clear, icon } from '../dom.js';
 import { get, post } from '../api.js';
-import { askText, askWords } from '../ask-words.js';
+import { askLine, askWords } from '../ask-words.js';
 import { inline, markdown } from '../markdown.js';
 import { projectName, threadTitle } from '../store.js';
 import { toastError } from '../toast.js';
@@ -74,7 +74,7 @@ function approval(i, answer, { short = (p) => p, who = null } = {}) {
   const card = askFrame(
     { mark: ICON[i.what] ?? 'wrench', tag: tr('Needs your OK'), who, title: does },
     why ? h('p.ask-why', why) : null,
-    !main ? null : i.what === 'command' ? commandEl(main) : code ? h('p.ask-main', h('code', short(main))) : h('p.ask-main.quote', main),
+    !main ? null : !code ? h('p.ask-main.quote', main) : i.what === 'command' ? commandEl(main) : h('p.ask-main', h('code', short(main))),
     i.reason ? h('p.ask-reason', icon('info'), h('span', i.reason)) : null,
     i.patch ? change(i.patch) : null,
     facts.length ? fold(tr('Details'), false, h('dl.ask-facts', facts.map(([k, v]) => [h('dt', k), h('dd', v)]))) : null,
@@ -216,8 +216,8 @@ export function answeredAsk(i, from = null) {
   const no = gone || i.reply?.decision === 'deny';
   if (i.kind === 'approval' || i.kind === 'plan') {
     const said = i.state === 'open' ? tr('Needs your OK') : gone ? tr('No longer needed') : { allow: tr('Allowed'), always: tr('Always allowed'), deny: tr('Denied'), implement: tr('Being implemented') }[i.reply?.decision];
-    const command = i.what === 'command';
-    return h('div.asked', icon(no ? 'close' : 'check'), h('span', said), from, h(`span.asked-what${command ? '.mono' : ''}`, i.kind === 'plan' ? tr('Plan') : command ? (i.detail ?? i.title ?? '') : askText(i)), i.reply?.message ? h('span.asked-why', `“${i.reply.message}”`) : null);
+    const command = i.what === 'command' && i.detail;
+    return h('div.asked', icon(no ? 'close' : 'check'), h('span', said), from, h(`span.asked-what${command ? '.mono' : ''}`, i.kind === 'plan' ? tr('Plan') : command || askLine(i)), i.reply?.message ? h('span.asked-why', `“${i.reply.message}”`) : null);
   }
   return h(
     'div.asked.asked-list',

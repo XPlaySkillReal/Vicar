@@ -24,14 +24,14 @@ function argsIn(detail) {
 /**
  * { does, main, code, why, facts, rest } of an approval:
  *   does   what it wants to do, as a short heading
- *   main   what it is about: the command, the file, the question it asks a tool; `code` when that is code
+ *   main   what it is about: the command (an agent may give only words of its own for it), the file, the question it asks a tool; `code` when that is code
  *   why    the agent's own words for a command
  *   facts  the arguments the card does not show yet, [[name, value]]
  *   rest   a detail that is not made of arguments
  */
 export function askWords({ what, title = '', detail = '', path = null }) {
   const does = tr(DOES[what] ?? 'Use a tool');
-  if (what === 'command') return { does, main: detail || title, code: true, why: detail && title !== detail ? title : '', facts: [], rest: '' };
+  if (what === 'command') return { does, main: detail || title, code: Boolean(detail), why: detail && title !== detail ? title : '', facts: [], rest: '' };
   if (path) return { does, main: title || path, code: true, why: '', facts: title && !path.endsWith(title) ? [[tr('File'), path]] : [], rest: detail === title ? '' : detail };
   const [, server, tool] = /^(?:([\w.-]+): )?([\w./-]+)$/.exec(title) ?? [];
   const isTool = tool && (server || !what || ['mcp', 'tool'].includes(what));
@@ -67,4 +67,11 @@ export function askText(item) {
   if (!item.what) return item.title || main || does;
   if (item.what === 'command') return why || main;
   return does === tr(DOES[item.what] ?? 'Use a tool') && main ? `${does}: ${main}` : does;
+}
+
+/** That line with what it is about, for one that is over. `about`: kept instead of the details (askNote in fleet/asks.js). */
+export function askLine(item) {
+  const text = askText(item);
+  const about = item.about ?? askBrief(item).replace(/\n/g, ', ');
+  return !about || text.includes(about) ? text : `${text}: ${about}`;
 }

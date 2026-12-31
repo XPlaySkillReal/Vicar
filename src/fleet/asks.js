@@ -1,7 +1,7 @@
 // What an agent asks you, in words: an approval or a question (a host's "ask"
 // item, host/src/thread.js), and an answer in words back into a reply.
 
-import { askText } from '../../web/js/ask-words.js';
+import { askBrief, askText } from '../../web/js/ask-words.js';
 import { tr } from '../../web/js/i18n.js';
 import { spokenQuestion } from '../voice/speech.js';
 
@@ -32,7 +32,7 @@ export function askNote(session, item) {
   return {
     ...from(session, id),
     kind,
-    ...(kind === 'approval' ? { what, title: short(title), path, detail: what === 'command' ? short(item.detail) : undefined } : { questions: (questions ?? []).map((q) => ({ question: q.question })) }),
+    ...(kind === 'approval' ? { what, title: short(title), path, ...(what === 'command' ? { detail: short(item.detail) } : { about: short(askBrief(item).replace(/\n/g, ', ')) }) } : { questions: (questions ?? []).map((q) => ({ question: q.question })) }),
   };
 }
 

@@ -74,7 +74,7 @@ test('an approval and questions in words, as buttons, and back into a reply', ()
 });
 
 test('what an approval is about, in plain words: arguments instead of JSON, and nothing left out', async () => {
-  const { askBrief, askText, askWords } = await import('../web/js/ask-words.js');
+  const { askBrief, askLine, askText, askWords } = await import('../web/js/ask-words.js');
   const ask = { kind: 'approval', what: 'mcp', title: 'notes: brain_ask', detail: JSON.stringify({ question: 'Which port?', use_model: false, limit: 5, in: { a: 1 } }, null, 2) };
   const words = askWords(ask);
   assert.deepEqual([words.does, words.main, words.rest], ['Use “brain ask” from notes', 'Which port?', '']);
@@ -82,6 +82,15 @@ test('what an approval is about, in plain words: arguments instead of JSON, and 
   assert.equal(askText(ask), 'Use “brain ask” from notes');
   assert.equal(askBrief(ask), 'Which port?');
   assert.equal(askBrief({ ...ask, detail: '{"limit":5,"all":true,"x":1}' }), 'limit: 5\nall: yes', 'no argument says what it is about: the first ones');
+  // Once it is over: the conversation and the orchestrator still know what it was about.
+  const { askNote } = await import('../src/fleet/asks.js');
+  const { itemText } = await import('../src/orchestrator/tools.js');
+  const note = askNote({ id: 'local/t', agent: 'claude', name: 'shop' }, { ...ask, id: 'q1' });
+  assert.deepEqual([note.about, askLine(note), askLine(ask)], ['Which port?', 'Use “brain ask” from notes: Which port?', 'Use “brain ask” from notes: Which port?']);
+  assert.equal(itemText({ ...ask, type: 'ask', state: 'answered', reply: { decision: 'deny', message: 'later' } }), '[asked the user] Use “brain ask” from notes: Which port? -> Deny: later');
+  assert.equal(itemText({ type: 'ask', kind: 'approval', what: 'command', title: 'Delete the build', detail: 'rm -rf build', state: 'withdrawn' }), '[asked the user] Delete the build: rm -rf build -> withdrawn');
+  const wordy = askWords({ what: 'command', title: 'Delete the build' });
+  assert.deepEqual([wordy.main, wordy.code], ['Delete the build', false], 'words of the agent are not shown as a command');
   const long = askWords({ ...ask, detail: JSON.stringify({ text: 'x'.repeat(500) }) });
   assert.deepEqual([long.main.length, long.facts[0][1].length], [281, 500], 'cut in the card, whole in the details');
   const broken = askWords({ ...ask, detail: '{ "question": "cut o' });

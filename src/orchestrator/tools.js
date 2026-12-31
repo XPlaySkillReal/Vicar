@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readChanges, readCommit } from '../fleet/changes.js';
+import { askLine } from '../../web/js/ask-words.js';
 import { describeAsk, replyFrom, replyText } from '../fleet/asks.js';
 import { inside, worktreeNote } from '../fleet/worktrees.js';
 import { shFolder } from '../shell.js';
@@ -220,7 +221,7 @@ export function itemText(i) {
     case 'plan':
       return `[plan, ${i.state}] ${flat(i.text, 4000)}`;
     case 'ask':
-      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.title || i.detail, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
+      return i.state === 'open' ? `[waits for an answer, ask ${i.id}] ${describeAsk(i)}` : `[asked the user] ${flat(i.kind === 'approval' ? askLine(i) : i.title, 300)} -> ${i.reply ? replyText(i, i.reply) : i.state}`;
     case 'changes':
       return `[changed files] ${i.files.slice(0, 20).map((f) => `${f.path} (+${f.add} -${f.del})`).join(', ')}${i.count > 20 ? ` and ${i.count - 20} more` : ''}`;
     case 'todos':
