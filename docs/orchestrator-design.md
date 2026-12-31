@@ -86,8 +86,10 @@ The orchestrator only ever runs because you said something, or because something
 The state is not stored but read from the thread and these fields of its entry in `data/tasks.json`, so it cannot disagree with reality after a restart:
 
 ```
-gate:   { turn, at, head, tree, files, checks: [{ name, ok, flaky, tail }], look: 'clean' | 'skipped' | [defect], ask, problems }
+gate:   { turn, at, head, tree, files, checks: [{ name, ok, flaky, tail }], look: 'clean' | 'skipped' | [defect], ask, problems, unchecked }
 sent:   true once findings went back
+found:  [text]   what the last look said, for the next one to judge
+began:  how the project's folder looked before work in it began (only without a copy)
 land:   { to, step, merged, pushed, deployed, run, error | ask }
 merges: [{ commit, head, since }]   what of the project's history was checked
 ```
@@ -116,6 +118,7 @@ Is the look worth it? It found six of six defects that passing tests had let thr
 - It uses the call that Souffleur uses (`think` in the host): Claude Code without tools or a saved session, with a JSON schema. The model is a setting, *Small* by default; *Off* is possible.
 - It gets the task, your messages in the thread and the diff. Diffs over 200,000 characters and changes to texts only are skipped, and the card says so. Where Claude Code is not ready on that machine, Codex takes the look. When neither can, or at a usage limit, it is skipped: nothing waits for it.
 - With another agent as author, the diff goes to your Claude or Codex account all the same. The setting says that.
+- It sorts what it finds: against the task, wrong in ordinary use, rare input, there before, a matter of taste. Only the first two count, and code decides that, not the model. After findings went back, the next look gets them with the agent's answer and says which are settled; it does not start a new search for ever smaller things.
 - `leaks.js` looks at the diff first. If it finds credentials, the diff is not sent, and the card names the file.
 
 A *Look again* button does the same on demand, also in threads you started yourself, which the gate otherwise leaves alone. If you want a deep review, start a thread for it: that is a wish like any other.
@@ -146,7 +149,7 @@ With the work itself (421,000 on average), a request with one part goes from abo
 
 **Basis.** Measured: both prefixes, the reviewer (72,000 on average), the look with the small model (28,000) and the work. Counted from the code, at the least possible: 4 orchestrator calls today (start the job, say so, finish it, say so), 2 more for the look after 10 minutes, 5 reviews for four parts; 2 calls in the design. Assumed: the length of the conversation. The fix itself after a round costs the same in both and is left out. Most of these tokens are cache reads, which cost less than others, so money falls by other percentages. Real use of an installation was not read for this.
 
-**Limits that keep it small**, as tests: instructions and tools of the orchestrator together at most 13,000 characters (built: 12,691, the draft had 11,400, before 41,200); a finished agent causes no orchestrator turn; the gate makes at most one model call per turn and sends at most one message per instruction.
+**Limits that keep it small**, as tests: instructions and tools of the orchestrator together at most 13,000 characters (built: 12,819, the draft had 11,400, before 41,200); a finished agent causes no orchestrator turn; the gate makes at most one model call per turn and sends at most one message per instruction.
 
 ## Compared with T3 Code
 
@@ -221,15 +224,16 @@ At its first start the new version reads `data/jobs.json` once. It writes the re
 | Planned without asking you under Ultra | Taken off and listed in the message. Your own plans stay, with their tools under the new names |
 | A deployment you once answered for a project | Kept as its command. *Always for this project* starts off, for everybody |
 
-Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHours` is kept where Ultra was on and set to *never* where it was off, so that no installation begins to delete sessions with the update. An answer from an old notification on a phone gets "no longer open", as today. The host needs no new version. To go back to the old version, rename `jobs.old.json` to `jobs.json`.
+Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHours` is kept where Ultra was on and set to *never* where it was off, so that no installation begins to delete sessions with the update. An answer from an old notification on a phone gets "no longer open", as today. The host needs no new version for it; 0.5.5 brings what the [trial with real agents](#tried-with-real-agents) found. To go back to the old version, rename `jobs.old.json` to `jobs.json`.
 
 ## What became different when it was built
 
 | Design | Built | Why |
 |---|---|---|
 | Only Claude Code takes the look | Codex where Claude Code is not ready | An installation with Codex alone would have none |
-| Every `work` in a copy | In the folder itself with `here`, without git or before the first commit | There is nothing to copy, or nothing is to change |
+| Every `work` in a copy | In the folder itself without git or before the first commit, with `reads_only`, or with `here` when you say so | There is nothing to copy, or nothing is to change. If files changed there after all, the card says that nothing was checked |
 | Checks you did not allow yet were not mentioned | They hold nothing up; the card offers to allow them, or to never ask again | Else the first result of every project would wait |
+| Whatever the look finds counts | Only what is against the task or wrong in ordinary use | See the trial below |
 | The gate runs after every turn | After a turn that changed no file the earlier findings stand, without checks or a look | A question to the agent would cost a look |
 | *Always for this project* as a box on the card | In the card's menu, with the password | It is the one setting that lets Vicar act without you, and should not be hit by accident |
 | Old merges that were kept back: one message | Also `merges` on each task | A push has to know which commits were checked |
@@ -246,6 +250,49 @@ Settings: `orchestrator.ultra` and `notifications.report` are dropped. `tidyHour
 | New file `takeover.js`, only for the update | | 113 |
 | Stored states of a piece of work | 6 per part, 8 per job, 8 per deployment | none; 4 are worked out |
 | Tools | 27 | 14 |
-| Instructions and tools | 41,200 characters | 12,691 characters |
+| Instructions and tools | 41,200 characters | 12,819 characters |
+
+## Tried with real agents
+
+30 and 31 December 2026, in a throwaway project of a few small files with 9 to 25 tests, on a test instance. Orchestrator and agents were Claude Haiku 5.5, before that a few turns with Antigravity until its quota ran out. Plans were written by Sonnet, which Claude Code chose by itself. Everything here is measured, but on few runs: it shows what goes wrong, not how often.
+
+**What went wrong, and is fixed**
+
+| Seen | Now |
+|---|---|
+| Antigravity reports a used up quota as an ordinary answer. The result was *ready*, and the orchestrator's own turn *done* | An error with the reason and the reset time, so *needs you* |
+| The look found something in both good results it saw, and after the fix it found new, smaller things: both ended in *needs you* | It sorts what it finds (above). Five looked-at results after that, no false alarm |
+| Asked for a commit with a failing test, the orchestrator worked in the folder itself, where nothing is checked: *ready*, on the main branch, twice | `reads_only` for questions, `here` only when you say so. The same wish then ran in a copy, went back once and ended in *needs you* |
+| "Go ahead" to a plan went out as new work | Held back, with a hint to use `answer` |
+| An answer to an agent's question failed because the id was missing | The only open question is meant |
+
+**The look on cases with known defects** (Haiku; false alarms per run on good versions, defects found per run on bad ones)
+
+| | False alarms | Found | Tokens per look |
+|---|---|---|---|
+| Before | 4 of 6 | 7 of 7 | 4,500 |
+| Only told to be stricter | 5 of 24 | 14 of 14 | 7,100 |
+| Sorted by kind, text instead of JSON, 60 lines around a change | 0 of 18 | 14 of 14 | 7,000 |
+| The second look, before | 5 of 6 | 4 of 4 | |
+| The second look, sorted, with the earlier findings | 0 of 9 | 6 of 6 | 11,400 |
+| Cases the instructions were not written on: before | 2 of 6 | 6 of 6 | 3,500 |
+| The same cases, sorted by kind | 1 of 12 | 12 of 12 | 4,000 |
+
+The cases are small and were made up for this. The last two rows count most, since the instructions were written while looking at the others.
+
+**Tokens** (with cache reads, which are most of them)
+
+| | |
+|---|---|
+| Orchestrator, one wish | 17,000 to 22,000 while its conversation is short |
+| Orchestrator, 24 turns with everything tried | 39,500 on average, 163,000 at most |
+| Agent, a report over two files with one correction | 499,000 |
+| Agent, small changes and questions | 68,000 to 299,000 |
+| Look, 9 of them | 13,300 on average, $0.003 |
+| Checks | 0 |
+
+For the report that is about 4 % for the orchestrator, 5 % for two looks and 91 % for the agent. The estimate above had two calls with 13,800 tokens each and a look with 28,000 for a larger change.
+
+**Not tried with real agents:** push, deploy, Codex and OpenCode, and large projects. The limit case ran with Antigravity itself; for the other agents only the tests cover it.
 
 **To watch:** how often the look is wrong on real work. If more than one finding in four is turned down by the agents, the look becomes a button only. Also whether a first sentence written by the agent is good enough to be spoken; if not, the small model can write it with the look.
