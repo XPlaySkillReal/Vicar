@@ -46,6 +46,7 @@ export default {
   "offline": "offline",
   "idle": "bereit",
   "Vicar does not support \"{kind}\" as the orchestrator. Pick another agent in Settings → Orchestrator.": "Vicar unterstützt „{kind}“ nicht als Orchestrator. Wähle unter Einstellungen → Orchestrator einen anderen Agenten.",
+  "The orchestrator agent was still busy and did not take the message. Send it again.": "Der Orchestrator war noch beschäftigt und hat die Nachricht nicht angenommen. Schick sie noch einmal.",
   "The orchestrator agent is still busy after 15 minutes.": "Der Orchestrator-Agent ist nach 15 Minuten noch beschäftigt.",
   "{who} on {machine}": "{who} auf {machine}",
   "session": "Sitzung",

@@ -192,7 +192,11 @@ export class Brain {
       const sent = await machine.call('thread.send', { thread: threadId, text: content, source: 'vicar' });
       // At a usage limit it was only put in the queue. Nothing of yours may wait there to run days later: it is tried now, and works or fails.
       cur.id = sent.turn ?? (await machine.call('thread.sendQueued', { thread: threadId, id: sent.queued }));
-      if (!cur.id) throw limitError(this.thread());
+      if (!cur.id) {
+        await machine.call('thread.unqueue', { thread: threadId, id: sent.queued }).catch(() => {}); // you are told that it failed: then it must not run later
+        const t = this.thread();
+        throw t?.limitedUntil > Date.now() ? limitError(t) : trError(() => tr('The orchestrator agent was still busy and did not take the message. Send it again.'));
+      }
       if (signal?.aborted) onAbort();
       const end = await Promise.race([over, this.watchdog(cur, machine, threadId)]);
       this.turns += 1;
