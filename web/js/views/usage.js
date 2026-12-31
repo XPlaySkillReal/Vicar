@@ -84,6 +84,7 @@ export class UsageView {
 
   async readLimits(auto) {
     const { limits } = await post('/api/usage/limits', { auto });
+    this.wait = 0; // the next one that gets lost is tried again soon
     set('usage', limits);
   }
 

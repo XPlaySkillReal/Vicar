@@ -66,9 +66,14 @@ test('a question about a plan leaves it open: the answer is told, and then it ca
   assert.equal((await run('work', { prompt: 'hold on', plan: true })).ok, true);
   const driver = await until(() => world.drivers.find((d) => `local/${d.thread.id}` === id && d.finish));
   await until(async () => !(await listed(id)).proposed); // while its agent may be writing a new one
+  // A go-ahead that comes as a message meanwhile only waits its turn: the thread goes on planning.
+  assert.equal((await run('work', { prompt: 'go ahead' })).ok, true);
+  assert.deepEqual([driver.thread.meta.plan, driver.thread.meta.queue.length, driver.thread.items.get(item).state], [true, 1, 'open']);
   driver.thread.item({ id: 'why', type: 'text', text: 'Because of the tests.' });
   driver.finish();
+  await until(() => world.got(id).some((x) => x.startsWith('go ahead')));
   assert.equal((await until(async () => (await listed(id)).proposed)).id, item);
+  assert.deepEqual([driver.thread.meta.plan, world.got(id).some((x) => x.includes('# Do it'))], [true, false], 'nothing was carried out');
   const entry = await until(() => orchestrator.transcript.find((e) => /answered about its plan/.test(e.text)));
   assert.match(entry.text, /still waits for your approval: Because of the tests/);
   assert.equal((await until(() => about(id).find((x) => /answered about its plan/.test(x.title)))).body, 'Because of the tests.');
